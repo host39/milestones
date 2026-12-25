@@ -40,9 +40,13 @@ test("people and invitations expose only their documented fields", () => {
     you: false,
   };
   assert.deepEqual(memberSchema.parse(member), member);
+  const contact = { ...member, savedName: "Morgan" };
+  assert.deepEqual(memberSchema.parse(contact), contact);
   assert.equal(memberSchema.safeParse({ ...member, email: "robin@example.com" }).success, false);
   const invitation = { id, kind: "goal", title: "Garden", owner: "Casey", role: "editor" };
   assert.deepEqual(invitationSchema.parse(invitation), invitation);
+  const offer = { ...invitation, ownerUsername: "casey", savedName: "C" };
+  assert.deepEqual(invitationSchema.parse(offer), offer);
   assert.equal(invitationSchema.safeParse({ ...invitation, kind: "task" }).success, false);
 });
 
@@ -75,6 +79,8 @@ test("notifications say who did what and where, and settings name muted projects
     createdAt: "2026-12-22T10:00:00Z",
   };
   assert.deepEqual(notificationSchema.parse(notification), notification);
+  const notice = { ...notification, actor: "Robin", actorUsername: "robin", savedName: "Morgan" };
+  assert.deepEqual(notificationSchema.parse(notice), notice);
   assert.equal(notificationSchema.safeParse({ ...notification, kind: "liked" }).success, false);
   const settings = { assigned: true, mentioned: true, commented: false, mutedProjects: [id] };
   assert.deepEqual(notificationSettingsSchema.parse(settings), settings);

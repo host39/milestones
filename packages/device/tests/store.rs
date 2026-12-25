@@ -547,6 +547,55 @@ async fn catching_up_adds_cycles_and_one_progress_sample_a_day() {
 }
 
 #[tokio::test]
+async fn an_exhausted_revision_does_not_block_other_assignment_cleanup() {
+    let device = Device::new();
+    let project = device.project().await;
+    let tasks = format!("{project}/tasks");
+    let first = device
+        .add(Some(&project), &tasks, json!({"title":"First"}))
+        .await;
+    let second = device
+        .add(Some(&project), &tasks, json!({"title":"Second"}))
+        .await;
+    device.store.confirm();
+    let read = |id| {
+        let row = device
+            .store
+            .content("work", id)
+            .expect("content")
+            .expect("task");
+        serde_json::from_slice::<Value>(&row.bytes).expect("work")
+    };
+    let [first, second] = [first, second].map(|task| task.id().parse::<Uuid>().expect("task ID"));
+    let departed = Uuid::now_v7();
+    for (id, revision) in [(first, i64::MAX), (second, 1)] {
+        let mut row = read(id);
+        row["item"]["record"]["revision"] = json!(revision);
+        row["item"]["assignees"] = json!([departed]);
+        let bytes = serde_json::to_vec(&row).expect("work");
+        device
+            .store
+            .load([("work", id, Some(bytes.as_slice()))])
+            .expect("load");
+    }
+    let before = read(first);
+    let skipped = device
+        .store
+        .unassign_departed(OWNER, Timestamp::now())
+        .expect("cleanup");
+    let project_id = device
+        .get(&project)
+        .await
+        .id()
+        .parse::<Uuid>()
+        .expect("project ID");
+    assert_eq!(skipped, BTreeMap::from([(project_id, 1)]));
+    assert_eq!(read(first), before);
+    assert_eq!(read(second)["item"]["assignees"], json!([]));
+    assert!(!device.store.changed().iter().any(|row| row.id == first));
+}
+
+#[tokio::test]
 async fn being_told_something_leaves_nothing_to_upload() {
     let device = Device::new();
     let project = device.project().await;

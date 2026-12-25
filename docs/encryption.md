@@ -43,6 +43,8 @@ Conversion failure logs retain stable error codes. PostgreSQL validation failure
 
 ## Share Encrypted Projects and Goals
 
+Before you invite someone or join a project or goal, check the account and key code, even if you have shared work before. The first name you confirmed for that key stays in your encrypted account. **People**, invitations and inbox notifications show the saved name alongside the current name and username when the device can match the key. An open invitation hides the recipient’s username until they join. A saved name identifies the key you confirmed. It cannot prove who wrote a particular comment.
+
 Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone revokes their app access. The owner’s device then updates the group key. Check **People** for an unfinished key update. Members may have kept records they already read.
 
 - The encrypted copy contains the project’s labels and any account labels assigned to live tasks or subtasks. The viewer’s label picker shows labels in use.

@@ -16,7 +16,11 @@ name: string,
 /**
  * For `assignee:` filters. Null while the invitation is open.
  */
-username: string | null, role: RoleDto, 
+username: string | null, 
+/**
+ * Only on a device with a confirmed label for this sharing key.
+ */
+savedName?: string, role: RoleDto, 
 /**
  * False for an open invitation, which only the owner sees.
  */

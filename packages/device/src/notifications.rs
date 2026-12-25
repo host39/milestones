@@ -165,6 +165,34 @@ impl Data {
     }
 }
 
+impl Store {
+    /// The local label of a sharing key, if confirmed from this account.
+    pub fn contact_name(&self, account: Uuid, fingerprint: &str) -> Option<String> {
+        self.read(|data| {
+            data.inboxes
+                .get(account)?
+                .contacts
+                .get(fingerprint)
+                .cloned()
+        })
+    }
+
+    /// Keep the original label even if the server gives this account another name later.
+    pub fn remember_contact(
+        &self,
+        account: Uuid,
+        fingerprint: String,
+        name: String,
+    ) -> DomainResult<()> {
+        self.write(|data| {
+            let mut inbox = data.inbox(account);
+            inbox.contacts.entry(fingerprint).or_insert(name);
+            data.save_inbox(account, inbox);
+            Ok(())
+        })
+    }
+}
+
 #[async_trait]
 impl NotificationRepository for Store {
     async fn list(
@@ -258,5 +286,35 @@ impl NotificationRepository for Store {
             data.save_inbox(account, inbox);
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_confirmed_name_stays_in_the_accounts_own_inbox() {
+        let account = Uuid::from_u128(1);
+        let first = Store::default();
+        let before = br#"{"choices":[],"read":[]}"#;
+        first
+            .load([("inbox", account, Some(before.as_slice()))])
+            .expect("an inbox without contacts");
+        for name in ["Morgan", "Robin"] {
+            first
+                .remember_contact(account, "key".to_owned(), name.to_owned())
+                .expect("saved");
+        }
+        let pending = first.pending().expect("pending");
+        assert_eq!(pending.len(), 1);
+        let row = &pending[0];
+        assert_eq!((row.kind, row.id), ("inbox", account));
+        let next = Store::default();
+        next.load([(row.kind, row.id, row.content.as_deref())])
+            .expect("restored");
+        assert_eq!(next.contact_name(account, "key").as_deref(), Some("Morgan"));
+        assert_eq!(next.contact_name(account, "new key"), None);
+        assert_eq!(next.contact_name(Uuid::from_u128(2), "key"), None);
     }
 }

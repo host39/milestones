@@ -34,6 +34,10 @@ pub struct MemberDto {
     pub name: String,
     /// For `assignee:` filters. Null while the invitation is open.
     pub username: Option<String>,
+    /// Only on a device with a confirmed label for this sharing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub saved_name: Option<String>,
     pub role: RoleDto,
     /// False for an open invitation, which only the owner sees.
     pub joined: bool,
@@ -72,6 +76,13 @@ pub struct InvitationDto {
     pub title: String,
     /// The display name of the owner.
     pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub owner_username: Option<String>,
+    /// Only on a device with a confirmed label for the owner's sharing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub saved_name: Option<String>,
     pub role: RoleDto,
 }
 

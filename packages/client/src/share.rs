@@ -1,6 +1,7 @@
 //! Who can open what. The server decides who is in a goal or project and refuses everybody else.
 //! The owner's device gives the key to those people, and makes a new one when somebody leaves.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::Timestamp;
@@ -14,11 +15,11 @@ use milestones_contracts::{
 use milestones_core::domains::sealed::{MAX_INVITATION_TITLE, SEALED_HISTORY_CHANGED};
 use milestones_core::{DomainError, Role, Shared, SharingService};
 use milestones_device::Store;
-use rsauth::vault::{Familiarity, Group, Seat};
+use rsauth::vault::{Familiarity, Group, Seat, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{GROUPS, KeyCheck, seal};
+use crate::keys::{ContactName, GROUPS, KeyCheck, seal};
 use crate::problem::Problem;
 use crate::random;
 use crate::server::{Api, Call, Payload, Server};
@@ -27,10 +28,10 @@ use crate::sync::{Held, INVITATION, SEALED, Upload, read_title, shared};
 
 /// A change to who is in something.
 pub(crate) enum Action {
-    Invite(Shared, InviteMemberRequest),
+    Invite(Shared, InviteMemberRequest, Option<serde_json::Value>),
     SetRole(Shared, Uuid, RoleDto),
     Remove(Shared, Uuid),
-    Accept(Uuid),
+    Accept(Uuid, Option<serde_json::Value>),
     Decline(Uuid),
 }
 
@@ -53,12 +54,19 @@ impl Action {
         let (Some(kind), Some(Ok(id))) = (parts.first(), parts.get(1).map(|id| id.parse())) else {
             return Ok(None);
         };
+        // A device-local answer to a key prompt. Never forward this header to the server.
+        let confirmed = || {
+            call.headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("x-confirmed-contact"))
+                .and_then(|(_, value)| serde_json::from_str(value).ok())
+        };
         let target = match *kind {
             "goals" => Shared::Goal(id),
             "projects" => Shared::Project(id),
             "invitations" => {
                 return Ok(match (call.method.as_str(), &parts[2..]) {
-                    ("POST", ["accept"]) => Some(Self::Accept(id)),
+                    ("POST", ["accept"]) => Some(Self::Accept(id, confirmed())),
                     ("DELETE", []) => Some(Self::Decline(id)),
                     _ => None,
                 });
@@ -66,7 +74,7 @@ impl Action {
             _ => return Ok(None),
         };
         Ok(match (call.method.as_str(), &parts[2..]) {
-            ("POST", ["members"]) => Some(Self::Invite(target, body(call)?)),
+            ("POST", ["members"]) => Some(Self::Invite(target, body(call)?, confirmed())),
             (method, ["members", account]) => {
                 let Ok(account) = account.parse() else {
                     return Ok(None);
@@ -107,10 +115,10 @@ impl State {
             .filter(|held| held.is_shared() && held.info.owner.id == self.account)
     }
 
-    fn space_of(&self, target: Shared) -> Option<&Held> {
+    fn space_of(&self, owner: Uuid, target: Shared) -> Option<&Held> {
         self.spaces
             .values()
-            .filter(|held| !self.ending.contains(&held.info.id))
+            .filter(|held| held.info.owner.id == owner && !self.ending.contains(&held.info.id))
             .find(|held| held.info.target.map(shared) == Some(target))
     }
 
@@ -181,7 +189,7 @@ impl State {
             .filter(|(target, goal)| {
                 matches!(target, Shared::Project(_))
                     && shared_goal(**goal).is_some()
-                    && self.space_of(**target).is_none()
+                    && self.space_of(self.account, **target).is_none()
             })
             .map(|(target, goal)| (*target, *goal))
             .collect();
@@ -210,7 +218,7 @@ impl State {
             }
         }
 
-        let changed = !(missing.is_empty() && ended.is_empty() && moved.is_empty());
+        let mut changed = !(missing.is_empty() && moved.is_empty());
         for (id, target) in moved {
             let request = SaveSpaceRequest {
                 account_history: self.account_history()?,
@@ -223,16 +231,23 @@ impl State {
             self.create_space(api, target, goal).await?;
         }
         self.ending.extend(ended.iter().copied());
-        if changed {
+        if changed || !ended.is_empty() {
             self.show_spaces(store);
-            self.push(api, store, Upload::Action).await?;
         }
+        // Nobody else gets a key before everything is where it belongs.
+        self.push(api, store, Upload::Action).await?;
         for id in ended {
+            // A move leaves unreadable records untouched. Keep their warning and the
+            // owner's keys, without retrying a deletion the server cannot accept.
+            if self.spaces.get(&id).is_some_and(Held::has_live_records) {
+                continue;
+            }
             api.act(
                 "DELETE",
                 self.observed_path(&format!("{SEALED}/spaces/{id}"))?,
             )
             .await?;
+            changed = true;
             let held = self.spaces.remove(&id);
             self.ending.remove(&id);
             self.circle.trust.forget(&id.to_string());
@@ -248,8 +263,6 @@ impl State {
         }
 
         self.waiting.clear();
-        // Nobody else gets a key before everything is where it belongs.
-        self.push(api, store, Upload::Action).await?;
         let owned: Vec<Uuid> = self.owned().map(|held| held.info.id).collect();
         if self.meets_strangers() {
             // Another device of the owner may have let them in.
@@ -260,7 +273,11 @@ impl State {
             self.seat(api, store, id).await?;
         }
         self.circle.save(api, &self.ring).await?;
-        store.unassign_departed(self.account, Timestamp::now())?;
+        for (project, count) in store.unassign_departed(self.account, Timestamp::now())? {
+            let target = target_dto(Shared::Project(project), None);
+            self.waiting
+                .push(Problem::assignments(target, title(store, target)?, count));
+        }
         self.push(api, store, Upload::Action).await?;
         Ok(false)
     }
@@ -329,13 +346,16 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
         id: Uuid,
-    ) -> Result<Vec<Seat>, Fault> {
+    ) -> Result<Option<Vec<Seat>>, Fault> {
         let mut seats = vec![self.own_seat()];
+        if self.ending.contains(&id) {
+            return Ok(Some(seats));
+        }
         let Some((target, people)) = self.spaces.get(&id).and_then(|held| {
             let target = held.info.target?;
             let goal = target
                 .goal_id
-                .and_then(|goal| self.space_of(Shared::Goal(goal)));
+                .and_then(|goal| self.space_of(self.account, Shared::Goal(goal)));
             let spaces: Vec<&Held> = [Some(held), goal].into_iter().flatten().collect();
             let people: BTreeMap<Uuid, (PersonDto, bool)> = spaces
                 .iter()
@@ -348,7 +368,7 @@ impl State {
                 .collect();
             Some((target, people))
         }) else {
-            return Ok(seats);
+            return Ok(Some(seats));
         };
         for (account, (person, is_let_in)) in people {
             if !is_let_in {
@@ -358,10 +378,23 @@ impl State {
                 });
                 continue;
             }
-            if !self.keys.contains_key(&account)
-                && let Some((key, _)) = self.circle.check(api, account).await?
-            {
-                self.keys.insert(account, key);
+            if let Entry::Vacant(slot) = self.keys.entry(account) {
+                match self.circle.check(api, account).await {
+                    Ok(Some((key, _))) => {
+                        slot.insert(key);
+                    }
+                    Ok(None) => {}
+                    // This person's public key is malformed. Leave this group's seats untouched.
+                    // In particular, never report that a pending key replacement succeeded.
+                    Err(Fault::Vault(VaultError::Invalid(_))) => {
+                        self.waiting.push(Problem {
+                            title: title(store, target)?,
+                            ..Problem::person("UNFINISHED", target, &person)
+                        });
+                        return Ok(None);
+                    }
+                    Err(fault) => return Err(fault),
+                }
             }
             let name = account.to_string();
             let problem = match self.keys.get(&account) {
@@ -381,7 +414,7 @@ impl State {
             };
             self.waiting.push(Problem::person(problem, target, &person));
         }
-        Ok(seats)
+        Ok(Some(seats))
     }
 
     /// Gives the key to exactly the people in a space.
@@ -391,7 +424,9 @@ impl State {
         store: &Store,
         id: Uuid,
     ) -> Result<(), Fault> {
-        let mut seats = self.seats(api, store, id).await?;
+        let Some(mut seats) = self.seats(api, store, id).await? else {
+            return Ok(());
+        };
         // Somebody who left and came back is taken out first, and gets the new key.
         for _ in 0..2 {
             let Some(group) = self.spaces.get(&id).and_then(|held| held.group.as_ref()) else {
@@ -427,24 +462,44 @@ impl State {
         Ok(())
     }
 
-    /// Makes sure that the person accepted the key that the server gives out for an account.
-    async fn require_accepted<S: Server>(
+    /// A previously accepted key alone cannot say who the person meant this time.
+    async fn confirm_contact<S: Server>(
         &mut self,
         api: &Api<'_, S>,
+        store: &Store,
         account: Uuid,
+        name: &str,
+        confirmed: Option<&serde_json::Value>,
     ) -> Result<(), Fault> {
-        let Some((key, check)) = self.circle.check(api, account).await? else {
+        let Some((key, mut check)) = self.circle.check(api, account).await? else {
             return Err(Fault::rule(
                 "This person has not turned on encryption, so they could not open it.",
                 "MEMBER_NOT_ENCRYPTED",
             ));
         };
-        self.keys.insert(account, key);
-        if check.is_accepted() {
-            Ok(())
-        } else {
-            Err(Fault::Key(check))
+        if self.inbox_unreadable() {
+            return Err(Fault::rule(
+                "Your saved contact names could not be opened.",
+                "RECORDS_UNREADABLE",
+            ));
         }
+        let fingerprint = key.fingerprint(&account.to_string())?;
+        let saved = store.contact_name(self.account, &fingerprint);
+        let first = saved.is_none();
+        check.contact = Some(Box::new(ContactName {
+            name: name.to_owned(),
+            saved,
+        }));
+        let expected = serde_json::json!([account, check.code, check.contact]);
+        if !check.is_accepted() || confirmed != Some(&expected) {
+            return Err(Fault::Key(check));
+        }
+        self.keys.insert(account, key);
+        if first {
+            store.remember_contact(self.account, fingerprint, name.to_owned())?;
+            self.push(api, store, Upload::Action).await?;
+        }
+        Ok(())
     }
 
     /// Takes the key of an account whose digits the person saw as `code`.
@@ -489,27 +544,30 @@ impl State {
         action: &Action,
     ) -> Result<(), Fault> {
         match action {
-            Action::Invite(target, input) => {
+            Action::Invite(target, input, confirmed) => {
                 sharing.check_invite(self.account, *target).await?;
-                self.invite(api, store, *target, input).await
+                self.invite(api, store, *target, input, confirmed.as_ref())
+                    .await
             }
             Action::SetRole(target, account, role) => {
                 sharing.access(self.account, *target, Role::Owner).await?;
-                let path = self.member_path(*target, *account)?;
+                let path = self.member_path(self.account, *target, *account)?;
                 let request = MemberRoleRequest { role: *role };
                 api.send("PATCH", path, &request).await.map(drop)
             }
             Action::Remove(target, account) => self.remove(api, sharing, *target, *account).await,
-            Action::Accept(id) => {
+            Action::Accept(id, confirmed) => {
                 // This device may not be the one that displayed the invitation.
                 let owner = api
                     .list::<SpaceInvitationDto>(format!("{SEALED}/invitations"))
                     .await?
                     .into_iter()
                     .find(|offer| offer.space_id == *id)
-                    .map(|offer| offer.owner.id)
+                    .map(|offer| offer.owner)
                     .ok_or_else(|| DomainError::not_found("Invitation", id.to_string()))?;
-                self.require_accepted(api, owner).await?;
+                let name = owner.username.as_deref().unwrap_or(&owner.name);
+                self.confirm_contact(api, store, owner.id, name, confirmed.as_ref())
+                    .await?;
                 api.act(
                     "POST",
                     self.observed_path(&format!("{SEALED}/spaces/{id}/invitation"))?,
@@ -528,9 +586,9 @@ impl State {
         }
     }
 
-    fn member_path(&self, target: Shared, account: Uuid) -> Result<String, Fault> {
+    fn member_path(&self, owner: Uuid, target: Shared, account: Uuid) -> Result<String, Fault> {
         let space = self
-            .space_of(target)
+            .space_of(owner, target)
             .ok_or_else(|| DomainError::not_found("Member", account.to_string()))?;
         self.observed_path(&format!(
             "{SEALED}/spaces/{}/members/{account}",
@@ -544,6 +602,7 @@ impl State {
         store: &Store,
         target: Shared,
         input: &InviteMemberRequest,
+        confirmed: Option<&serde_json::Value>,
     ) -> Result<(), Fault> {
         let handle = input.account.trim();
         let request = FindPersonRequest {
@@ -560,8 +619,9 @@ impl State {
                 .with_field("account")
                 .into());
         }
-        self.require_accepted(api, account).await?;
-        let space = match self.space_of(target) {
+        self.confirm_contact(api, store, account, handle, confirmed)
+            .await?;
+        let space = match self.space_of(self.account, target) {
             Some(held) => held.info.id,
             None => {
                 let goal = store
@@ -569,7 +629,7 @@ impl State {
                     .into_iter()
                     .find(|(owned, _)| *owned == target)
                     .and_then(|(_, goal)| goal)
-                    .filter(|goal| self.space_of(Shared::Goal(*goal)).is_some());
+                    .filter(|goal| self.space_of(self.account, Shared::Goal(*goal)).is_some());
                 let id = self.create_space(api, target, goal).await?;
                 self.show_spaces(store);
                 self.push(api, store, Upload::Action).await?;
@@ -638,8 +698,8 @@ impl State {
                 "OWNER_STAYS",
             ));
         }
-        let path = self.member_path(target, account)?;
-        if let Some(space) = self.space_of(target).map(|held| held.info.id) {
+        let path = self.member_path(access.owner, target, account)?;
+        if let Some(space) = self.space_of(access.owner, target).map(|held| held.info.id) {
             self.invited.remove(&(space, account));
         }
         api.act("DELETE", path).await?;
@@ -652,6 +712,9 @@ impl State {
             .values()
             .filter(|held| {
                 let info = &held.info;
+                if info.owner.id != access.owner {
+                    return false;
+                }
                 let is_target = info.target.map(shared) == Some(target);
                 let follows = match (target, info.target) {
                     (Shared::Goal(goal), Some(space)) => space.goal_id == Some(goal),

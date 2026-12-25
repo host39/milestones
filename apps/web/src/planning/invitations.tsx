@@ -29,7 +29,7 @@ export function Invitations({
   function answer({ id, owner: name }: InvitationDto, join: boolean) {
     void keys.run(
       name,
-      (signal) => answerInvitation(id, join, { owner, signal }),
+      (signal, confirmedContact) => answerInvitation(id, join, { owner, signal, confirmedContact }),
       () => join && joined()
     );
   }
@@ -40,9 +40,21 @@ export function Invitations({
         {data.map((invitation) => (
           <li key={invitation.id}>
             <p>
-              <strong dir="auto">{invitation.owner}</strong> shares the {invitation.kind}{" "}
-              <strong dir="auto">{invitation.title}</strong> with you to{" "}
-              {invitation.role === "viewer" ? "view" : "edit"}
+              <strong dir="auto">{invitation.owner}</strong>
+              {invitation.ownerUsername && (
+                <>
+                  {" "}
+                  <bdi>@{invitation.ownerUsername}</bdi>
+                </>
+              )}
+              {invitation.savedName && (
+                <>
+                  {" "}
+                  (saved as <bdi>{invitation.savedName}</bdi>)
+                </>
+              )}{" "}
+              shares the {invitation.kind} <strong dir="auto">{invitation.title}</strong> with you
+              to {invitation.role === "viewer" ? "view" : "edit"}
             </p>
             <button
               type="button"

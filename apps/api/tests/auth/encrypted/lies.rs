@@ -89,6 +89,106 @@ fn claims(space: Uuid, project: Uuid) -> Lie {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_invalid_invitee_key_leaves_other_work_and_removal_available(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, keys), (_viewer, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (_, private) = project(&owner, "Diary", "Secret").await;
+    let (beds, shared) = project(&owner, "Beds", "Dig").await;
+    let members = format!("{PROJECTS}/{beds}/members");
+    let invite = json!({"account":"root","role":"viewer"});
+    ask(&owner, "POST", &members, "", invite).await;
+    let them = me(&root).id;
+    let path = format!("/api/auth/sharing/people/{them}");
+    let invalid: Lie = Rc::new(move |url, body| {
+        if url == path {
+            body["data"]["encryption"] = json!("invalid");
+        }
+    });
+    let mut last = None;
+    for (device, seen) in [
+        (lines[0].clone(), Some(owner.seen().await.expect("seen"))),
+        (line(&router, &user, false), None),
+    ] {
+        device.lie.replace(Some(invalid.clone()));
+        let opened = Engine::open(device, me(&user), keys.clone(), seen)
+            .await
+            .expect("opens");
+        assert_eq!(titles(&opened, &private).await, ["Secret"]);
+        assert_eq!(titles(&opened, &shared).await, ["Dig"]);
+        let waiting = opened.problems().await;
+        assert!(waiting.iter().any(|problem| problem.code == "UNFINISHED"
+            && problem.account == Some(them)
+            && problem.target.is_some_and(|target| target.id == beds)));
+        last = Some(opened);
+    }
+    let opened = last.expect("new device");
+    ask(
+        &opened,
+        "DELETE",
+        &format!("{members}/{them}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    opened.sync().await.expect("sync");
+    assert!(opened.problems().await.is_empty());
+    assert_eq!(titles(&opened, &shared).await, ["Dig"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_known_key_still_needs_confirmation_under_the_requested_name(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (_observer, _) = start(&lines[2], &observer).await;
+    let (beds, _) = project(&owner, "Beds", "Dig").await;
+    share(&owner, beds, "root", &friend).await;
+    let (diary, _) = project(&owner, "Diary", "Secret").await;
+
+    // A different device must recover the first confirmed name from the owner's sealed data.
+    let second = line(&router, &user, false);
+    let owner = Engine::open(second.clone(), me(&user), keys, None)
+        .await
+        .expect("opens");
+    let known = me(&root).id;
+    let checked = owner.key_of(known).await.expect("key").expect("contact");
+    second.lie.replace(Some(Rc::new(move |path, body| {
+        if path == "/api/v1/sealed/people" {
+            body["data"]["id"] = json!(known);
+        }
+    })));
+    let mut call = Call {
+        method: "POST".to_owned(),
+        path: format!("{PROJECTS}/{diary}/members"),
+        headers: Vec::new(),
+        payload: Payload::Json(json!({"account":"observer","role":"viewer"}).to_string()),
+    };
+    let reply = owner.request(call.clone()).await;
+    assert_eq!(reply.code(), Some("KEY_CONFIRM"));
+    let body: Value = serde_json::from_slice(&reply.body).expect("key prompt");
+    let key = &body["details"]["key"];
+    assert_eq!(key["account"], json!(known));
+    assert_eq!(key["code"], checked.code.as_str());
+    assert_eq!(key["contact"], json!({"name":"observer","saved":"root"}));
+    crate::device::confirm_contact(&mut call, key);
+
+    // The lookup changes again between displaying the code and confirming it.
+    second.lie.replace(None);
+    assert_eq!(owner.request(call).await.code(), Some("KEY_NEW"));
+    let created: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM sealed_spaces WHERE record_id=$1)")
+            .bind(diary)
+            .fetch_one(&pool)
+            .await
+            .expect("space");
+    assert!(!created);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_server_cannot_let_somebody_in(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
@@ -372,6 +472,52 @@ async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool)
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn another_owner_device_can_complete_a_pending_invitation(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (project, tasks) = project(&owner, "Garden", "Dig").await;
+    lines[0].sharing_write_error.set(Some(503));
+    ask(
+        &owner,
+        "POST",
+        &format!("{PROJECTS}/{project}/members"),
+        "",
+        json!({"account":"root","role":"editor"}),
+    )
+    .await;
+    assert_eq!(lines[0].sharing_write_error.get(), None);
+    drop(owner);
+
+    let next = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("another owner device opens");
+    let recipient = me(&root).id;
+    assert!(next.problems().await.iter().any(|problem| {
+        problem.code == "MEMBER_NEW"
+            && problem.account == Some(recipient)
+            && problem.title.as_deref() == Some("Garden")
+    }));
+    let key = next.key_of(recipient).await.expect("key").expect("contact");
+    next.admit(project, recipient, &key.code, true)
+        .await
+        .expect("owner confirmed");
+    member.sync().await.expect("invitation");
+    let pending = get(&member, "/api/v1/invitations").await;
+    let id = pending["items"][0]["id"].as_str().expect("invitation");
+    ask(
+        &member,
+        "POST",
+        &format!("/api/v1/invitations/{id}/accept"),
+        "",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(titles(&member, &tasks).await, ["Dig"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn refused_sharing_writes_do_not_advance_the_devices_group_state(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
@@ -414,6 +560,87 @@ async fn refused_sharing_writes_do_not_advance_the_devices_group_state(pool: DbP
     )
     .await;
     assert_eq!(titles(&member, &tasks).await, ["Before"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_viewer_leaving_only_the_group_does_not_close_the_owners_project(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [(owner, owner_keys), (viewer, viewer_keys)] =
+        friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (next, _) = start(&lines[2], &observer).await;
+    for (device, account) in [(&owner, &observer), (&next, &user)] {
+        let id = me(account).id;
+        let key = device.key_of(id).await.unwrap().unwrap();
+        device.accept_key(id, &key.code, true).await.unwrap();
+    }
+
+    let (project, tasks) = project(&owner, "Garden", "Before").await;
+    let members = format!("{PROJECTS}/{project}/members");
+    let invite = json!({"account":"root","role":"viewer"});
+    ask(&owner, "POST", &members, "", invite).await;
+    viewer.sync().await.unwrap();
+    let pending = get(&viewer, "/api/v1/invitations").await;
+    let space = pending["items"][0]["id"].as_str().expect("invitation");
+    let accept = format!("/api/v1/invitations/{space}/accept");
+    ask(&viewer, "POST", &accept, "", Value::Null).await;
+    assert_eq!(titles(&viewer, &tasks).await, ["Before"]);
+    owner.sync().await.unwrap();
+
+    // The viewer leaves RSAuth's group without leaving the project in Milestones.
+    let left = lines[1]
+        .send(Call {
+            method: "POST".to_owned(),
+            path: format!("/api/auth/sharing/groups/{space}/leave"),
+            headers: Vec::new(),
+            payload: Payload::Empty,
+        })
+        .await
+        .expect("viewer session");
+    assert_eq!(left.status, 204);
+    drop(viewer);
+    owner.sync().await.unwrap();
+    let listed = get(&owner, &members).await;
+    assert_eq!(listed["items"][1]["role"], "viewer");
+    assert_eq!(listed["items"][1]["joined"], true);
+
+    // The owner may still have the old seats when inviting the next person.
+    let invite = json!({"account":"observer","role":"editor"});
+    ask(&owner, "POST", &members, "", invite).await;
+    assert_eq!(titles(&owner, &tasks).await, ["Before"]);
+    owner.sync().await.expect("finish the invitation");
+    assert_eq!(owner.problems().await, []);
+    let seen = owner.seen().await.unwrap();
+    drop(owner);
+    let owner = Engine::open(
+        line(&router, &user, false),
+        me(&user),
+        owner_keys,
+        Some(seen),
+    )
+    .await
+    .expect("reopen with the last confirmed group");
+    assert_eq!(titles(&owner, &tasks).await, ["Before"]);
+    next.sync().await.unwrap();
+    let pending = get(&next, "/api/v1/invitations").await;
+    assert_eq!(pending["items"][0]["title"], "Garden");
+    ask(&next, "POST", &accept, "", Value::Null).await;
+
+    // A fresh device with no cached project must receive the new task too.
+    let current = get(&owner, &format!("{PROJECTS}/{project}")).await;
+    let task = json!({"title":"After"});
+    ask(&owner, "POST", &tasks, data(&current, "revision"), task).await;
+    let viewer = Engine::open(line(&router, &root, false), me(&root), viewer_keys, None)
+        .await
+        .expect("viewer has a seat again");
+    for device in [&owner, &viewer, &next] {
+        device.sync().await.unwrap();
+        assert_eq!(device.problems().await, []);
+        let visible = titles(device, &tasks).await;
+        assert!(visible.iter().any(|title| title == "After"));
+    }
 }
 
 #[sqlx::test(migrations = false)]

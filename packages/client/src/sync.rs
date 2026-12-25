@@ -14,7 +14,7 @@ use milestones_core::{Invitation, Member, Shared};
 use milestones_device::Store;
 use milestones_device::spaces::{Placed, Space};
 use milestones_middleware::Person;
-use milestones_planning::sharing::role;
+use milestones_planning::sharing::{SavedNames, role};
 use rsauth::vault::{Envelope, Group, Keys, VaultError};
 use uuid::Uuid;
 
@@ -164,6 +164,24 @@ impl Held {
         self.info.target.is_some()
     }
 
+    pub fn has_live_records(&self) -> bool {
+        self.records.values().any(|kept| kept.kid.is_some())
+    }
+
+    /// Projects may move between goals, but a group never changes owner or target.
+    fn continues_as(&self, next: &SpaceDto) -> bool {
+        self.info.id == next.id
+            && self.info.owner.id == next.owner.id
+            && self.info.target.map(shared) == next.target.map(shared)
+    }
+
+    /// Direct invitations follow the first upload. Before that upload a device may still
+    /// have to finish creating an empty space for a project inherited from a shared goal.
+    fn ready_to_invite(&self, key: &RecordKey, elsewhere: bool) -> bool {
+        self.info.members.iter().all(|member| member.inherited)
+            || (!elsewhere && self.live(key).is_some_and(|kept| kept.usable))
+    }
+
     pub fn has_preserved_copy(&self) -> bool {
         self.copy == Copy::Preserved
     }
@@ -230,6 +248,13 @@ pub(crate) struct Opened {
 }
 
 impl State {
+    pub(crate) fn inbox_unreadable(&self) -> bool {
+        self.spaces
+            .get(&self.account)
+            .and_then(|held| held.live(&(RecordKind::Inbox.as_str(), self.account)))
+            .is_some_and(|kept| !kept.usable)
+    }
+
     /// Reads everything that changed on the server. Nothing may be waiting for upload.
     pub async fn pull<S: Server>(&mut self, api: &Api<'_, S>, store: &Store) -> Result<(), Fault> {
         self.behind = true;
@@ -274,23 +299,45 @@ impl State {
     }
 
     /// The account's own space is the only one without a target, and nobody else owns it.
-    fn check_spaces(&self, spaces: &[SpaceDto]) -> Result<(), Fault> {
-        let is_right = |space: &SpaceDto| {
+    fn check_spaces(&mut self, spaces: &[SpaceDto]) -> Result<(), Fault> {
+        let mixed_up = || {
+            Fault::rule(
+                "The server mixed up what is yours and what is shared. Nothing was sent.",
+                "ENCRYPTION_MIXED_UP",
+            )
+        };
+        let mut ids = HashSet::new();
+        let mut owned = HashSet::new();
+        for space in spaces {
             let is_own = space.owner.id == self.account;
             let is_private = space.id == self.account;
-            is_private == space.target.is_none()
-                && !space.history.is_nil()
-                && (0..=space.seq).contains(&space.restore_seq)
-                && is_own == (space.role == RoleDto::Owner)
-                && (is_own || !is_private)
-        };
-        if spaces.iter().all(is_right) && spaces.iter().any(|space| space.id == self.account) {
-            return Ok(());
+            // Keep our original work and metadata intact when the answer changes.
+            if let Some(held) = self.spaces.get(&space.id)
+                && (is_own || held.info.owner.id == self.account)
+                && !held.continues_as(space)
+            {
+                self.closed.push(Problem::closed(
+                    held.info.target,
+                    &held.info.owner,
+                    &VaultError::Seal,
+                ));
+                return Err(mixed_up());
+            }
+            if is_private != space.target.is_none()
+                || space.history.is_nil()
+                || !(0..=space.seq).contains(&space.restore_seq)
+                || is_own != (space.role == RoleDto::Owner)
+                || (is_private && !is_own)
+                || !ids.insert(space.id)
+                || (is_own && !owned.insert(space.target.map(shared)))
+            {
+                return Err(mixed_up());
+            }
         }
-        Err(Fault::rule(
-            "The server mixed up what is yours and what is shared. Nothing was sent.",
-            "ENCRYPTION_MIXED_UP",
-        ))
+        if !ids.contains(&self.account) {
+            return Err(mixed_up());
+        }
+        Ok(())
     }
 
     /// The server says which goal or project a space is for, and everything in that one is sealed
@@ -314,12 +361,17 @@ impl State {
                     && (!is_own || held.info.owner.id == self.account)
                     && held.live(&key).is_some_and(|kept| kept.usable)
             });
-            let group = held.group.as_ref();
             if !is_own {
-                if is_elsewhere {
+                // A new group can be empty, and a moved target leaves a removal.
+                // Do not remember a proposed binding based on unrelated rows alone.
+                if is_elsewhere || (!held.records.contains_key(&key) && held.has_live_records()) {
                     closed.push(*id);
                 }
-            } else if group.is_some_and(|group| group.header().members.len() > 1) {
+            } else if held
+                .group
+                .as_ref()
+                .is_some_and(|group| group.header().members.len() > 1)
+            {
                 let found = held.live(&key);
                 if found.is_some_and(|kept| !kept.usable) {
                     closed.push(*id);
@@ -327,6 +379,8 @@ impl State {
                     // Also an end that was interrupted.
                     self.ending.insert(*id);
                 }
+            } else if !held.ready_to_invite(&key, is_elsewhere) {
+                closed.push(*id);
             }
         }
         for id in closed {
@@ -403,22 +457,73 @@ impl State {
         store.set_spaces(spaces, self.invitations.clone());
     }
 
+    /// Only our own seats and the manager of a group we opened identify a contact.
+    /// Another manager's description of an ordinary member cannot supply a saved name.
+    fn add_names(
+        &self,
+        store: &Store,
+        group: &Group,
+        owner: Uuid,
+        target: Shared,
+        names: &mut HashMap<(Shared, Uuid), String>,
+    ) {
+        if self.inbox_unreadable() {
+            return;
+        }
+        let header = group.header();
+        let changed = self.circle.trust.changed(header);
+        for member in &header.members {
+            if changed.contains(&member.account.as_str())
+                || !group.members().contains(&member.account)
+            {
+                continue;
+            }
+            let Ok(account) = member.account.parse::<Uuid>() else {
+                continue;
+            };
+            if account == self.account
+                || (owner != self.account && (!member.manager || account != owner))
+            {
+                continue;
+            }
+            if let Some(name) = store.contact_name(self.account, &member.fingerprint) {
+                names.insert((target, account), name);
+            }
+        }
+    }
+
+    /// Restrict member labels to this project or goal. Notifications can span projects.
+    pub(crate) fn saved_names(&self, store: &Store, requested: Option<Uuid>) -> SavedNames {
+        let mut names = HashMap::new();
+        for held in self.spaces.values() {
+            let (Some(target), Some(group)) = (held.info.target, &held.group) else {
+                continue;
+            };
+            if requested.is_some_and(|id| id != target.id) || self.ending.contains(&held.info.id) {
+                continue;
+            }
+            self.add_names(store, group, held.info.owner.id, shared(target), &mut names);
+        }
+        names.into()
+    }
+
     /// Fetch pending offers only when requested. A failed inbox must not block opening
     /// or synchronizing the account's own records.
     pub(crate) async fn read_invitations<S: Server>(
         &mut self,
         api: &Api<'_, S>,
         store: &Store,
-    ) -> Result<(), Fault> {
+    ) -> Result<SavedNames, Fault> {
         let invitations: Vec<SpaceInvitationDto> =
             api.list(format!("{SEALED}/invitations")).await?;
         let mut shown = Vec::new();
+        let mut names = HashMap::new();
         self.invitation_problems.clear();
         self.inviters.clear();
         for invitation in invitations {
             let title = match &invitation.title {
                 Some(title) if title.sealed.len() <= MAX_INVITATION_TITLE => {
-                    self.title(api, &invitation, title).await
+                    self.title(api, store, &invitation, title, &mut names).await
                 }
                 _ => None,
             };
@@ -441,15 +546,17 @@ impl State {
             self.stale = true;
             tracing::warn!(code = fault.code(), "client.invitation.unfinished");
         }
-        Ok(())
+        Ok(names.into())
     }
 
     /// Readable once the person accepted the key of the owner.
     async fn title<S: Server>(
         &mut self,
         api: &Api<'_, S>,
+        store: &Store,
         invitation: &SpaceInvitationDto,
         title: &EnvelopeDto,
+        names: &mut HashMap<(Shared, Uuid), String>,
     ) -> Option<String> {
         let group = self
             .circle
@@ -467,6 +574,13 @@ impl State {
             }
             Err(_) => return None,
         };
+        self.add_names(
+            store,
+            &group,
+            invitation.owner.id,
+            shared(invitation.target),
+            names,
+        );
         let key = group.key(&title.kid).ok()?;
         let envelope = Envelope {
             kid: title.kid.clone(),
@@ -494,6 +608,18 @@ impl State {
         private: bool,
     ) -> Result<(), Fault> {
         let id = info.id;
+        if self
+            .spaces
+            .get(&id)
+            .is_some_and(|held| !held.continues_as(&info))
+        {
+            self.closed
+                .push(Problem::closed(info.target, &info.owner, &VaultError::Seal));
+            if let Some(held) = self.spaces.remove(&id) {
+                self.forget(held);
+            }
+            return Ok(());
+        }
         let mut held = match self.spaces.remove(&id) {
             Some(held) if diverged(&info, Some(held.info.history), held.seq, private) => {
                 // A competing edit might have the same version as the old one. Read the
@@ -687,6 +813,11 @@ impl State {
             let Ok(kind) = record.kind.parse::<RecordKind>() else {
                 return Err(Fault::Answer(format!("unknown kind {}", record.kind)));
             };
+            if held.is_shared() && matches!(kind, RecordKind::Inbox | RecordKind::Chat) {
+                // An account's private records never come from a group, including removals.
+                held.seq = held.seq.max(record.seq);
+                continue;
+            }
             let key = (kind.as_str(), record.id);
             if let Some(found) = &mut held.again {
                 found.insert(key);
@@ -1447,6 +1578,7 @@ pub(crate) fn read_title(content: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
+    use milestones_contracts::sealed::SpaceMemberDto;
     use milestones_core::{Goal, Record};
     use rsauth::vault::Keys;
 
@@ -1552,5 +1684,185 @@ mod tests {
             refused.expect_err("too large").code(),
             "SEALED_CHANGE_TOO_LARGE"
         );
+    }
+
+    fn project() -> Held {
+        let info = SpaceDto {
+            id: Uuid::from_u128(1),
+            history: Uuid::from_u128(8),
+            previous_history: None,
+            restore_seq: 0,
+            owner: PersonDto {
+                id: Uuid::from_u128(2),
+                name: "Owner".to_owned(),
+                username: None,
+            },
+            role: RoleDto::Owner,
+            members: Vec::new(),
+            seq: 0,
+            target: Some(SpaceTargetDto {
+                kind: SharedKindDto::Project,
+                id: Uuid::from_u128(3),
+                goal_id: None,
+            }),
+        };
+        Held::new(info, None)
+    }
+
+    fn live_record() -> Kept {
+        Kept {
+            version: 1,
+            kid: Some("current".to_owned()),
+            usable: true,
+        }
+    }
+
+    #[test]
+    fn a_saved_name_follows_the_confirmed_group_key() {
+        let mut held = project();
+        let owner = held.info.owner.id;
+        let contact = Uuid::from_u128(4);
+        let account = contact.to_string();
+        let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
+        let mut circle = Circle::new(&owner.to_string()).expect("owner");
+        let key = Circle::new(&account).expect("contact").identity.public();
+        circle.trust.accept(&account, &key, true).expect("accepted");
+        let fingerprint = key.fingerprint(&account).expect("fingerprint");
+        let seats = [
+            rsauth::vault::Seat {
+                account: owner.to_string(),
+                key: circle.identity.public(),
+                manager: true,
+            },
+            rsauth::vault::Seat {
+                account: account.clone(),
+                key,
+                manager: false,
+            },
+        ];
+        let (group, _) = circle
+            .identity
+            .create_group(
+                &mut crate::random,
+                &mut circle.trust,
+                &held.info.id.to_string(),
+                &seats,
+            )
+            .expect("group");
+        held.group = Some(group);
+        let mut state = State::new(owner, ring, 1, circle);
+        let id = held.info.target.expect("target").id;
+        state.spaces.insert(held.info.id, held);
+        let store = Store::default();
+        assert!(state.saved_names(&store, Some(id)).is_empty());
+        store
+            .remember_contact(owner, fingerprint, "Morgan".to_owned())
+            .expect("remembered");
+        let names = state.saved_names(&store, Some(id));
+        assert_eq!(names[&(Shared::Project(id), contact)], "Morgan");
+        assert!(
+            state
+                .saved_names(&store, Some(Uuid::from_u128(9)))
+                .is_empty()
+        );
+        let next = Circle::new(&account)
+            .expect("replacement")
+            .identity
+            .public();
+        state
+            .circle
+            .trust
+            .accept(&account, &next, true)
+            .expect("accepted");
+        assert!(state.saved_names(&store, Some(id)).is_empty());
+    }
+
+    #[test]
+    fn a_space_waits_for_its_last_unreadable_row_before_retiring() {
+        let mut held = project();
+        let project = ("project", Uuid::from_u128(3));
+        let task = ("work", Uuid::from_u128(4));
+        held.records.insert(project, live_record());
+        held.records.insert(task, live_record());
+        held.records.get_mut(&task).expect("task").usable = false;
+        held.records.get_mut(&project).expect("moved").kid = None;
+        assert!(held.has_live_records());
+        held.records.get_mut(&task).expect("removed").kid = None;
+        assert!(!held.has_live_records());
+    }
+
+    #[test]
+    fn a_shared_project_needs_its_own_row_once_uploads_begin() {
+        let account = Uuid::from_u128(5);
+        let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
+        let circle = Circle::new(&account.to_string()).expect("sharing identity");
+        let mut state = State::new(account, ring, 1, circle);
+        let mut held = project();
+        held.info.role = RoleDto::Viewer;
+        let id = held.info.id;
+        state.spaces.insert(id, held);
+        state.check_targets();
+        let held = state.spaces.get_mut(&id).expect("empty space");
+        held.records
+            .insert(("work", Uuid::from_u128(4)), live_record());
+        state.check_targets();
+        assert!(!state.spaces.contains_key(&id));
+        assert_eq!(state.closed[0].code, "CLOSED");
+
+        // The next complete read can open immediately. Moving the project later
+        // keeps a record of the original target.
+        state.closed.clear();
+        let mut held = project();
+        held.info.role = RoleDto::Viewer;
+        let key = ("project", Uuid::from_u128(3));
+        held.records.insert(key, live_record());
+        held.records
+            .insert(("work", Uuid::from_u128(4)), live_record());
+        state.spaces.insert(id, held);
+        state.check_targets();
+        let held = state.spaces.get_mut(&id).expect("shared project");
+        held.records.get_mut(&key).expect("moved").kid = None;
+        state.check_targets();
+        assert!(state.spaces.contains_key(&id));
+        assert!(state.closed.is_empty());
+    }
+
+    #[test]
+    fn an_open_group_keeps_its_owner_kind_and_target_when_its_project_moves() {
+        let held = project();
+        let mut next = held.info.clone();
+        next.target.as_mut().expect("project").goal_id = Some(Uuid::from_u128(4));
+        assert!(held.continues_as(&next));
+        next.owner.id = Uuid::from_u128(5);
+        assert!(!held.continues_as(&next));
+        let mut next = held.info.clone();
+        next.target.as_mut().expect("project").kind = SharedKindDto::Goal;
+        assert!(!held.continues_as(&next));
+        let mut next = held.info.clone();
+        next.target.as_mut().expect("project").id = Uuid::from_u128(6);
+        assert!(!held.continues_as(&next));
+    }
+
+    #[test]
+    fn a_direct_invitation_waits_for_the_target_in_its_own_space() {
+        let mut held = project();
+        let key = ("project", Uuid::from_u128(3));
+        assert!(held.ready_to_invite(&key, true));
+        held.info.members.push(SpaceMemberDto {
+            person: PersonDto {
+                id: Uuid::from_u128(4),
+                name: "Reader".to_owned(),
+                username: None,
+            },
+            role: RoleDto::Viewer,
+            joined: false,
+            inherited: false,
+        });
+        assert!(!held.ready_to_invite(&key, false));
+        held.records.insert(key, live_record());
+        assert!(!held.ready_to_invite(&key, true));
+        assert!(held.ready_to_invite(&key, false));
+        held.records.get_mut(&key).expect("target").usable = false;
+        assert!(!held.ready_to_invite(&key, false));
     }
 }

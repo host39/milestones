@@ -45,13 +45,11 @@ pub struct Content {
 
 impl Data {
     fn home(&self, target: Shared) -> Option<Uuid> {
-        if let Some(space) = self.space_of(target) {
-            return Some(space.id);
-        }
-        Some(match target {
+        let owner = match target {
             Shared::Goal(id) => self.goals.get(id)?.record().owner(),
             Shared::Project(id) => self.projects.get(id)?.record().owner(),
-        })
+        };
+        Some(self.space_of(owner, target).map_or(owner, |space| space.id))
     }
 
     fn home_of_work(&self, id: Uuid) -> Option<Uuid> {
@@ -359,11 +357,16 @@ impl Store {
         })
     }
 
-    /// Takes tasks away from people who left the project.
-    pub fn unassign_departed(&self, account: Uuid, at: Timestamp) -> DomainResult<()> {
+    /// Takes tasks away from people who left. Reports tasks that cannot advance, by project.
+    pub fn unassign_departed(
+        &self,
+        account: Uuid,
+        at: Timestamp,
+    ) -> DomainResult<BTreeMap<Uuid, usize>> {
         let at = Timestamp::from_microsecond(at.as_microsecond()).unwrap_or(at);
         self.write(|data| {
             let mut edits = Vec::new();
+            let mut skipped = BTreeMap::new();
             for row in data.work.values().filter(|row| row.is_live()) {
                 let record = row.record();
                 if record.owner() != account || row.item.assignees().iter().all(|id| *id == account)
@@ -379,6 +382,12 @@ impl Store {
                     .filter(|id| data.is_in(*id, account, target))
                     .collect();
                 if staying.len() < row.item.assignees().len() {
+                    // No revision remains for this one task. Leave the original intact and
+                    // continue cleaning up assignments on the other tasks.
+                    if record.revision() == i64::MAX {
+                        *skipped.entry(row.parent.project_id()).or_default() += 1;
+                        continue;
+                    }
                     edits.push((row.id(), record.revision(), staying));
                 }
             }
@@ -397,7 +406,7 @@ impl Store {
                 let record = *row.record();
                 data.log(&record, account, &["assignees"]);
             }
-            Ok(())
+            Ok(skipped)
         })
     }
 }

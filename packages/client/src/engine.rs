@@ -12,6 +12,7 @@ use milestones_contracts::EncryptionDto;
 use milestones_device::{ObservedOptions, Store, planning};
 use milestones_middleware::{Caller, People};
 use milestones_planning::Planning;
+use milestones_planning::sharing::SavedNames;
 use rsauth::vault::{Changes, Header, Keys, SlotKind};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -299,11 +300,23 @@ impl<S: Server> Engine<S> {
 
     async fn answer(&self, call: &Call) -> Result<Reply, Fault> {
         if matches!(call.method.as_str(), "GET" | "HEAD") {
-            if call.path.split('?').next() == Some("/api/v1/invitations") {
+            let path = call.path.split('?').next().unwrap_or_default();
+            if path == "/api/v1/invitations"
+                || path == "/api/v1/notifications"
+                || path.ends_with("/members")
+            {
                 let mut state = self.lock().await;
-                state.read_invitations(&self.api(), &self.store).await?;
+                let saved = if path == "/api/v1/invitations" {
+                    state.read_invitations(&self.api(), &self.store).await?
+                } else {
+                    let target = path
+                        .strip_suffix("/members")
+                        .and_then(|path| path.rsplit('/').next()?.parse::<Uuid>().ok());
+                    state.saved_names(&self.store, target)
+                };
+                return self.local(call, Some(saved)).await;
             }
-            return self.local(call).await;
+            return self.local(call, None).await;
         }
         let action = Action::read(call)?;
         let mut state = self.lock().await;
@@ -316,7 +329,7 @@ impl<S: Server> Engine<S> {
             });
         }
         self.commit(&mut state, async || {
-            let reply = self.local(call).await?;
+            let reply = self.local(call, None).await?;
             if reply.is_success() {
                 Ok(reply)
             } else {
@@ -350,7 +363,7 @@ impl<S: Server> Engine<S> {
         Ok(())
     }
 
-    async fn local(&self, call: &Call) -> Result<Reply, Fault> {
+    async fn local(&self, call: &Call, saved: Option<SavedNames>) -> Result<Reply, Fault> {
         let invalid = || Fault::Answer(format!("invalid request {} {}", call.method, call.path));
         let mut request = Request::new(Body::empty());
         *request.method_mut() =
@@ -371,6 +384,9 @@ impl<S: Server> Engine<S> {
         request.extensions_mut().insert(Caller {
             user_id: self.account,
         });
+        if let Some(saved) = saved {
+            request.extensions_mut().insert(saved);
+        }
         let Ok(response) = self.router.clone().oneshot(request).await;
         Ok(Reply::read(response).await)
     }

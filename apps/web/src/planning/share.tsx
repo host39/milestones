@@ -90,10 +90,10 @@ function People({ item, parentGoal, role, owner, access, expire, left }: Props) 
     <div className="dialog-form">
       {owns && (
         <Invite
-          busy={busy}
+          busy={busy || Boolean(keys.pending)}
           invite={(account, chosen) =>
-            keys.run(account, (signal) =>
-              inviteMember(item, { account, role: chosen }, { owner, signal })
+            keys.run(account, (signal, confirmedContact) =>
+              inviteMember(item, { account, role: chosen }, { owner, signal, confirmedContact })
             )
           }
         />
@@ -103,7 +103,13 @@ function People({ item, parentGoal, role, owner, access, expire, left }: Props) 
         {data.map((member) => (
           <li key={`${member.id}-${member.inherited ? "goal" : "direct"}`}>
             <span>
+              {member.savedName && (
+                <small>
+                  Saved as <bdi>{member.savedName}</bdi>
+                </small>
+              )}
               <strong dir="auto">{member.name}</strong>
+              {member.username && <small dir="auto">@{member.username}</small>}
               {memberNote(member) && <small>{memberNote(member)}</small>}
             </span>
             {owns && member.role !== "owner" && !member.inherited ? (
@@ -248,11 +254,12 @@ function Invite({
           autoComplete="off"
           spellCheck={false}
           maxLength={254}
+          disabled={busy}
           value={account}
           onChange={(event) => setAccount(event.currentTarget.value)}
         />
       </label>
-      <RoleSelect label="What they can do" value={role} change={setRole} />
+      <RoleSelect label="What they can do" value={role} change={setRole} disabled={busy} />
       <button type="submit" className="primary" disabled={busy || !account.trim()}>
         Invite
       </button>

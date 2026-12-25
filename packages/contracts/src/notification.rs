@@ -23,6 +23,13 @@ pub struct NotificationDto {
     /// Who did it. Null when the account was deleted.
     #[schema(required)]
     pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub actor_username: Option<String>,
+    /// Only on a device with a confirmed label for this person's sharing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub saved_name: Option<String>,
     #[schema(format = "uuid")]
     pub project_id: String,
     pub project_title: String,

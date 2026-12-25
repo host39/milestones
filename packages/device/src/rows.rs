@@ -110,6 +110,10 @@ pub struct Choice {
 /// the records it reads, so the server does not see when somebody is told something.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Inbox {
+    /// What this account called each contact when it first confirmed their sharing key.
+    /// RSAuth fingerprints include both the account and its public key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub contacts: BTreeMap<String, String>,
     /// Oldest first.
     pub choices: Vec<Choice>,
     pub read: BTreeSet<Uuid>,

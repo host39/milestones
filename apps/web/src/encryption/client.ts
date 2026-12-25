@@ -229,17 +229,23 @@ async function chat(account: string, path: string, options: BrowserOptions) {
   return serverFetch(to.slice(apiPrefix.length), { ...options, body });
 }
 
+function deviceHeaders({ ifMatch, fieldRevision, confirmedContact }: BrowserOptions) {
+  const headers: [string, string][] = [];
+  if (ifMatch !== undefined) headers.push(["if-match", ifMatch]);
+  if (fieldRevision !== undefined) headers.push(["x-field-revision", fieldRevision]);
+  if (confirmedContact) headers.push(["x-confirmed-contact", confirmedContact]);
+  return headers;
+}
+
 function deviceOf(account: string) {
   async function ask(path: string, options: BrowserOptions) {
-    const { body, ifMatch, fieldRevision } = options;
+    const { body } = options;
     if (body instanceof FormData) {
       const file = [...body.values()].find((value) => value instanceof File);
       if (!file) throw new Error();
       return respond(await call("upload", apiPrefix + path, file), account);
     }
-    const headers: [string, string][] = [];
-    if (ifMatch !== undefined) headers.push(["if-match", ifMatch]);
-    if (fieldRevision !== undefined) headers.push(["x-field-revision", fieldRevision]);
+    const headers = deviceHeaders(options);
     const input = body && (typeof body === "string" ? body : JSON.stringify(body));
     const method = options.method ?? (body ? "POST" : "GET");
     return respond(await call("request", method, apiPrefix + path, headers, input), account);

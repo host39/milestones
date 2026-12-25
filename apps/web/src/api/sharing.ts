@@ -16,13 +16,20 @@ import {
   taskSchema,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { decode, planningResponse, readItems, taskETag, taskPath } from "@web/api/planning";
+import {
+  decode,
+  decodePeople,
+  planningResponse,
+  readItems,
+  taskETag,
+  taskPath,
+} from "@web/api/planning";
 import { z } from "zod";
 
 /** A goal or project that people share. */
 export type SharedItem = { kind: SharedKindDto; id: string; title: string };
 export type HiddenShare = z.infer<typeof sharedSchema.shape.unavailable.element>;
-type Request = { owner: string; signal: AbortSignal };
+type Request = { owner: string; signal: AbortSignal; confirmedContact?: string };
 
 const memberList = listResponseSchema(memberSchema);
 const invitationList = listResponseSchema(invitationSchema);
@@ -47,7 +54,7 @@ function membersPath({ kind, id }: Pick<SharedItem, "kind" | "id">) {
 
 /** Includes separate grants through a goal and project for their owner. */
 export async function listMemberships(item: Pick<SharedItem, "kind" | "id">, request: Request) {
-  return (await decode(await planningResponse(membersPath(item), request), memberList)).items;
+  return (await decodePeople(await planningResponse(membersPath(item), request), memberList)).items;
 }
 
 /** Pickers and mentions need each person who joined once. */
@@ -120,7 +127,8 @@ export async function readShared(request: Request) {
 }
 
 export async function listInvitations(request: Request) {
-  return (await decode(await planningResponse("/v1/invitations", request), invitationList)).items;
+  return (await decodePeople(await planningResponse("/v1/invitations", request), invitationList))
+    .items;
 }
 
 export async function answerInvitation(id: string, join: boolean, request: Request) {

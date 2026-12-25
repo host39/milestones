@@ -270,6 +270,7 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     let invited = json!({
         "id": open["items"][0]["id"], "kind": "project", "title": "Launch",
         "owner": user["data"]["user"]["displayName"], "role": "viewer",
+        "ownerUsername": user["data"]["user"]["username"],
     });
     assert_eq!(open, json!({"items":[invited],"total":1}));
     missing(&member.get(&project).await);
