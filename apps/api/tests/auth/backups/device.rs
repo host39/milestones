@@ -80,10 +80,17 @@ async fn a_damaged_project_yields_a_merge_only_archive(pool: DbPool) -> Result<(
     assert!(preview.body["data"].get("replacementToken").is_none());
     let rejected = submit(&destination, "replace", &archive, Some(&token)).await;
     assert_eq!(rejected.body["code"], "FULL_BACKUP_REQUIRED");
+    let overlapping = merge(&destination, &archive).await;
+    assert_eq!(overlapping.body["code"], "BACKUP_CONFLICT");
+    let (archive, independent) = independent(&archive, |_| {})?;
     let merged = merge(&destination, &archive).await;
     assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+    let restored = independent["projects"][0]["id"].as_str().unwrap();
     assert_eq!(
-        destination.get(&format!("{projects}/{kept}")).await.status,
+        destination
+            .get(&format!("{projects}/{restored}"))
+            .await
+            .status,
         StatusCode::OK
     );
     assert_eq!(
@@ -163,12 +170,13 @@ async fn crossed_links_converge_and_restore_on_another_device(
         .map(|edge| edge["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, expected);
+    let (archive, expected) = independent(&archive, |_| {})?;
     let (destination, _) = start(&line(&router, &admin, false), &admin).await;
     destination
         .restore_backup(archive, None, None)
         .await
         .expect("restored");
-    assert_eq!(rows(&written(&destination).await)?, result);
+    assert_eq!(rows(&written(&destination).await)?, expected);
     first.disable().await.expect("back to plain text");
     Ok(())
 }
@@ -229,12 +237,13 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
         assert_eq!(assignment["projectId"], to);
         assert_eq!(assignment["labelId"], global);
     }
+    let (archive, expected) = independent(&archive, |_| {})?;
     let (destination, _) = start(&line(&router, &admin, false), &admin).await;
     destination
         .restore_backup(archive, None, None)
         .await
         .expect("restored");
-    assert_eq!(rows(&written(&destination).await)?, result);
+    assert_eq!(rows(&written(&destination).await)?, expected);
     second.disable().await.expect("back to plain text");
     Ok(())
 }

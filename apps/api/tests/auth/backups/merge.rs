@@ -412,11 +412,18 @@ pub(super) fn independent(
     for (name, collection) in rows.as_object().unwrap() {
         manifest["counts"][name] = json!(collection.as_array().unwrap().len());
     }
-    let file = &mut rows["attachments"][0];
-    let old = file["path"].as_str().unwrap().to_owned();
-    file["path"] = json!(format!("attachments/{}.png", file["id"].as_str().unwrap()));
-    for key in ["id", "path"] {
-        manifest["attachments"][0][key] = file[key].clone();
+    let mut files = Vec::new();
+    let attachments = rows["attachments"].as_array_mut().unwrap();
+    let entries = manifest["attachments"].as_array_mut().unwrap();
+    for (file, entry) in attachments.iter_mut().zip(entries) {
+        let old = file["path"].as_str().unwrap().to_owned();
+        let (prefix, extension) = old.rsplit_once('.').unwrap();
+        assert!(prefix.starts_with("attachments/"));
+        let path = format!("attachments/{}.{extension}", file["id"].as_str().unwrap());
+        file["path"] = json!(path);
+        entry["id"] = file["id"].clone();
+        entry["path"] = file["path"].clone();
+        files.push((old, path));
     }
     let data = serde_json::to_vec_pretty(&rows)?;
     manifest["data"]["sha256"] = json!(hex::encode(Sha256::digest(&data)));
@@ -427,8 +434,10 @@ pub(super) fn independent(
     serde_json::to_writer_pretty(&mut writer, &manifest)?;
     writer.start_file("data.json", options)?;
     writer.write_all(&data)?;
-    writer.start_file(rows["attachments"][0]["path"].as_str().unwrap(), options)?;
-    std::io::copy(&mut zip.by_name(old.as_str())?, &mut writer)?;
+    for (old, path) in files {
+        writer.start_file(path, options)?;
+        std::io::copy(&mut zip.by_name(&old)?, &mut writer)?;
+    }
     Ok((writer.finish()?.into_inner(), rows))
 }
 
