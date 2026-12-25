@@ -130,6 +130,11 @@ pub(crate) async fn connect<S: Server>(
 }
 
 impl<S: Server> Engine<S> {
+    /// Whether this device still needs to finish renewing owned data or shared spaces.
+    pub async fn key_renewal_pending(&self) -> bool {
+        self.lock().await.renewal_pending()
+    }
+
     /// Allows the server to open current records. Everything keeps the same data key.
     pub async fn open_to_server(&self) -> Result<Header, Fault> {
         let mut state = self.lock().await;
@@ -203,7 +208,8 @@ impl<S: Server> Engine<S> {
         state.ring.replace(keys);
         state.circle = circle;
         state.remember(&self.api(), memory).await?;
-        self.finish_rotation(&mut state).await
+        self.finish_rotation(&mut state).await;
+        Ok(())
     }
 
     /// Replaces the vault and sharing keys without changing who can open the account.
@@ -235,7 +241,8 @@ impl<S: Server> Engine<S> {
             .await?;
         state.ring.replace(keys);
         state.circle = circle;
-        self.finish_rotation(&mut state).await
+        self.finish_rotation(&mut state).await;
+        Ok(())
     }
 
     async fn prepare_rotation(&self, state: &mut State) -> Result<Header, Fault> {
@@ -273,13 +280,21 @@ impl<S: Server> Engine<S> {
         Ok(ids)
     }
 
-    async fn finish_rotation(&self, state: &mut State) -> Result<(), Fault> {
+    async fn finish_rotation(&self, state: &mut State) {
         state.settled = None;
-        self.read_vault(state).await?;
+        state.behind = true;
         state.stale = true;
-        self.update(state).await?;
-        state.reseal(&self.api(), &self.store).await?;
-        self.api().0.remember(&state.seen()).await
+        let result = async {
+            self.update(state).await?;
+            state.reseal(&self.api(), &self.store).await?;
+            self.api().0.remember(&state.seen()).await
+        }
+        .await;
+        if let Err(fault) = result {
+            // The new vault already exists. Return its key to the caller and retry later.
+            tracing::warn!(code = fault.code(), "client.key.renewal_pending");
+            state.note_unfinished();
+        }
     }
 }
 
