@@ -1497,7 +1497,8 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let bytes = download(&owner.client, &file_path).await;
     assert_eq!(open_file(&file_key, &attachment, &bytes), SECRET.as_bytes());
     let upload = format!("{path}/files");
-    let plain = send_file(&owner.client, &upload, SECRET.as_bytes()).await;
+    let owner_upload = owner.observed(&upload).await;
+    let plain = send_file(&owner.client, &owner_upload, SECRET.as_bytes()).await;
     failure(&plain, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     for reply in [
         outsider.client.get(&file_path).await,
@@ -1519,12 +1520,30 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         StatusCode::FORBIDDEN,
         "FORBIDDEN",
     );
-    done(
-        &owner
-            .client
-            .write("DELETE", &place, None, Value::Null)
-            .await,
+    let before = files(&folder);
+    // Remove the member after the upload passed its initial role check.
+    let second = router.clone();
+    let token = owner.client.token.to_owned();
+    let upload = member.observed(&upload).await;
+    let body = Body::from_stream(stream::once(async move {
+        let client = Client {
+            router: &second,
+            token: &token,
+        };
+        done(&client.write("DELETE", &place, None, Value::Null).await);
+        sealed
+    }));
+    let request = request("POST", &upload)
+        .header(AUTHORIZATION, format!("Bearer {}", member.client.token))
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .body(body)
+        .expect("request");
+    failure(
+        &send(&router, request).await,
+        StatusCode::FORBIDDEN,
+        "FORBIDDEN",
     );
+    assert_eq!(files(&folder), before);
     failure(
         &member.client.get(&records).await,
         StatusCode::NOT_FOUND,
