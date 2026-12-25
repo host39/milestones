@@ -11,7 +11,7 @@ use milestones_contracts::sealed::{
 use milestones_contracts::{
     DetailsResponse, InviteMemberRequest, MemberRoleRequest, RoleDto, SharedKindDto,
 };
-use milestones_core::domains::sealed::MAX_INVITATION_TITLE;
+use milestones_core::domains::sealed::{MAX_INVITATION_TITLE, SEALED_HISTORY_CHANGED};
 use milestones_core::{DomainError, Role, Shared, SharingService};
 use milestones_device::Store;
 use rsauth::vault::{Familiarity, Group, Seat};
@@ -228,7 +228,11 @@ impl State {
             self.push(api, store, Upload::Action).await?;
         }
         for id in ended {
-            api.act("DELETE", format!("{SEALED}/spaces/{id}")).await?;
+            api.act(
+                "DELETE",
+                self.observed_path(&format!("{SEALED}/spaces/{id}"))?,
+            )
+            .await?;
             let held = self.spaces.remove(&id);
             self.ending.remove(&id);
             self.circle.trust.forget(&id.to_string());
@@ -506,13 +510,19 @@ impl State {
                     .map(|offer| offer.owner.id)
                     .ok_or_else(|| DomainError::not_found("Invitation", id.to_string()))?;
                 self.require_accepted(api, owner).await?;
-                api.act("POST", format!("{SEALED}/spaces/{id}/invitation"))
-                    .await
-                    .map(drop)
+                api.act(
+                    "POST",
+                    self.observed_path(&format!("{SEALED}/spaces/{id}/invitation"))?,
+                )
+                .await
+                .map(drop)
             }
             Action::Decline(id) => {
-                api.act("DELETE", format!("{SEALED}/spaces/{id}/invitation"))
-                    .await?;
+                api.act(
+                    "DELETE",
+                    self.observed_path(&format!("{SEALED}/spaces/{id}/invitation"))?,
+                )
+                .await?;
                 self.leave(api, [*id]).await
             }
         }
@@ -522,7 +532,7 @@ impl State {
         let space = self
             .space_of(target)
             .ok_or_else(|| DomainError::not_found("Member", account.to_string()))?;
-        Ok(format!(
+        self.observed_path(&format!(
             "{SEALED}/spaces/{}/members/{account}",
             space.info.id
         ))
@@ -568,16 +578,25 @@ impl State {
             }
         };
         let title = self.invitation_title(store, space, target)?;
-        self.invited.insert((space, account));
+        let path = self.observed_path(&format!("{SEALED}/spaces/{space}/members"))?;
+        let added = self.invited.insert((space, account));
         let request = InviteToSpaceRequest {
             account_id: account,
             role: input.role,
             invited_as: handle.to_owned(),
             title,
         };
-        api.send("POST", format!("{SEALED}/spaces/{space}/members"), &request)
-            .await
-            .map(drop)
+        let result = api.send("POST", path, &request).await;
+        // A lost response might mean the invitation succeeded. A history rejection
+        // confirms it did not and must not authorize a key on the restored server.
+        if added
+            && result
+                .as_ref()
+                .is_err_and(|error| error.code() == SEALED_HISTORY_CHANGED)
+        {
+            self.invited.remove(&(space, account));
+        }
+        result.map(drop)
     }
 
     fn invitation_title(

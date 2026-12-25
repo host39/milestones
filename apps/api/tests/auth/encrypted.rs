@@ -619,6 +619,47 @@ async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn stale_private_upload_leaves_no_bytes_and_a_fresh_device_can_attach(pool: DbPool) {
+    let (folder, storage) = storage(&pool).await;
+    let (router, user, _) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let wire = line(&router, &user, false);
+    let (tab, keys) = start(&wire, &user).await;
+    let project = create(&tab, PROJECTS, json!({"title":"Beds"})).await;
+    let tasks = format!("{PROJECTS}/{project}/tasks");
+    let task = ask(&tab, "POST", &tasks, "1", json!({"title":"Plant"})).await;
+    let list = format!("{tasks}/{}/attachments", data(&task, "id"));
+    tab.sync().await.expect("saved");
+    let before = wire.kept(me(&user).id).await;
+    sqlx::query("UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq")
+        .execute(&pool).await.expect("restore");
+    let reply = tab.upload(&list, "plan.txt", "text/plain", b"Plant").await;
+    assert_eq!(reply.status, 409);
+    assert_eq!(reply.code(), Some("SEALED_HISTORY_CHANGED"));
+    assert_eq!(wire.kept(me(&user).id).await, before);
+    let allocated: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM sealed_files) + (SELECT count(*) FROM attachment_uploads)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("registered files and reservations");
+    assert_eq!(allocated, 0);
+    assert!(crate::sealed::files(&folder).is_empty());
+
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("new device opens restored account");
+    let reply = fresh
+        .upload(&list, "plan.txt", "text/plain", b"Plant")
+        .await;
+    assert_eq!(reply.status, 201);
+    let item: Value = serde_json::from_slice(&reply.body).expect("attachment");
+    let path = format!("{list}/{}", data(&item, "id"));
+    assert_eq!(fresh.download(&path).await.expect("file").bytes, b"Plant");
+    std::fs::remove_dir_all(folder).expect("clean up");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
     let (router, user, root) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
@@ -797,7 +838,9 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
         .as_str()
         .expect("space")
         .to_owned();
-    let accept = format!("/api/v1/sealed/spaces/{space}/invitation");
+    let accept = editor
+        .observed(&format!("/api/v1/sealed/spaces/{space}/invitation"))
+        .await;
     let joined = editor
         .client
         .write("POST", &accept, None, Value::Null)

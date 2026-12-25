@@ -1399,6 +1399,11 @@ impl State {
         self.spaces.get(&self.account).map_or(0, |held| held.seq)
     }
 
+    /// Keep a pending operation tied to the history the device actually saw.
+    pub fn observed_path(&self, path: &str) -> Result<String, Fault> {
+        Ok(format!("{path}?accountHistory={}", self.account_history()?))
+    }
+
     pub fn account_history(&self) -> Result<Uuid, Fault> {
         self.spaces
             .get(&self.account)

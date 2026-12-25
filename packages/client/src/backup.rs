@@ -271,7 +271,7 @@ impl<S: Server> Engine<S> {
                 "BACKUP_CONFLICT",
             ));
         }
-        let files = self.upload_files(&archive, &plan).await?;
+        let files = self.upload_files(&state, &archive, &plan).await?;
         let is_first = Cell::new(true);
         self.commit_in(&mut state, Upload::Whole, async || {
             // Another device was faster, and the person has not seen what it did.
@@ -286,6 +286,7 @@ impl<S: Server> Engine<S> {
 
     async fn upload_files(
         &self,
+        state: &State,
         archive: &[u8],
         plan: &MergePlan,
     ) -> Result<HashMap<Uuid, NewFile>, Fault> {
@@ -294,7 +295,7 @@ impl<S: Server> Engine<S> {
         for (_, item) in &plan.data().attachments {
             let (key, sealed) = seal_file(item.id(), &content.read(item)?)?;
             let space = self.account();
-            let path = format!("{SEALED}/spaces/{space}/files");
+            let path = state.observed_path(&format!("{SEALED}/spaces/{space}/files"))?;
             let id = self.api().upload(path, sealed).await?;
             files.insert(item.id(), NewFile { id, key });
         }

@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
-    Sealed, SealedChange, SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation,
-    SpaceMember, SpaceScope, history_changed,
+    ObservedAccount, Sealed, SealedChange, SealedFile, SealedRecord, SealedRepository, Space,
+    SpaceInvitation, SpaceMember, SpaceScope, history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
@@ -380,15 +380,36 @@ impl PgSealedRepository {
         }
     }
 
+    /// Compare the device's history inside the write transaction, after body receipt.
+    /// Keep the conversion lock and the same ordered row locks as a push.
+    async fn begin_observed(
+        &self,
+        caller: ObservedAccount,
+        space: Uuid,
+    ) -> DomainResult<Transaction<'static, Postgres>> {
+        let mut tx = self.pool.begin_write(caller.id).await?;
+        let current: Vec<(Uuid, Uuid)> = sqlx::query_as(SHARING_HISTORIES)
+            .bind(caller.id)
+            .bind(space)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if !current.contains(&(caller.id, caller.history)) {
+            return Err(history_changed());
+        }
+        Ok(tx)
+    }
+
     /// Runs one statement on a space and moves its owner's cursor when it changed something.
     async fn change_member(
         &self,
+        caller: ObservedAccount,
         space: &Space,
         statement: &'static str,
         account: Uuid,
         values: &[&str],
     ) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_session_write().await?;
+        let mut tx = self.begin_observed(caller, space.id).await?;
         let mut query = sqlx::query(statement).bind(space.id).bind(account);
         for value in values {
             query = query.bind(*value);
@@ -409,13 +430,13 @@ impl PgSealedRepository {
     async fn answer(
         &self,
         statement: &'static str,
-        account: Uuid,
+        account: ObservedAccount,
         space: Uuid,
     ) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_session_write().await?;
+        let mut tx = self.begin_observed(account, space).await?;
         let owner = sqlx::query_scalar::<_, Uuid>(statement)
             .bind(space)
-            .bind(account)
+            .bind(account.id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(failed)?;
@@ -566,26 +587,16 @@ impl SealedRepository for PgSealedRepository {
 
     async fn save_space(
         &self,
-        owner: Uuid,
-        account_history: Uuid,
+        owner: ObservedAccount,
         id: Uuid,
         scope: SpaceScope,
     ) -> DomainResult<Option<Uuid>> {
         let (record, goal, kind) = columns(scope);
-        let mut tx = self.pool.begin_session_write().await?;
-        let current: Vec<(Uuid, Uuid)> = sqlx::query_as(SHARING_HISTORIES)
-            .bind(owner)
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(failed)?;
-        if !current.contains(&(owner, account_history)) {
-            return Err(history_changed());
-        }
+        let mut tx = self.begin_observed(owner, id).await?;
         for statement in [SAVE_SPACE, MOVE_SPACE] {
             if let Some(history) = sqlx::query_scalar(statement)
                 .bind(id)
-                .bind(owner)
+                .bind(owner.id)
                 .bind(record)
                 .bind(goal)
                 .bind(kind)
@@ -593,7 +604,7 @@ impl SealedRepository for PgSealedRepository {
                 .await
                 .map_err(failed)?
             {
-                notify(&mut tx, owner).await?;
+                notify(&mut tx, owner.id).await?;
                 tx.commit().await.map_err(failed)?;
                 return Ok(Some(history));
             }
@@ -601,17 +612,11 @@ impl SealedRepository for PgSealedRepository {
         Ok(None)
     }
 
-    async fn delete_space(&self, owner: Uuid, id: Uuid) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_session_write().await?;
-        // A device that is writing to the space holds this lock.
-        sqlx::query(LOCK_SPACES)
-            .bind([id])
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
+    async fn delete_space(&self, owner: ObservedAccount, id: Uuid) -> DomainResult<bool> {
+        let mut tx = self.begin_observed(owner, id).await?;
         let deleted = sqlx::query(DELETE_SPACE)
             .bind(id)
-            .bind(owner)
+            .bind(owner.id)
             .execute(&mut *tx)
             .await
             .map_err(failed)?
@@ -619,18 +624,19 @@ impl SealedRepository for PgSealedRepository {
         if deleted == 0 {
             return Ok(false);
         }
-        notify(&mut tx, owner).await?;
+        notify(&mut tx, owner.id).await?;
         tx.commit().await.map_err(failed)?;
         Ok(true)
     }
 
     async fn invite(
         &self,
+        owner: ObservedAccount,
         space: &Space,
         member: &NewMember,
         title: Option<&Sealed>,
     ) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_session_write().await?;
+        let mut tx = self.begin_observed(owner, space.id).await?;
         reserve_invitation(&mut tx, member.account).await?;
         let changed = sqlx::query(INVITE)
             .bind(space.id)
@@ -652,25 +658,76 @@ impl SealedRepository for PgSealedRepository {
         Ok(true)
     }
 
-    async fn set_role(&self, space: &Space, account: Uuid, role: Role) -> DomainResult<bool> {
-        self.change_member(space, SET_ROLE, account, &[role.as_str()])
+    async fn set_role(
+        &self,
+        owner: ObservedAccount,
+        space: &Space,
+        account: Uuid,
+        role: Role,
+    ) -> DomainResult<bool> {
+        self.change_member(owner, space, SET_ROLE, account, &[role.as_str()])
             .await
     }
 
-    async fn remove_member(&self, space: &Space, account: Uuid) -> DomainResult<bool> {
-        self.change_member(space, REMOVE, account, &[]).await
+    async fn remove_member(
+        &self,
+        caller: ObservedAccount,
+        space: &Space,
+        account: Uuid,
+    ) -> DomainResult<bool> {
+        self.change_member(caller, space, REMOVE, account, &[])
+            .await
     }
 
-    async fn accept(&self, account: Uuid, space: Uuid) -> DomainResult<bool> {
+    async fn accept(&self, account: ObservedAccount, space: Uuid) -> DomainResult<bool> {
         self.answer(ACCEPT, account, space).await
     }
 
-    async fn decline(&self, account: Uuid, space: Uuid) -> DomainResult<bool> {
+    async fn decline(&self, account: ObservedAccount, space: Uuid) -> DomainResult<bool> {
         self.answer(DECLINE, account, space).await
     }
 
-    async fn add_file(&self, id: Uuid, file: SealedFile, plain: bool) -> DomainResult<()> {
-        let mut tx = self.pool.begin_session_write().await?;
+    async fn add_file(
+        &self,
+        caller: Option<ObservedAccount>,
+        space: Uuid,
+        id: Uuid,
+        file: SealedFile,
+        plain: bool,
+    ) -> DomainResult<()> {
+        let mut tx = if let Some(caller) = caller {
+            let mut tx = self.begin_observed(caller, space).await?;
+            let allowed: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM sealed_access
+                 WHERE account_id=$1 AND space_id=$2 AND owner_id=$3 AND role IN ('editor','owner'))",
+            )
+            .bind(caller.id)
+            .bind(space)
+            .bind(file.owner)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+            if !allowed {
+                return Err(DomainError::forbidden(
+                    "You can no longer upload to this space.",
+                ));
+            }
+            tx
+        } else {
+            // The first conversion stages private files before the space exists.
+            let mut tx = self.pool.begin_write(file.owner).await?;
+            if plain
+                || space != file.owner
+                || sqlx::query_scalar::<_, bool>(IS_ENCRYPTED)
+                    .bind(file.owner)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(failed)?
+            {
+                return Err(history_changed());
+            }
+            tx
+        };
         release(&mut tx, file.owner, id).await?;
         if let Some(limit) = self.owner_max_bytes {
             let stored: i64 = sqlx::query_scalar(STORED)

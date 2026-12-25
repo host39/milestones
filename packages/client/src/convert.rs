@@ -199,7 +199,7 @@ impl<S: Server> Engine<S> {
                     Some(plain) => *plain,
                     None => {
                         let bytes = self.read_file(id, file).await?;
-                        let path = format!("{SEALED}/plain-files");
+                        let path = state.observed_path(&format!("{SEALED}/plain-files"))?;
                         let plain = api.upload(path, bytes).await?;
                         files.insert(file, plain);
                         plain
