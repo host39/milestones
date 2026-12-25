@@ -10,8 +10,8 @@ use milestones_contracts::sealed::SaveSealedRequest;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
-use super::{Line, PROJECTS, ask, code, create, get, line, me, start, titles, try_ask};
 use crate::data;
+use crate::encrypted::{Line, PROJECTS, ask, code, create, get, line, me, start, titles, try_ask};
 use crate::resources::sessions_with_storage;
 
 const ALL: BackupChoice = BackupChoice {
