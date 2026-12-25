@@ -41,6 +41,7 @@ final class SessionStore {
             data.writeUTF(session.owner);
             data.writeLong(session.expires);
             data.writeUTF(session.token);
+            data.writeUTF(session.login);
         }
         sealed.write(session.origin, buffer.toByteArray());
     }
@@ -48,7 +49,7 @@ final class SessionStore {
     Session read(Server server) throws Exception {
         if (!sealed.exists()) return null;
         try (DataInputStream data = new DataInputStream(new ByteArrayInputStream(sealed.read(server.origin)))) {
-            Session session = new Session(server.origin, data.readUTF(), data.readLong(), data.readUTF());
+            Session session = new Session(server.origin, data.readUTF(), data.readLong(), data.readUTF(), data.readUTF());
             session.check(server.origin, session.owner);
             return session;
         } catch (Exception unavailable) {
