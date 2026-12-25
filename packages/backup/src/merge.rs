@@ -30,65 +30,23 @@ pub fn plan(
     owner: Uuid,
     stage: impl FnMut(Uuid, u64) -> Result<Option<std::fs::File>, Error>,
 ) -> Result<(Preview, MergePlan), Error> {
-    let (summary, counts, bytes) = checked(input, stage)?;
-    let supported = [
-        "goals",
-        "projects",
-        "fields",
-        "fieldOptions",
-        "fieldIterations",
-        "fieldValues",
-        "views",
-        "viewVisibleFields",
-        "viewWipLimits",
-        "tasks",
-        "workLinks",
-        "viewTaskOrder",
-        "activity",
-        "tombstones",
-        "labels",
-        "labelAssignments",
-        "dependencies",
-        "attachments",
-    ];
-    let mut total = 0;
-    for (name, count) in counts.0 {
-        let count = count.as_u64().ok_or(Error::Data)?;
-        if count > 0 && !supported.contains(&name.as_str()) {
-            return Err(Error::Unsupported);
-        }
-        total += count;
-    }
-    // Unlike streaming preview, the additive transaction retains its typed
-    // working set and creates search documents for the imported text.
-    if total > 10_000 || bytes.len() > 16 * 1024 * 1024 {
-        return Err(Error::Limit);
-    }
-    let mut rows: BTreeMap<String, Vec<Fields>> =
-        serde_json::from_slice(&bytes).map_err(|_| Error::Data)?;
-    drop(bytes);
     let mut draft = MergeDraft::default();
-    // The schema orders work before assignments, regardless of JSON key order.
     let mut parents = BTreeMap::new();
     let mut visible = BTreeMap::<Uuid, Vec<Uuid>>::new();
-    for &(name, _) in COLLECTIONS {
-        for Fields(row) in rows.remove(name).ok_or(Error::Data)? {
-            // Match the API's planning input bound before search tokenization.
-            if row
-                .values()
-                .any(|value| value.as_str().is_some_and(|s| s.len() > 64 * 1024))
-            {
-                return Err(Error::Limit);
-            }
-            if name == "viewVisibleFields" {
-                let field = row["fieldId"].as_str().and_then(id).ok_or(Error::Data)?;
-                let view = row["viewId"].as_str().and_then(id).ok_or(Error::Data)?;
-                visible.entry(view).or_default().push(field);
-            } else {
-                append(&mut draft, owner, name, &row, &mut parents).ok_or(Error::Data)?;
-            }
+    let summary = checked(input, stage, |name, Fields(row)| {
+        if name == "viewVisibleFields" {
+            let Some(field) = row["fieldId"].as_str().and_then(id) else {
+                return false;
+            };
+            let Some(view) = row["viewId"].as_str().and_then(id) else {
+                return false;
+            };
+            visible.entry(view).or_default().push(field);
+            true
+        } else {
+            append(&mut draft, owner, name, &row, &mut parents).is_some()
         }
-    }
+    })?;
     draft.views = draft
         .views
         .into_iter()

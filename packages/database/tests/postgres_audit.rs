@@ -42,7 +42,7 @@ async fn events_commit_exactly_with_export_transitions(pool: PgPool) -> TestResu
     let first = exports.claim(Uuid::now_v7()).await?.expect("queued");
     let current = exports.claim(Uuid::now_v7()).await?.expect("interrupted");
     assert!(!exports.publish(&first, 100).await?);
-    exports.fail(&first).await?;
+    exports.fail(&first, None).await?;
     assert_eq!(audit.list(None, page).await?.total, 1);
     sqlx::query(REJECT).execute(&pool).await?;
     assert!(exports.publish(&current, 100).await.is_err());
@@ -75,7 +75,7 @@ async fn assert_retries(
         .expect("matching options");
     for _ in 0..2 {
         let retry = exports.claim(Uuid::now_v7()).await?.expect("attempt");
-        exports.fail(&retry).await?;
+        exports.fail(&retry, None).await?;
         assert_eq!(exports.get(owner, next.id).await?.state, "queued");
         assert_eq!(audit.list(None, page).await?.total, 3);
         sqlx::query("UPDATE backup_exports SET next_attempt=now() WHERE id=$1")
@@ -96,11 +96,11 @@ async fn assert_terminal_failure(
 ) -> TestResult {
     let last = exports.claim(Uuid::now_v7()).await?.expect("final attempt");
     sqlx::query(REJECT).execute(pool).await?;
-    assert!(exports.fail(&last).await.is_err());
+    assert!(exports.fail(&last, None).await.is_err());
     assert_eq!(exports.get(owner, id).await?.state, "running");
     sqlx::query(UNBLOCK).execute(pool).await?;
-    exports.fail(&last).await?;
-    exports.fail(&last).await?;
+    exports.fail(&last, None).await?;
+    exports.fail(&last, None).await?;
     assert_eq!(exports.get(owner, id).await?.state, "failed");
     let outcomes = audit
         .list(Some("backup.export"), PaginationOptions::default())

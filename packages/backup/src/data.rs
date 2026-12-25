@@ -380,7 +380,7 @@ impl State<'_> {
         Some(())
     }
 
-    fn validate(&mut self, name: &str, keys: &[&str], Fields(row): Fields) -> Option<()> {
+    fn validate(&mut self, name: &str, keys: &[&str], Fields(row): &Fields) -> Option<()> {
         let record = !matches!(
             name,
             "fieldOptions"
@@ -410,21 +410,24 @@ impl State<'_> {
         {
             return None;
         }
-        self.validate_values(name, &row)?;
-        if name == "activity"
-            && row["links"] == true
-            && (!matches!(row["kind"].as_str()?, "task" | "subtask")
-                || row
-                    .iter()
-                    .any(|(key, value)| key != "links" && value.as_bool() == Some(true)))
-        {
-            return None;
+        self.validate_values(name, row)?;
+        if name == "activity" && row["links"] == true {
+            let task = matches!(row["kind"].as_str()?, "task" | "subtask");
+            let created_from_taskies = row.get("source").is_some_and(|source| source == "taskies")
+                && row["revision"] == "1"
+                && row["deleted"] != true;
+            let links_only = !row
+                .iter()
+                .any(|(key, value)| key != "links" && value.as_bool() == Some(true));
+            if !task || !(created_from_taskies || links_only) {
+                return None;
+            }
         }
         if let Some(selection) = &mut self.selection {
-            selection.record(name, &row)?;
+            selection.record(name, row)?;
         }
-        self.fields.record(name, &row)?;
-        self.tombstones.record(name, &row)?;
+        self.fields.record(name, row)?;
+        self.tombstones.record(name, row)?;
         if name == "tasks" && !row["parentId"].is_null() {
             self.subtasks += 1;
         }
@@ -448,6 +451,7 @@ struct Rows<'a, 'b> {
     keys: &'a [&'a str],
     expected: u32,
     state: &'a mut State<'b>,
+    collect: &'a mut dyn FnMut(&str, Fields) -> bool,
 }
 
 impl<'de> Visitor<'de> for Rows<'_, '_> {
@@ -461,7 +465,10 @@ impl<'de> Visitor<'de> for Rows<'_, '_> {
         let mut count = 0;
         while let Some(row) = seq.next_element::<Fields>()? {
             count += 1;
-            if count > self.expected || self.state.validate(self.name, self.keys, row).is_none() {
+            if count > self.expected
+                || self.state.validate(self.name, self.keys, &row).is_none()
+                || !(self.collect)(self.name, row)
+            {
                 return Err(A::Error::custom("invalid row"));
             }
         }
@@ -475,6 +482,7 @@ impl<'de> Visitor<'de> for Rows<'_, '_> {
 struct Collections<'a, 'b> {
     expected: &'a BTreeMap<String, u32>,
     state: &'a mut State<'b>,
+    collect: &'a mut dyn FnMut(&str, Fields) -> bool,
 }
 
 impl<'de> Visitor<'de> for Collections<'_, '_> {
@@ -508,6 +516,7 @@ impl<'de> Visitor<'de> for Collections<'_, '_> {
                     keys,
                     expected: self.expected[name],
                     state: self.state,
+                    collect: self.collect,
                 })
                 .map_err(A::Error::custom)?;
         }
@@ -519,6 +528,7 @@ pub(super) fn check<'a>(
     bytes: &[u8],
     manifest: &Manifest,
     files: BTreeMap<&'a str, &'a AttachmentEntry>,
+    collect: &mut dyn FnMut(&str, Fields) -> bool,
 ) -> Result<Preview, PreviewError> {
     let mut counts = BTreeMap::new();
     let mut remaining = 100_000u64;
@@ -548,6 +558,7 @@ pub(super) fn check<'a>(
         .deserialize_map(Collections {
             expected: &counts,
             state: &mut state,
+            collect,
         })
         .map_err(|_| PreviewError::Data)?;
     parser.end().map_err(|_| PreviewError::Data)?;

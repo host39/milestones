@@ -47,6 +47,31 @@ fn work_links_preserve_remote_text_and_order_in_full_and_selected_plans() {
 }
 
 #[test]
+fn taskies_creation_can_include_the_first_work_link() {
+    let mut rows = merge_rows();
+    rows["activity"][1]["source"] = json!("taskies");
+    rows["activity"][1]["links"] = json!(true);
+    rows["workLinks"] = json!([linked_work()["workLinks"][0].clone()]);
+
+    let zip = package(&rows, |_| {}, None);
+    let (_, plan) = merge::plan(Cursor::new(zip), Uuid::now_v7(), |_, _| Ok(None)).unwrap();
+    assert_eq!(
+        plan.data().work_links[&Uuid::parse_str(&key(2)).unwrap()]
+            .as_slice()
+            .len(),
+        1
+    );
+    let event = plan
+        .data()
+        .history
+        .iter()
+        .find(|event| event.kind == "task")
+        .unwrap();
+    assert!(event.changes.contains(&"links"));
+    assert!(event.changes.contains(&"title"));
+}
+
+#[test]
 fn work_links_reject_bad_targets_credentials_duplicates_and_invalid_order() {
     let rows = linked_work();
     for (path, value) in [

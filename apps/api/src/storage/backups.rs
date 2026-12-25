@@ -4,13 +4,15 @@
 mod restore;
 
 use std::fs::File;
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
-use milestones_backup::{MAX_BYTES, Writer};
+use milestones_backup::{MAX_BYTES, PreviewError, Writer, merge};
 use milestones_core::{BoxError, DomainResult};
-use milestones_database::repositories::{BackupAttempt, PgBackupRepository, Snapshot};
+use milestones_database::repositories::{
+    BackupAttempt, BackupFailure, PgBackupRepository, Snapshot,
+};
 use serde_json::Value;
 use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
@@ -62,9 +64,16 @@ impl Exporter {
         match build {
             Ok(Ok(size)) if self.repository.publish(&attempt, size).await? => Ok(()),
             Ok(Ok(_)) => Err("backup.stale".into()),
-            _ => {
-                self.repository.fail(&attempt).await?;
-                tracing::warn!("api.backups.attempt.failed");
+            failed => {
+                let reason = match &failed {
+                    Ok(Err(error)) => failure_reason(error.as_ref()),
+                    _ => None,
+                };
+                self.repository.fail(&attempt, reason).await?;
+                tracing::warn!(
+                    reason = reason.map_or("transient", BackupFailure::code),
+                    "api.backups.attempt.failed"
+                );
                 Ok(())
             }
         }
@@ -102,7 +111,7 @@ impl Exporter {
         for row in &snapshot.data["attachments"] {
             let item: Value = serde_json::from_str(row)?;
             let size = item["size"].as_u64().ok_or("invalid size")?;
-            remaining = remaining.checked_sub(size).ok_or("backup.size.exceeded")?;
+            remaining = remaining.checked_sub(size).ok_or(BackupFailure::Archive)?;
             let id = Uuid::parse_str(item["id"].as_str().ok_or("invalid id")?)?;
             let file_id = *snapshot.files.get(&id).ok_or("missing attachment key")?;
             let file = self
@@ -113,6 +122,7 @@ impl Exporter {
         }
         let dir = self.storage.directory.clone();
         let name = filename(attempt.artifact);
+        let owner = attempt.owner_id;
         let (cancel, _receiver) = oneshot::channel::<()>();
         // Open exclusively before dispatch. Even a worker delayed beyond
         // cancellation and cleanup can only write to the original inode.
@@ -126,6 +136,16 @@ impl Exporter {
                 files,
                 &cancel,
             )?;
+            let input = ArchiveFile {
+                file: directory::open(&dir, &name)?,
+                cancel: &cancel,
+            };
+            merge::plan(input, owner, |_, _| Ok(None)).map_err(|error| -> BoxError {
+                match error {
+                    PreviewError::Storage => io::Error::other("backup.restore-read.failed").into(),
+                    _ => BackupFailure::Restore.into(),
+                }
+            })?;
             dir.sync_all()?;
             Ok(size)
         })
@@ -145,26 +165,50 @@ impl Exporter {
     }
 }
 
+fn failure_reason(error: &(dyn std::error::Error + 'static)) -> Option<BackupFailure> {
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if let Some(reason) = error.downcast_ref::<BackupFailure>() {
+            return Some(*reason);
+        }
+        next = error
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .map(|inner| inner as &(dyn std::error::Error + 'static))
+            .or_else(|| error.source());
+    }
+    None
+}
+
 // Enforce the limit on the actual ZIP, including metadata and central directory.
 // ZIP writers seek backwards to patch headers, so count offsets, not writes.
-struct Output<'a> {
+struct ArchiveFile<'a> {
     file: File,
     cancel: &'a oneshot::Sender<()>,
 }
 
-impl Seek for Output<'_> {
+impl Seek for ArchiveFile<'_> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         self.file.seek(pos)
     }
 }
 
-impl Write for Output<'_> {
+impl Read for ArchiveFile<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.is_closed() {
+            return Err(io::Error::other("backup.cancelled"));
+        }
+        self.file.read(bytes)
+    }
+}
+
+impl Write for ArchiveFile<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.cancel.is_closed() {
             return Err(io::Error::other("backup.cancelled"));
         }
         if (bytes.len() as u64) > MAX_BYTES.saturating_sub(self.file.stream_position()?) {
-            return Err(io::Error::other("backup.size.exceeded"));
+            return Err(io::Error::other(BackupFailure::Archive));
         }
         self.file.write(bytes)
     }
@@ -189,7 +233,7 @@ fn archive(
     if rows.len() != files.len() {
         return Err("inconsistent backup attachments".into());
     }
-    let mut writer = Writer::new(BufWriter::new(Output { file, cancel }));
+    let mut writer = Writer::new(BufWriter::new(ArchiveFile { file, cancel }));
     for (row, file) in rows.iter().zip(files) {
         writer.attach(row, file)?;
     }
@@ -257,7 +301,7 @@ mod tests {
         let path = std::env::temp_dir().join(filename(Uuid::now_v7()));
         let file = File::create_new(&path)?;
         let (cancel, receiver) = oneshot::channel();
-        let mut output = Output {
+        let mut output = ArchiveFile {
             file,
             cancel: &cancel,
         };

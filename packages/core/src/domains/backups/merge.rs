@@ -570,7 +570,12 @@ impl BackupEvent {
                 "priority" | "estimate" | "trackedMinutes" => {
                     matches!(self.kind, "task" | "subtask")
                 }
-                "links" | "assignees" | "project" => {
+                "links" => {
+                    matches!(self.kind, "task" | "subtask")
+                        && (self.changes.len() == 1
+                            || (self.revision == 1 && self.source == Some(ActivitySource::Taskies)))
+                }
+                "assignees" | "project" => {
                     self.changes.len() == 1 && matches!(self.kind, "task" | "subtask")
                 }
                 "customFields" => self.kind == "task",

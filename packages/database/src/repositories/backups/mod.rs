@@ -10,6 +10,32 @@ pub use crate::repositories::backups::merge::{PreparedMerge, ReservedMerge};
 pub use crate::repositories::backups::snapshot::Snapshot;
 use crate::repositories::owner::OwnerWrite;
 
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub enum BackupFailure {
+    #[error("backup.limit.files")]
+    Files,
+    #[error("backup.limit.records")]
+    Records,
+    #[error("backup.limit.metadata")]
+    Metadata,
+    #[error("backup.limit.archive")]
+    Archive,
+    #[error("backup.restore-validation.failed")]
+    Restore,
+}
+
+impl BackupFailure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Records => "records",
+            Self::Metadata => "metadata",
+            Self::Archive => "archive",
+            Self::Restore => "restore",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PgBackupRepository(PgPool);
 
@@ -23,6 +49,7 @@ pub struct Backup {
     pub requested_at: String,
     pub selected_projects: Option<i32>,
     pub include_attachments: bool,
+    pub failure_reason: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -75,6 +102,7 @@ impl PgBackupRepository {
                attempts = CASE WHEN backup_exports.state = 'failed' THEN 0 ELSE backup_exports.attempts END,
                requested_at = CASE WHEN backup_exports.state = 'failed' THEN now() ELSE backup_exports.requested_at END,
                next_attempt = CASE WHEN backup_exports.state = 'failed' THEN now() ELSE backup_exports.next_attempt END,
+               failure_reason = NULL,
                project_ids = excluded.project_ids, include_attachments = excluded.include_attachments,
                state = CASE WHEN backup_exports.state = 'failed' THEN 'queued' ELSE backup_exports.state END
              WHERE backup_exports.state = 'failed' OR (
@@ -82,7 +110,7 @@ impl PgBackupRepository {
                AND backup_exports.include_attachments = excluded.include_attachments)
              RETURNING id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
                       to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
-                      cardinality(project_ids) AS selected_projects, include_attachments",
+                      cardinality(project_ids) AS selected_projects, include_attachments, failure_reason",
         )
         .bind(owner)
         .bind(id)
@@ -115,7 +143,7 @@ impl PgBackupRepository {
         sqlx::query_as(
             "SELECT id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
                       to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
-                      cardinality(project_ids) AS selected_projects, include_attachments
+                      cardinality(project_ids) AS selected_projects, include_attachments, failure_reason
              FROM backup_exports WHERE owner_id = $1 AND id = $2",
         ).bind(owner).bind(id).fetch_optional(&self.0).await
          .map_err(|err| DomainError::internal("database.backups.get.failed", err))?
@@ -126,7 +154,7 @@ impl PgBackupRepository {
         sqlx::query_as(
             "SELECT id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
                       to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
-                      cardinality(project_ids) AS selected_projects, include_attachments
+                      cardinality(project_ids) AS selected_projects, include_attachments, failure_reason
              FROM backup_exports WHERE owner_id = $1 AND state IN ('queued', 'running', 'ready')
              ORDER BY requested_at DESC, id DESC LIMIT 1",
         )
@@ -151,10 +179,15 @@ impl PgBackupRepository {
         .await
     }
 
-    pub async fn fail(&self, attempt: &BackupAttempt) -> sqlx::Result<()> {
+    pub async fn fail(
+        &self,
+        attempt: &BackupAttempt,
+        reason: Option<BackupFailure>,
+    ) -> sqlx::Result<()> {
         sqlx::query(
             "WITH finished AS (UPDATE backup_exports SET artifact = NULL,
-               state = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
+               state = CASE WHEN attempts >= 3 OR $4::text IS NOT NULL THEN 'failed' ELSE 'queued' END,
+               failure_reason = $4,
                next_attempt = now() + least(attempts, 2) * interval '1 minute'
              WHERE id = $1 AND artifact = $2 AND state = 'running' AND owner_id = $3
              RETURNING owner_id, state, request_event)
@@ -166,6 +199,7 @@ impl PgBackupRepository {
         .bind(attempt.id)
         .bind(attempt.artifact)
         .bind(attempt.owner_id)
+        .bind(reason.map(BackupFailure::code))
         .execute(&self.0)
         .await?;
         Ok(())

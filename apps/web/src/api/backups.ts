@@ -18,6 +18,16 @@ const summary = detailsResponseSchema(backupPreviewSchema);
 const mib = 1024 * 1024;
 const memoryLimit = 64 * mib;
 const transferTimeout = 330_000;
+const failures = new Map([
+  [
+    "files",
+    "This backup includes more than 256 attachments. Export without attachments or select fewer projects.",
+  ],
+  ["records", "This backup includes more than 100,000 records. Select fewer projects."],
+  ["metadata", "This backup exceeds the 16 MiB limit for planning records. Select fewer projects."],
+  ["archive", "This backup exceeds 1 GiB. Export without attachments or select fewer projects."],
+  ["restore", "The server couldn’t verify that this backup can be imported."],
+]);
 
 type Request = { owner: string; signal: AbortSignal };
 export type Archive = { file: File; password?: string };
@@ -78,8 +88,11 @@ export async function awaitBackup(
   if (!started) throw new BackupError("No existing backup is available.");
   let current = started;
   for (let count = 0; current.status !== "ready"; count++) {
-    if (current.status === "failed")
-      throw new BackupError("The server couldn’t create this backup.");
+    if (current.status === "failed") {
+      throw new BackupError(
+        failures.get(current.failureReason ?? "") ?? "The server couldn’t create this backup."
+      );
+    }
     if (count === 90) throw new BackupError("The backup is still running. Check again later.");
     await wait(signal);
     current = await status(started.id);

@@ -207,13 +207,14 @@ impl<R: Read + Seek> Files<R> {
 }
 
 pub fn preview(input: impl Read + Seek) -> Result<Preview, PreviewError> {
-    checked(input, |_, _| Ok(None)).map(|(summary, _, _)| summary)
+    checked(input, |_, _| Ok(None), |_, _| true)
 }
 
 fn checked(
     input: impl Read + Seek,
     mut stage: impl FnMut(Uuid, u64) -> Result<Option<std::fs::File>, PreviewError>,
-) -> Result<(Preview, Fields, Vec<u8>), PreviewError> {
+    mut collect: impl FnMut(&str, Fields) -> bool,
+) -> Result<Preview, PreviewError> {
     let mut archive = Archive::open(input)?;
     let manifest = manifest(&archive.manifest()?)?;
     if archive.len() != manifest.attachments.len() + 2 {
@@ -227,7 +228,8 @@ fn checked(
         }
     }
     let bytes = archive.data(manifest.data.size, &manifest.data.sha256)?;
-    let summary = data::check(&bytes, &manifest, files)?;
+    let summary = data::check(&bytes, &manifest, files, &mut collect)?;
+    drop(bytes);
     for AttachmentObject(item) in &manifest.attachments {
         let id = data::id(&item.id).ok_or(PreviewError::Manifest)?;
         let mut file = stage(id, item.size)?;
@@ -241,5 +243,5 @@ fn checked(
             file.sync_all().map_err(|_| PreviewError::Storage)?;
         }
     }
-    Ok((summary, manifest.counts, bytes))
+    Ok(summary)
 }

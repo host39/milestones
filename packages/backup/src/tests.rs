@@ -538,9 +538,29 @@ fn merge_requires_complete_scoped_references_and_history() {
     let mut deleted = rows.clone();
     deleted["activity"][0]["deleted"] = json!(true);
     assert!(matches!(check(&deleted), Err(PreviewError::Data)));
-    let mut large = rows;
-    large["tasks"][0]["description"] = json!("a".repeat(64 * 1024 + 1));
-    assert!(matches!(check(&large), Err(PreviewError::Limit)));
+}
+
+#[test]
+fn merge_accepts_exported_history_and_markdown_above_the_old_import_limits() {
+    let mut rows = merge_rows();
+    let description = "a".repeat(64 * 1024 + 1);
+    rows["tasks"][0]["description"] = json!(description);
+    rows["tasks"][0]["revision"] = json!("10001");
+    let mut update = rows["activity"][1].clone();
+    update["title"] = json!(false);
+    let history = rows["activity"].as_array_mut().unwrap();
+    for revision in 2..=10_001 {
+        update["revision"] = json!(revision.to_string());
+        history.push(update.clone());
+    }
+
+    let archive = package(&rows, |_| {}, None);
+    let (_, plan) = merge::plan(Cursor::new(archive), Uuid::now_v7(), |_, _| Ok(None)).unwrap();
+    assert_eq!(plan.data().history.len(), 10_002);
+    assert_eq!(
+        plan.data().work[0].1.fields().details.description,
+        description
+    );
 }
 
 #[test]

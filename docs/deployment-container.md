@@ -173,6 +173,8 @@ Set `TASKIES_TASK_CREATES_ENABLED=true` to allow selected Taskies records to be 
 
 Use **Download Backup** from Settings to export the signed-in account or selected projects. You can include attachments and protect the download with a password. A password-protected export uses the `.zip.age` extension. Keep its password so it can be opened during import.
 
+An account export can contain up to 100,000 planning and history rows and 256 attachments. The server limits stored planning metadata to 16 MiB per export and caps the archive at 1 GiB. The import reader accepts up to 64 MiB of uncompressed planning rows to allow for formatting and timestamp serialization. An encrypted account’s device caps its archive at 512 MiB. If an export exceeds the file limit, omit attachments or select fewer projects. Keep installation backups for accounts that exceed the limits of an account export.
+
 | ZIP Entry | Contents |
 | --- | --- |
 | `manifest.json` | The `milestones-backup` format identifier, version, app version, creation time, project selection, record counts, and file sizes and SHA-256 checksums. The current format version is 1. |
