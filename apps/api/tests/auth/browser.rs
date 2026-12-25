@@ -188,7 +188,6 @@ async fn browser_password_requires_two_connections_for_a_vault_enabled_server() 
             .public_url(SITE)
             .setup_token(setup.expose())
             .opaque_setup(Fakes::SETUP)
-            .vault(true)
             .build()
             .expect("test config");
         let router = browser_with(pool, settings, &Fakes::new()).await;
@@ -288,7 +287,6 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
         .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
-        .vault(true)
         .build()
         .expect("test config");
     let router = browser_with(pool.clone(), settings, &fakes).await;
@@ -1155,8 +1153,7 @@ async fn the_browser_reaches_the_vault_and_sharing_routes() {
     let settings = AuthConfig::builder()
         .public_url(SITE)
         .setup_token(RandomTokens.issue().0.expose())
-        .opaque_setup(Fakes::SETUP)
-        .vault(true);
+        .opaque_setup(Fakes::SETUP);
     let settings = settings.build().expect("test config");
     let router = browser_with(unreachable(), settings, &Fakes::new()).await;
     for path in ["vault", "vault/next", "sharing", "sharing/groups"] {

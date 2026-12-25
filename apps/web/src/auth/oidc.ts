@@ -128,6 +128,6 @@ export async function finishOidc() {
   const session = await request(authRoutes.oidcSession, body);
   if (session.status !== 200) throw new Error("OIDC sign-in failed.");
   sessionBody.parse(await session.json());
-  rememberName();
+  rememberName("oidc");
   location.replace("/");
 }

@@ -5,7 +5,6 @@
 
 mod host;
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use js_sys::{Array, Error, Uint8Array};
@@ -14,7 +13,7 @@ use milestones_client::{
     vault_code,
 };
 use rsauth::vault::prf::{Setup, Target, request_options};
-use rsauth::vault::{Header, Keys, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
+use rsauth::vault::{Header, Keys, Memory, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -71,6 +70,12 @@ pub async fn check_backup_file_size(size: u64) -> Result<(), JsValue> {
     done(check_backup_size(size)).await
 }
 
+/// Location of the nonsecret vault memory, normalized by RSAuth.
+#[wasm_bindgen(js_name = memoryPlace)]
+pub fn memory_place(server: &str, username: &str) -> String {
+    Memory::place(server, username)
+}
+
 /// A new recovery key, to show once.
 #[wasm_bindgen(js_name = newRecoveryKey)]
 pub fn new_recovery_key() -> String {
@@ -124,58 +129,53 @@ struct Choice {
 #[wasm_bindgen]
 pub struct Device {
     engine: Engine<Host>,
-    exported: RefCell<String>,
 }
 
 #[wasm_bindgen]
 impl Device {
-    /// Turns encryption on. `ways` need a recovery key.
-    pub async fn start(host: Host, account: String, ways: String) -> Result<Device, JsValue> {
-        let account: Me = read(&account)?;
-        let keys = Keys::generate(&mut random);
-        let slots = slots(&keys, &ways)?;
-        let exported = keys.export().to_string();
-        match Engine::start(host, account, keys, slots).await {
-            Ok(engine) => Ok(Self {
-                engine,
-                exported: RefCell::new(exported),
-            }),
-            Err(fault) => Err(failed(fault).await),
-        }
-    }
-
-    /// Unlocks the vault. `seen` is what [`Device::seen`] answered last.
+    /// Opens an account silently when its server can open it. A private account supplies a slot
+    /// secret or the key from the still-active browser session.
     pub async fn open(
         host: Host,
         account: String,
-        header: String,
-        secret: String,
+        header: Option<String>,
+        secret: Option<String>,
         seen: Option<String>,
+        review_restore: bool,
     ) -> Result<Device, JsValue> {
         let account: Me = read(&account)?;
-        let header: Header = read(&header)?;
-        let secret: Unlock = read(&secret)?;
+        let header: Option<Header> = header.as_deref().map(read).transpose()?;
+        let secret: Option<Unlock> = secret.as_deref().map(read).transpose()?;
         let seen: Option<Seen> = seen.as_deref().map(read).transpose()?;
-        let epoch = seen.as_ref().map(|seen| seen.epoch);
-        let keys = secret.open(&header, epoch).map_err(refused)?;
-        let exported = keys.export().to_string();
-        match Engine::open(host, account, keys, seen).await {
-            Ok(engine) => Ok(Self {
-                engine,
-                exported: RefCell::new(exported),
-            }),
-            Err(fault) => Err(failed(fault).await),
-        }
+        let held = match secret {
+            Some(Unlock::Kept { keys }) => Some(Keys::import(&keys).map_err(refused)?),
+            Some(secret) => {
+                let header = header
+                    .as_ref()
+                    .ok_or_else(|| refused(VaultError::MissingSlot))?;
+                let epoch = if review_restore {
+                    None
+                } else {
+                    seen.as_ref().and_then(|seen| seen.memory.seen())
+                };
+                Some(secret.open(header, epoch).map_err(refused)?)
+            }
+            None => None,
+        };
+        let engine = if review_restore {
+            let (Some(keys), Some(seen), Some(header)) = (held, seen, header) else {
+                return Err(refused(VaultError::Unproven));
+            };
+            done(Engine::review_private_restore(host, account, keys, seen, &header).await).await?
+        } else {
+            done(Engine::connect(host, account, held, seen).await).await?
+        };
+        Ok(Self { engine })
     }
 
-    /// The keys, for a device that stays unlocked. A secret.
-    pub fn keys(&self) -> String {
-        self.exported.borrow().clone()
-    }
-
-    #[wasm_bindgen(js_name = isEncrypted)]
-    pub async fn is_encrypted(&self) -> Result<bool, JsValue> {
-        done(self.engine.is_encrypted().await).await
+    /// The keys of this browser session. A secret.
+    pub async fn keys(&self) -> String {
+        self.engine.keys().await.export().to_string()
     }
 
     /// What to keep for the next [`Device::open`].
@@ -382,13 +382,23 @@ impl Device {
         write(&done(change.await).await?)
     }
 
-    /// Continues turning encryption on.
-    pub async fn enable(&self) -> Result<(), JsValue> {
-        done(self.engine.enable().await).await
+    #[wasm_bindgen(js_name = onlyMyDevices)]
+    pub async fn only_my_devices(&self, ways: String) -> Result<(), JsValue> {
+        let keys = Keys::generate(&mut random);
+        let slots = slots(&keys, &ways)?;
+        done(self.engine.only_my_devices(keys, slots).await).await?;
+        Ok(())
     }
 
-    pub async fn disable(&self) -> Result<(), JsValue> {
-        done(self.engine.disable().await).await
+    #[wasm_bindgen(js_name = openToServer)]
+    pub async fn open_to_server(&self) -> Result<(), JsValue> {
+        done(self.engine.open_to_server().await).await?;
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = restoreServerKey)]
+    pub async fn restore_server_key(&self) -> Result<(), JsValue> {
+        done(self.engine.restore_server_key().await).await
     }
 
     /// Every device has to unlock again, with one of the new `ways`.
@@ -396,10 +406,7 @@ impl Device {
     pub async fn replace_key(&self, ways: String) -> Result<(), JsValue> {
         let keys = Keys::generate(&mut random);
         let slots = slots(&keys, &ways)?;
-        let exported = keys.export().to_string();
-        done(self.engine.replace_key(keys, slots).await).await?;
-        self.exported.replace(exported);
-        Ok(())
+        done(self.engine.replace_key(keys, slots).await).await
     }
 }
 

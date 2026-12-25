@@ -73,7 +73,7 @@ export async function current(onDenial: () => Promise<boolean>) {
 
 export async function forwardSignIn() {
   const response = await checked(await browserFetch(authRoutes.forwardSession, { method: "POST" }));
-  rememberName();
+  rememberName("forward");
   return sessionBody.parse(await response.json()).data.user;
 }
 

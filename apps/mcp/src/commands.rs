@@ -376,19 +376,14 @@ impl<T: Terminal> Commands<T> {
         signed: Option<&SignedIn>,
         options: &Options,
     ) -> Result<()> {
-        if options.server_restored {
-            let typed = self.terminal.ask(
-                "This computer will accept older keys from the server. Type RESTORED if its administrator restored a backup",
-            )?;
-            if typed != "RESTORED" {
-                return Err(Error::refused("Nothing changed."));
-            }
-            profile.seen = None;
-        }
         let header = signin::vault(http).await?;
-        let epoch = profile.seen.as_ref().map(|seen| seen.epoch);
+        if options.server_restored {
+            return Err(Error::refused(
+                "Use the app to review this server’s restored vault.",
+            ));
+        }
+        let epoch = profile.seen.as_ref().and_then(|seen| seen.memory.seen());
         let keys = self.keys(&header, epoch, signed, options.recovery)?;
-        profile.seen.get_or_insert_default().epoch = header.epoch;
         profile.keys = Some(keys.export().to_string());
         self.location.save(profile)
     }

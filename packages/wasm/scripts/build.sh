@@ -9,3 +9,19 @@ cargo build --locked -p milestones-wasm --target wasm32-unknown-unknown --profil
 wasm-bindgen --target web --remove-name-section --remove-producers-section \
   --out-dir packages/wasm/pkg \
   "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/wasm/milestones_wasm.wasm"
+
+# The upstream browser key store imports its own package entry point. Build the matching glue
+# alongside our module. Milestones runs vault standing and every planning operation in its module.
+rsauth=$(cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown \
+  | tr ',' '\n' | sed -n 's|^"manifest_path":"\(.*\)/crates/rsauth/Cargo.toml"$|\1|p')
+test -n "$rsauth"
+root=$(pwd)
+case ${CARGO_TARGET_DIR:-target} in
+  /*) target=$CARGO_TARGET_DIR ;;
+  *) target="$root/${CARGO_TARGET_DIR:-target}" ;;
+esac
+CARGO_PROFILE_RELEASE_STRIP=false cargo build --locked --manifest-path "$rsauth/Cargo.toml" \
+  -p rsauth-vault-wasm --target wasm32-unknown-unknown --target-dir "$target" --release
+wasm-bindgen --target web --remove-name-section --remove-producers-section \
+  --out-dir packages/wasm/pkg/rsauth \
+  "$target/wasm32-unknown-unknown/release/rsauth_vault_wasm.wasm"

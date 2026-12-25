@@ -93,11 +93,11 @@ export function Session() {
       setCached(false);
       if (previous && previous !== id) {
         lock();
-        void endSession(previous).catch(() => setCleanupFailed(true));
+        void endSession().catch(() => setCleanupFailed(true));
       }
       if (pending || disabled) {
         discardExportKey();
-        void endSession(id).catch(() => setCleanupFailed(true));
+        void endSession().catch(() => setCleanupFailed(true));
         return clearHome();
       }
       if (activeLease.current?.owner === id) return;
@@ -129,7 +129,7 @@ export function Session() {
         verifiedOwner.current = undefined;
         if (owner) channel.current?.postMessage("expired");
         try {
-          const retained = await endSession(owner);
+          const retained = await endSession();
           if (version === revision.current) setCached(retained);
         } catch {
           setCleanupFailed(true);
@@ -232,7 +232,7 @@ export function Session() {
     setLeaving(true);
     setError(false);
     try {
-      if (owner && !(await forget(owner))) setCleanupFailed(true);
+      if (!(await forget(owner))) setCleanupFailed(true);
       channel.current?.postMessage("expired");
       await logout();
       changed("logout");

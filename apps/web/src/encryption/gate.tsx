@@ -1,4 +1,3 @@
-import { onEncrypted } from "@web/api/browser";
 import { messages } from "@web/auth/messages";
 import { takeExportKey } from "@web/auth/password";
 import { SessionSettings } from "@web/auth/sessions";
@@ -6,26 +5,16 @@ import { PageTitle } from "@web/components/Layout/PageTitle";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import {
   type Account,
-  call,
   EncryptionError,
-  forgetEncryption,
-  forgetSeen,
-  isSwitching,
   isUnlocked,
-  readStatus,
   readVault,
-  requireKey,
-  trustServer,
   unlock,
   type Vault,
-  wasEncrypted,
   whenSaving,
   whenSwitched,
 } from "@web/encryption/client";
 import { askSecurityKey, hasSecurityKeys } from "@web/encryption/security-key";
-import { EncryptionOff, ServerBehind } from "@web/encryption/warnings";
 import { explain, type TypedKind, typedSecret, WayField, wayNames } from "@web/encryption/ways";
-import { purgeHome } from "@web/planning/home-cache";
 import { KeyRound, LogOut } from "lucide-react";
 import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -33,13 +22,10 @@ import { createPortal } from "react-dom";
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
 type State =
-  | { kind: "open"; encrypted: boolean }
+  | { kind: "open" }
   | { kind: "asking" }
   | { kind: "locked"; vault: Vault }
-  /** This browser saw the account encrypted, and the server says that it is not. */
-  | { kind: "off"; busy?: boolean }
-  /** The server has an older vault than this browser saw. */
-  | { kind: "older" }
+  | { kind: "older"; vault: Vault }
   | { kind: "failed"; message: string };
 
 type Props = {
@@ -50,45 +36,35 @@ type Props = {
   children: (encrypted: boolean) => ReactNode;
 };
 
-function start(account: Account): State {
-  if (isUnlocked(account.id)) return { kind: "open", encrypted: true };
-  if (wasEncrypted(account)) {
-    requireKey(account);
-    return { kind: "asking" };
-  }
-  // The server refuses the first request of an encrypted account, see `onEncrypted`.
-  trustServer();
-  return { kind: "open", encrypted: false };
-}
-
-/** Opens the vault with what is at hand: the kept keys, or the password of this sign-in. */
-async function openAlone(account: Account, vault: Vault) {
+async function ask(account: Account): Promise<State> {
   const exportKey = takeExportKey(account.username);
   try {
-    if (await unlock(account, vault)) return true;
-  } catch {
-    // The kept keys are of a key that was replaced.
-  }
-  if (!exportKey || !vault.slots.some(({ kind }) => kind === "password")) return false;
-  try {
-    return Boolean(await unlock(account, vault, { kind: "password", exportKey }));
-  } catch {
-    return false;
-  }
-}
-
-async function ask(account: Account): Promise<State> {
-  try {
-    const { encrypted } = await readStatus(account.id);
-    if (!encrypted) {
-      if (wasEncrypted(account)) return { kind: "off" };
-      trustServer();
-      return { kind: "open", encrypted: false };
+    try {
+      await unlock(account);
+      return { kind: "open" };
+    } catch (error) {
+      if (!(error instanceof EncryptionError)) throw error;
+      if (error.code === "ENCRYPTION_ROLLBACK") {
+        const vault = await readVault();
+        if (vault && !vault.slots.some(({ kind }) => kind === "server"))
+          return { kind: "older", vault };
+      }
+      if (error.code !== "ENCRYPTION_LOCKED") throw error;
     }
-    requireKey(account);
     const vault = await readVault();
-    if (!vault) throw new Error();
-    if (await openAlone(account, vault)) return { kind: "open", encrypted: true };
+    if (!vault) throw new Error("This account’s vault changed. Try again.");
+    if (exportKey && vault.slots.some(({ kind, stale }) => kind === "password" && !stale)) {
+      try {
+        await unlock(account, vault, { kind: "password", exportKey });
+        return { kind: "open" };
+      } catch (error) {
+        if (
+          !(error instanceof EncryptionError) ||
+          !["WRONG_SECRET", "STALE_PASSWORD"].includes(error.code)
+        )
+          throw error;
+      }
+    }
     return { kind: "locked", vault };
   } catch (error) {
     return { kind: "failed", message: explain(error) };
@@ -98,7 +74,7 @@ async function ask(account: Account): Promise<State> {
 /** Shows an encrypted account only while it is unlocked. */
 export function Gate({ account, signOut, recheck, logoutFailed, children }: Props) {
   const { id, name, username } = account;
-  const [state, setState] = useState(() => start(account));
+  const [state, setState] = useState<State>(() => ({ kind: isUnlocked(id) ? "open" : "asking" }));
   const [round, setRound] = useState(0);
   const [sessions, showSessions] = useState(false);
   const again = useCallback(() => {
@@ -108,20 +84,9 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
   const asking = state.kind === "asking";
 
   useEffect(() => {
-    onEncrypted(() => {
-      // The refusal alone is enough, even if the follow-up status request fails.
-      void purgeHome(id);
-      if (!isSwitching()) again();
-    });
-    whenSwitched(() => {
-      if (isUnlocked(id)) setState({ kind: "open", encrypted: true });
-      else again();
-    });
-    return () => {
-      onEncrypted(undefined);
-      whenSwitched(undefined);
-    };
-  }, [again, id]);
+    whenSwitched(again);
+    return () => whenSwitched(undefined);
+  }, [again]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `round` asks again
   useEffect(() => {
@@ -138,8 +103,8 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
   if (state.kind === "open")
     return (
       <>
-        {children(state.encrypted)}
-        {state.encrypted && <Saving />}
+        {children(true)}
+        <Saving />
       </>
     );
   if (state.kind === "asking") return <DefaultLoading label="Unlocking your data…" />;
@@ -152,40 +117,31 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
         </div>
         {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
         {state.kind === "locked" && (
-          <Unlock
-            account={account}
-            vault={state.vault}
-            opened={(encrypted) => {
-              // Otherwise the server changed its mind, and nothing may be written yet.
-              if (encrypted) setState({ kind: "open", encrypted });
-              else again();
-            }}
-            older={() => setState({ kind: "older" })}
-          />
-        )}
-        {state.kind === "off" && (
-          <EncryptionOff
-            device="browser"
-            busy={state.busy}
-            confirm={async () => {
-              setState({ kind: "off", busy: true });
-              try {
-                await forgetEncryption(account);
-                again();
-              } catch {
-                setState({ kind: "failed", message: "Could not clear the encrypted cache." });
-              }
-            }}
-          />
+          <Unlock account={account} vault={state.vault} opened={() => setState({ kind: "open" })} />
         )}
         {state.kind === "older" && (
-          <ServerBehind
-            device="browser"
-            confirm={() => {
-              forgetSeen(account);
-              again();
-            }}
-          />
+          <>
+            <PageTitle page="Review Restored Data" />
+            <h1>Review Restored Data</h1>
+            <p>
+              This server sent an older vault. Confirm with its administrator that a backup was
+              restored before unlocking it.
+            </p>
+            <p>
+              The older database may be missing later work and shares. This browser keeps its
+              earlier shared copies locally until you sign out.
+            </p>
+            <UnlockForm
+              account={account}
+              vault={state.vault}
+              reviewRestore
+              opened={() => setState({ kind: "open" })}
+            >
+              <label className="check-row">
+                <input type="checkbox" required /> The administrator confirmed the restore
+              </label>
+            </UnlockForm>
+          </>
         )}
         {state.kind === "failed" && (
           <>
@@ -236,14 +192,14 @@ export function UnlockForm({
   account,
   vault,
   opened,
-  older,
+  reviewRestore = false,
   children,
 }: {
   account: Account;
   vault: Vault;
   /** Gets whether the account is encrypted, which the server says. */
   opened: (encrypted: boolean) => void;
-  older?: () => void;
+  reviewRestore?: boolean;
   children?: ReactNode;
 }) {
   const usable = (kind: string) => vault.slots.some((slot) => slot.kind === kind && !slot.stale);
@@ -252,16 +208,13 @@ export function UnlockForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function open(secret: () => ReturnType<typeof typedSecret>, stay: boolean) {
+  async function open(secret: () => ReturnType<typeof typedSecret>) {
     setBusy(true);
     setError("");
     try {
-      const encrypted = await unlock(account, vault, await secret());
-      if (stay) await call("stay", true);
+      const encrypted = await unlock(account, vault, await secret(), reviewRestore);
       opened(encrypted === true);
     } catch (failure) {
-      if (older && failure instanceof EncryptionError && failure.code === "ENCRYPTION_ROLLBACK")
-        return older();
       setError(explain(failure));
     } finally {
       setBusy(false);
@@ -272,7 +225,7 @@ export function UnlockForm({
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const text = String(fields.get("secret"));
-    void open(() => typedSecret(account, kind, text), fields.has("stay"));
+    void open(() => typedSecret(account, kind, text));
   }
 
   return (
@@ -288,15 +241,12 @@ export function UnlockForm({
           <button
             type="button"
             className="control"
-            onClick={(event) => {
-              const fields = new FormData(event.currentTarget.form ?? undefined);
-              void open(
-                async () => ({
-                  kind: "security_key",
-                  credential: await askSecurityKey(vault),
-                }),
-                fields.has("stay")
-              );
+            onClick={({ currentTarget }) => {
+              if (!currentTarget.form?.reportValidity()) return;
+              void open(async () => ({
+                kind: "security_key",
+                credential: await askSecurityKey(vault),
+              }));
             }}
           >
             <KeyRound size={16} aria-hidden /> Use a Security Key
@@ -322,23 +272,13 @@ export function UnlockForm({
   );
 }
 
-function Unlock(props: {
-  account: Account;
-  vault: Vault;
-  opened: (encrypted: boolean) => void;
-  older: () => void;
-}) {
+function Unlock(props: { account: Account; vault: Vault; opened: (encrypted: boolean) => void }) {
   return (
     <>
       <PageTitle page="Unlock Your Data" />
       <h1>Unlock Your Data</h1>
       <p>Your data is encrypted. The server can’t open it for you.</p>
-      <UnlockForm {...props}>
-        <label className="check-row">
-          <input type="checkbox" name="stay" />
-          Stay Unlocked in This Browser
-        </label>
-      </UnlockForm>
+      <UnlockForm {...props} />
     </>
   );
 }

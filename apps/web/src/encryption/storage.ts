@@ -1,11 +1,12 @@
-/** Sealed records and, when requested, the means to unlock them in this browser. */
+/** Sealed records and the nonsecret vault history this browser checked. */
+
+import { forgetKept } from "@rsauth/vault/kept";
 
 const records = "records";
-const keys = "keys";
+const memory = "memory";
 
 type Row = { seq: number; record: string };
 type Marker = { lease: string; complete?: { identity: string; count: number; seq: number } };
-type KeptKeys = { key: CryptoKey; iv: Uint8Array<ArrayBuffer>; sealed: ArrayBuffer };
 
 let opening: Promise<IDBDatabase> | undefined;
 
@@ -18,7 +19,7 @@ function result<T>(request: IDBRequest<T>) {
 
 function database() {
   opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const open = indexedDB.open("milestones-encryption", 1);
+    const open = indexedDB.open("milestones-sealed", 1);
     let expired = false;
     const timer = setTimeout(() => {
       expired = true;
@@ -26,7 +27,7 @@ function database() {
     }, 3000);
     open.onupgradeneeded = () => {
       open.result.createObjectStore(records);
-      open.result.createObjectStore(keys);
+      open.result.createObjectStore(memory);
     };
     open.onsuccess = () => {
       clearTimeout(timer);
@@ -76,7 +77,7 @@ export function recordCache(account: string) {
     space: string,
     change: (store: IDBObjectStore, rows: IDBKeyRange, marker?: Marker) => void
   ) {
-    const key = [account, space];
+    const key = [account, identity, space];
     const rows = IDBKeyRange.bound(key, [...key, []], true);
     return locked(account, (store) => {
       const current: IDBRequest<Marker | undefined> = store.get(key);
@@ -95,7 +96,7 @@ export function recordCache(account: string) {
       let list = "[]";
       await access(space, (store, rows, marker) => {
         // Keep the previous copy until a fresh download can replace it.
-        store.put({ ...marker, lease: session.lease }, [account, space]);
+        store.put({ ...marker, lease: session.lease }, [account, identity, space]);
         const complete = marker?.complete;
         if (complete?.identity !== identity) return;
         const all: IDBRequest<Row[]> = store.getAll(rows);
@@ -119,7 +120,7 @@ export function recordCache(account: string) {
         const append = (store: IDBObjectStore, rows: IDBKeyRange) => {
           if (session.replace) store.delete(rows);
           for (const row of page) {
-            const key = [account, space, row.kind, row.id];
+            const key = [account, identity, space, row.kind, row.id];
             store.put({ seq: row.seq, record: JSON.stringify(row) } satisfies Row, key);
           }
           // A complete prefix through seq, including tombstones. Updates may skip positions.
@@ -127,7 +128,7 @@ export function recordCache(account: string) {
           count.onsuccess = () => {
             const complete = { identity, count: count.result, seq: last.seq };
             const next: Marker = { lease: session.lease, complete };
-            store.put(next, [account, space]);
+            store.put(next, [account, identity, space]);
           };
         };
         await access(space, (store, rows, marker) => {
@@ -156,7 +157,7 @@ export function recordCache(account: string) {
           const current = request.result.sort((a, b) => a.seq - b.seq);
           if (!current.length || `[${current.map((row) => row.record).join(",")}]` !== expected)
             return;
-          store.delete(under(account, space));
+          store.delete(under(account, identity, space));
           removed = true;
         };
       });
@@ -168,7 +169,7 @@ export function recordCache(account: string) {
       leases.delete(space);
       if (!session) return;
       await access(space, (store, _, marker) => {
-        if (marker?.lease === session.lease) store.delete(under(account, space));
+        if (marker?.lease === session.lease) store.delete(under(account, identity, space));
       });
     },
   };
@@ -180,33 +181,33 @@ export function dropKept(account: string) {
   });
 }
 
-/** The wrapping key is non-exportable. Same-origin scripts can still use it to unlock the data. */
-export async function keepKeys(account: string, secret: string) {
-  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
-    "encrypt",
-    "decrypt",
-  ]);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const bytes = new TextEncoder().encode(secret);
-  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes);
-  await write(keys, (store) => store.put({ key, iv, sealed } satisfies KeptKeys, account));
+export const vaultServer = location.origin;
+
+export async function readMemory(place: string): Promise<string | undefined> {
+  return result((await read(memory)).get(place));
 }
 
-export async function keptKeys(account: string) {
-  const row: KeptKeys | undefined = await result((await read(keys)).get(account));
-  if (!row) return;
-  const bytes = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv }, row.key, row.sealed);
-  return new TextDecoder().decode(bytes);
+/** Avoid letting an older tab overwrite a different vault observation. */
+export async function remember(place: string, before: string | undefined, after: string) {
+  let saved = false;
+  await write(memory, (store) => {
+    const row: IDBRequest<string | undefined> = store.get(place);
+    row.onsuccess = () => {
+      if (row.result !== before && row.result !== after) return;
+      if (row.result !== after) store.put(after, place);
+      saved = true;
+    };
+  });
+  return saved;
 }
 
-export function dropKeys(account: string) {
-  return write(keys, (store) => store.delete(account));
+export function forgetMemory(place: string) {
+  return write(memory, (store) => store.delete(place));
 }
 
 /** A denied session may be the first request after a reload, before any account is known. */
-export async function endSession(account?: string) {
-  if (account) await dropKeys(account);
-  else await write(keys, (store) => store.clear());
+export async function endSession() {
+  await forgetKept(vaultServer);
   return (await result((await read(records)).count())) > 0;
 }
 

@@ -901,13 +901,10 @@ CREATE TABLE mcp_connections (
 
 CREATE INDEX mcp_connections_owner ON mcp_connections (owner_id);
 
--- An encrypted account (ADR-006). Its planning records are only in sealed_records: the tables
--- above are empty for it, and the triggers below keep them so.
--- The vault cannot be deleted while records still depend on its keys.
+-- Each account owns exactly one vault. Starting over removes the account's encrypted spaces.
 CREATE TABLE sealed_accounts (
   created_at timestamptz NOT NULL DEFAULT now(),
-  owner_id   uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE NO ACTION,
-  CONSTRAINT sealed_accounts_vault_fk FOREIGN KEY (owner_id) REFERENCES auth.vaults (user_id)
+  owner_id   uuid PRIMARY KEY REFERENCES auth.vaults (user_id) ON DELETE CASCADE
 );
 
 -- What one key opens. The space of the account itself has the ID of the account, the others have
@@ -918,7 +915,7 @@ CREATE TABLE sealed_spaces (
   seq              bigint NOT NULL DEFAULT 0 CHECK (seq >= 0),
   restore_seq      bigint NOT NULL DEFAULT 0 CHECK (restore_seq >= 0 AND restore_seq <= seq),
   id               uuid   PRIMARY KEY,
-  owner_id         uuid   NOT NULL REFERENCES sealed_accounts (owner_id),
+  owner_id         uuid   NOT NULL REFERENCES sealed_accounts (owner_id) ON DELETE CASCADE,
   record_id        uuid,
   goal_id          uuid,
   history          uuid   NOT NULL DEFAULT gen_random_uuid(),

@@ -3664,7 +3664,7 @@ dependencies = [
 [[package]]
 name = "rsauth"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=464cad149e5474587b33d5fb9c17f8f2bb41eddb#464cad149e5474587b33d5fb9c17f8f2bb41eddb"
+source = "git+https://github.com/atb00ker/rsauth?rev=869c17af48f82d5482ba1bfd1139449cb515ccf0#869c17af48f82d5482ba1bfd1139449cb515ccf0"
 dependencies = [
  "async-trait",
  "rsauth-core",
@@ -3677,7 +3677,7 @@ dependencies = [
 [[package]]
 name = "rsauth-core"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=464cad149e5474587b33d5fb9c17f8f2bb41eddb#464cad149e5474587b33d5fb9c17f8f2bb41eddb"
+source = "git+https://github.com/atb00ker/rsauth?rev=869c17af48f82d5482ba1bfd1139449cb515ccf0#869c17af48f82d5482ba1bfd1139449cb515ccf0"
 dependencies = [
  "async-trait",
  "jiff 0.2.46",
@@ -3692,7 +3692,7 @@ dependencies = [
 [[package]]
 name = "rsauth-vault"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=464cad149e5474587b33d5fb9c17f8f2bb41eddb#464cad149e5474587b33d5fb9c17f8f2bb41eddb"
+source = "git+https://github.com/atb00ker/rsauth?rev=869c17af48f82d5482ba1bfd1139449cb515ccf0#869c17af48f82d5482ba1bfd1139449cb515ccf0"
 dependencies = [
  "argon2",
  "chacha20poly1305",

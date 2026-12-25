@@ -386,6 +386,36 @@ impl PgSealedRepository {
         }
     }
 
+    /// Create the account space after RSAuth has committed its vault. Lock that same vault so a
+    /// concurrent start over cannot leave an account space without its key.
+    pub async fn initialize_account(&self, owner: Uuid) -> DomainResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let vault: Option<Uuid> =
+            sqlx::query_scalar("SELECT user_id FROM auth.vaults WHERE user_id = $1 FOR KEY SHARE")
+                .bind(owner)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(failed)?;
+        if vault.is_none() {
+            return Ok(false);
+        }
+        sqlx::query("INSERT INTO sealed_accounts (owner_id) VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO sealed_spaces (id, owner_id, kind) VALUES ($1, $1, 'account')
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
     /// Compare the device's history inside the write transaction, after body receipt.
     /// Keep the conversion lock and the same ordered row locks as a push.
     async fn begin_observed(

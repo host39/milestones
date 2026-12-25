@@ -1,44 +1,27 @@
-import type { EncryptionDto } from "@milestones/contracts";
 import { SessionList } from "@web/auth/sessions";
 import {
   type Account,
   call,
-  continueTurningOn,
-  isUnlocked,
   type RetainedGoalAttachment,
-  readStatus,
-  readVault,
   replaceKey,
   type Slot,
   saveRetainedGoalAttachment,
-  turnOff,
-  turnOn,
   type Vault,
   type Way,
 } from "@web/encryption/client";
-import { UnlockForm } from "@web/encryption/gate";
 import { createSecurityKey, hasSecurityKeys } from "@web/encryption/security-key";
 import { explain, typedWay, WayField, wayNames } from "@web/encryption/ways";
-import { purgeHome } from "@web/planning/home-cache";
 import { SectionStatus } from "@web/planning/task-section";
 import { Modal } from "@web/workspace/controls";
 import { Copy, Trash2 } from "lucide-react";
 import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } from "react";
 
-type Overview = EncryptionDto & { vault?: Vault; staying: boolean };
 type Props = {
   account: Account;
   expire: () => void;
   close: () => void;
 };
 type Work = (work: () => Promise<void>) => void;
-
-async function readOverview(account: string): Promise<Overview> {
-  const status = await readStatus(account);
-  const on = isUnlocked(account);
-  const vault = on ? await call("vault") : status.available ? await readVault() : undefined;
-  return { ...status, vault, staying: on && (await call("isStaying")) };
-}
 
 /** One piece of work at a time, with its error. */
 function useWork() {
@@ -55,83 +38,20 @@ function useWork() {
 }
 
 export function EncryptionSettings({ account, expire, close }: Props) {
-  const [data, setData] = useState<Overview | "failed">();
-  const load = useCallback(
-    () => readOverview(account.id).then(setData, () => setData("failed")),
-    [account.id]
-  );
+  const [vault, setVault] = useState<Vault | "failed">();
+  const load = useCallback(() => call("vault").then(setVault, () => setVault("failed")), []);
   useEffect(() => void load(), [load]);
 
-  function content() {
-    if (!data || data === "failed")
-      return <SectionStatus data={data} name="encryption" retry={() => void load()} />;
-    if (isUnlocked(account.id) && data.vault)
-      return (
-        <Manage
-          account={account}
-          vault={data.vault}
-          staying={data.staying}
-          reload={load}
-          expire={expire}
-        />
-      );
-    if (!data.available) return <p>This server doesn’t offer encryption. Ask its administrator.</p>;
-    if (data.vault) return <Continue account={account} vault={data.vault} />;
-    return <TurnOn account={account} reload={() => void load()} />;
-  }
   return (
-    <Modal title="Encryption" variant="small-dialog" close={close}>
-      <div className="dialog-form">{content()}</div>
+    <Modal title="Data Encryption" variant="small-dialog" close={close}>
+      <div className="dialog-form">
+        {!vault || vault === "failed" ? (
+          <SectionStatus data={vault} name="encryption" retry={() => void load()} />
+        ) : (
+          <Manage account={account} vault={vault} reload={load} expire={expire} />
+        )}
+      </div>
     </Modal>
-  );
-}
-
-function TurnOn({ account, reload }: { account: Account; reload: () => void }) {
-  const [accepted, setAccepted] = useState(false);
-  if (accepted)
-    return (
-      <NewKey
-        account={account}
-        action="Turn On Encryption"
-        working="Encrypting your data… Keep this page open."
-        save={async (ways) => {
-          try {
-            await purgeHome();
-            await turnOn(account, ways);
-          } catch (failure) {
-            // The vault may exist by now, and then this continues from there.
-            if (await readVault().catch(() => undefined)) reload();
-            throw failure;
-          }
-        }}
-      />
-    );
-  return (
-    <>
-      <p>
-        Your device encrypts everything you write before it leaves, so the server and its backups
-        can’t read it. It still sees how many items you have and when they change, and your name and
-        username.
-      </p>
-      <p>
-        <strong>If you lose every way to unlock, your data is gone.</strong> Nobody can recover it,
-        not even the server’s administrator.
-      </p>
-      <p>While encryption is on, these don’t work:</p>
-      <ul className="bullet-list">
-        <li>Backups on the server. This device can write them</li>
-        <li>Connected AI apps</li>
-        <li>The link with Taskies on the server</li>
-        <li>Sharing with people who don’t use encryption</li>
-      </ul>
-      <p>
-        When you ask the assistant, your AI provider and this server see the question and the
-        summary that you send with it.
-      </p>
-      <button type="button" className="primary" onClick={() => setAccepted(true)}>
-        Continue
-      </button>
-    </>
   );
 }
 
@@ -243,66 +163,20 @@ function NewKey({
   );
 }
 
-/** Turning encryption on or off was interrupted between the vault and the data. */
-function Continue({ account, vault }: { account: Account; vault: Vault }) {
-  const [unlocked, setUnlocked] = useState(false);
-  const { busy, error, run } = useWork();
-  if (!unlocked)
-    return (
-      <>
-        <p>
-          Encryption was interrupted, and your data isn’t encrypted. Unlock the key to continue or
-          to remove it.
-        </p>
-        <UnlockForm account={account} vault={vault} opened={() => setUnlocked(true)} />
-      </>
-    );
-  return (
-    <>
-      <p>Your data isn’t encrypted yet.</p>
-      {error && <p role="alert">{error}</p>}
-      {busy && <p role="status">Please wait… Keep this page open.</p>}
-      <button
-        type="button"
-        className="primary"
-        disabled={busy}
-        onClick={() =>
-          run(async () => {
-            await purgeHome();
-            await continueTurningOn(account);
-          })
-        }
-      >
-        Finish Turning On
-      </button>
-      <button
-        type="button"
-        className="control"
-        disabled={busy}
-        onClick={() => run(() => turnOff(account))}
-      >
-        Leave Encryption Off
-      </button>
-    </>
-  );
-}
-
 type Adding = "password" | "passphrase" | "security_key";
 
 function Manage({
   account,
   vault,
-  staying,
   reload,
   expire,
 }: {
   account: Account;
   vault: Vault;
-  staying: boolean;
   reload: () => Promise<void>;
   expire: () => void;
 }) {
-  const [step, setStep] = useState<"replace" | "sessions" | "off" | "retained" | Adding>();
+  const [step, setStep] = useState<"replace" | "sessions" | "private" | "retained" | Adding>();
   const { busy, error, run } = useWork();
   const back = () => setStep(undefined);
   const alert = error && <p role="alert">{error}</p>;
@@ -334,30 +208,30 @@ function Manage({
           reviewSessions={() => setStep("sessions")}
           working="Replacing your key… Keep this page open."
           save={async (ways) => {
-            await replaceKey(account, ways);
+            await replaceKey(ways);
             back();
             await reload();
           }}
         />
       </Step>
     );
-  if (step === "off")
+  if (step === "private")
     return (
       <Step back={back}>
         <p>
-          The server stores your data unencrypted again, and everyone who runs it can read it. Stop
-          sharing and leave everything others share with you first.
+          Save two different ways to unlock your data. If you lose both, your data needs a copy you
+          already unlocked or backed up.
         </p>
-        {alert}
-        {busy && <p role="status">Decrypting your data… Keep this page open.</p>}
-        <button
-          type="button"
-          className="primary"
-          disabled={busy}
-          onClick={() => run(() => turnOff(account))}
-        >
-          Turn Off Encryption
-        </button>
+        <NewKey
+          account={account}
+          action="Only My Devices Can Open It"
+          working="Replacing your data and sharing keys… Keep this page open."
+          save={async (ways) => {
+            await call("onlyMyDevices", ways);
+            back();
+            await reload();
+          }}
+        />
       </Step>
     );
   if (step === "retained") return <RetainedFiles back={back} />;
@@ -376,77 +250,97 @@ function Manage({
       </Step>
     );
 
-  const kinds = vault.slots.map(({ kind }) => kind);
+  const server = vault.slots.some(({ kind }) => kind === "server");
+  const ways = vault.slots.filter(({ kind }) => kind !== "server");
+  const kinds = ways.map(({ kind }) => kind);
   return (
     <>
-      <p>Your data is encrypted. These unlock it.</p>
-      <ul className="people-list" aria-label="Ways to Unlock">
-        {vault.slots.map((slot) => (
-          <WayRow
-            key={slot.id}
-            slot={slot}
-            removable={
-              vault.slots.length > 2 &&
-              (slot.kind !== "recovery_key" ||
-                kinds.filter((kind) => kind === "recovery_key").length > 1)
-            }
-            busy={busy}
-            renew={() => setStep("password")}
-            remove={() =>
+      <fieldset disabled={busy}>
+        <legend>Who can open my data</legend>
+        <label className="check-row">
+          <input
+            type="radio"
+            name="data-access"
+            checked={server}
+            onChange={() =>
               run(async () => {
-                await call("removeWay", slot.id);
+                await call("openToServer");
                 await reload();
               })
             }
+          />{" "}
+          The server can open my data
+        </label>
+        <label className="check-row">
+          <input
+            type="radio"
+            name="data-access"
+            checked={!server}
+            onChange={() => setStep("private")}
           />
-        ))}
-      </ul>
+          Only my devices can open it
+        </label>
+      </fieldset>
       {alert}
-      <div className="key-actions">
-        {!kinds.includes("password") && (
-          <button type="button" className="control" onClick={() => setStep("password")}>
-            Add Password
-          </button>
-        )}
-        <button type="button" className="control" onClick={() => setStep("passphrase")}>
-          Add Passphrase
-        </button>
-        {hasSecurityKeys() && (
-          <button type="button" className="control" onClick={() => setStep("security_key")}>
-            Add Security Key
-          </button>
-        )}
-      </div>
-      <label className="check-row">
-        <input
-          type="checkbox"
-          checked={staying}
-          disabled={busy}
-          onChange={({ currentTarget: { checked } }) =>
-            run(async () => {
-              await call("stay", checked);
-              await reload();
-            })
-          }
-        />
-        Stay Unlocked in This Browser
-      </label>
-      <div className="key-actions">
-        <button
-          type="button"
-          className="control"
-          disabled={busy}
-          onClick={() => setStep("retained")}
-        >
+      {!server && (
+        <>
+          <p>Ways to unlock your data</p>
+          <ul className="people-list" aria-label="Ways to Unlock">
+            {ways.map((slot) => (
+              <WayRow
+                key={slot.id}
+                slot={slot}
+                removable={
+                  ways.length > 2 &&
+                  (slot.kind !== "recovery_key" ||
+                    kinds.filter((kind) => kind === "recovery_key").length > 1)
+                }
+                busy={busy}
+                renew={() => setStep("password")}
+                remove={() =>
+                  run(async () => {
+                    await call("removeWay", slot.id);
+                    await reload();
+                  })
+                }
+              />
+            ))}
+          </ul>
+          <div className="key-actions">
+            {!kinds.includes("password") && (
+              <button type="button" className="control" onClick={() => setStep("password")}>
+                Add Password
+              </button>
+            )}
+            <button type="button" className="control" onClick={() => setStep("passphrase")}>
+              Add Passphrase
+            </button>
+            {hasSecurityKeys() && (
+              <button type="button" className="control" onClick={() => setStep("security_key")}>
+                Add Security Key
+              </button>
+            )}
+          </div>
+          <div className="key-actions">
+            <button
+              type="button"
+              className="control"
+              disabled={busy}
+              onClick={() => setStep("retained")}
+            >
+              Files From Deleted Goals
+            </button>
+            <button type="button" className="control" onClick={() => setStep("replace")}>
+              Replace Key
+            </button>
+          </div>
+        </>
+      )}
+      {server && (
+        <button type="button" className="control" onClick={() => setStep("retained")}>
           Files From Deleted Goals
         </button>
-        <button type="button" className="control" onClick={() => setStep("replace")}>
-          Replace Key
-        </button>
-        <button type="button" className="control" onClick={() => setStep("off")}>
-          Turn Off
-        </button>
-      </div>
+      )}
     </>
   );
 }
