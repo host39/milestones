@@ -72,6 +72,7 @@ type Dialog = "inbox" | "settings" | "help" | "picker" | "search" | "assistant" 
 
 type Props = {
   account: Account;
+  encrypted: boolean;
   lease?: HomeLease;
   logoutFailed: boolean;
   signOut: () => void;
@@ -173,6 +174,7 @@ function creationReviews(
 function Page({
   assistant,
   account,
+  encrypted,
   lease,
   signOut,
   logoutFailed,
@@ -678,7 +680,7 @@ function Page({
 
   return (
     <div className="workspace planning">
-      <PageTitle page={title} />
+      <PageTitle page={encrypted ? undefined : title} />
       <button
         type="button"
         className="skip-link"

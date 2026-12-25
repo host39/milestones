@@ -112,7 +112,7 @@ Rejected: uploading the other copy in steps with a frozen account. Every step ne
 
 The module and the keys live in a web worker that has no network access. The page passes its requests on, and those are sealed already.
 
-The browser keeps the key in memory, so a reload asks to unlock again. **Stay Unlocked in This Browser** stores it in IndexedDB under a key that the browser does not export. Sealed records are kept in IndexedDB, so only changes are downloaded. Signing out removes both.
+The browser keeps the key in memory, so a reload asks to unlock again. **Stay Unlocked in This Browser** stores it in IndexedDB under a non-exportable wrapping key. A script running on this origin can use that wrapping key to recover the saved key. Signing out removes the saved key and sealed records locally before asking the server to end the session. A confirmed session denial clears saved keys and offers to clear the encrypted cache at sign-in. Offline or failed verification alone leaves that cache intact.
 
 The Android app runs `packages/client` in its Rust part. The engine has no network access and is not a command that the web view can call. It exchanges messages only with the app’s Java code, which holds the session and may send the engine’s requests only to the addresses for sealed records and the vault. Every planning request of an encrypted account goes to the engine. While it is locked, or if the server answers that the account is encrypted, the app shows the unlock screen and sends no planning request.
 

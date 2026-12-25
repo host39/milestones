@@ -78,6 +78,10 @@ async function register(
 
 let recent: { username: string; key: string } | undefined;
 
+export function discardExportKey() {
+  recent = undefined;
+}
+
 /** The export key of a sign-in that just finished, once. */
 export function takeExportKey(username: string) {
   const taken = recent;

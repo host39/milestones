@@ -1,4 +1,4 @@
-/** What an encrypted account keeps in this browser. Nothing here can be read without its key. */
+/** Sealed records and, when requested, the means to unlock them in this browser. */
 
 const records = "records";
 const keys = "keys";
@@ -18,12 +18,27 @@ function result<T>(request: IDBRequest<T>) {
 function database() {
   opening ??= new Promise<IDBDatabase>((resolve, reject) => {
     const open = indexedDB.open("milestones-encryption", 1);
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      reject(new Error("Encrypted storage is blocked."));
+    }, 3000);
     open.onupgradeneeded = () => {
       open.result.createObjectStore(records);
       open.result.createObjectStore(keys);
     };
-    open.onsuccess = () => resolve(open.result);
-    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      clearTimeout(timer);
+      if (expired) return open.result.close();
+      resolve(open.result);
+    };
+    open.onerror = () => {
+      clearTimeout(timer);
+      reject(open.error);
+    };
+  }).catch((error: unknown) => {
+    opening = undefined;
+    throw error;
   });
   return opening;
 }
@@ -73,7 +88,7 @@ export function dropKept(account: string, space?: string) {
   });
 }
 
-/** Keeps the keys sealed with one that this browser never gives out. */
+/** The wrapping key is non-exportable. Same-origin scripts can still use it to unlock the data. */
 export async function keepKeys(account: string, secret: string) {
   const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
     "encrypt",
@@ -94,4 +109,15 @@ export async function keptKeys(account: string) {
 
 export function dropKeys(account: string) {
   return write(keys, (store) => store.delete(account));
+}
+
+/** A denied session may be the first request after a reload, before any account is known. */
+export async function endSession(account?: string) {
+  if (account) await dropKeys(account);
+  else await write(keys, (store) => store.clear());
+  return (await result((await read(records)).count())) > 0;
+}
+
+export function clearEncryptedCache() {
+  return write(records, (store) => store.clear());
 }

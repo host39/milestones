@@ -54,7 +54,7 @@ async function checked(response: Response) {
   return response;
 }
 
-export async function current(onDenial: () => boolean) {
+export async function current(onDenial: () => Promise<boolean>) {
   try {
     const response = await request(authRoutes.me);
     const { data } = userBodySchema.parse(await response.json());
@@ -62,7 +62,7 @@ export async function current(onDenial: () => boolean) {
   } catch (error) {
     if (!(error instanceof AuthError && (error.status === 401 || error.status === 403)))
       throw error;
-    if (!onDenial()) return;
+    if (!(await onDenial())) return;
     if (error.status === 403) throw error;
   }
   const response = await request(authRoutes.setup);

@@ -6,6 +6,7 @@ import { readError } from "@web/api/errors";
 import { dropKept, dropKeys } from "@web/encryption/storage";
 import type { Calls, FromWorker, ToWorker } from "@web/encryption/worker";
 import { log } from "@web/logging";
+import { purgeHome } from "@web/planning/home-cache";
 
 export class EncryptionError extends Error {
   constructor(
@@ -341,7 +342,9 @@ function activate(account: Account, seen: string) {
 export async function readStatus(owner: string): Promise<EncryptionDto> {
   const response = await serverFetch("/v1/sealed", { owner });
   if (!response.ok) throw await readError(response);
-  return statusBody.parse(await response.json()).data;
+  const status = statusBody.parse(await response.json()).data;
+  if (status.encrypted) await purgeHome(owner);
+  return status;
 }
 
 /** The vault with its ways to unlock, or nothing for an account without one. */
@@ -406,7 +409,8 @@ export async function synchronize() {
 
 /** Removes what this browser kept of the account's records and keys. */
 export async function forget(account: string) {
-  await Promise.allSettled([dropKeys(account), dropKept(account)]);
+  const results = await Promise.allSettled([dropKeys(account), dropKept(account)]);
+  return results.every((result) => result.status === "fulfilled");
 }
 
 export async function saveFile(path: string) {
