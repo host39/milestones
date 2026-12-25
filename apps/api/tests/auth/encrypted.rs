@@ -15,6 +15,8 @@ mod planted;
 mod privacy;
 #[path = "encrypted/recovery.rs"]
 mod recovery;
+#[path = "encrypted/removals.rs"]
+mod removals;
 #[path = "encrypted/targets.rs"]
 mod targets;
 
