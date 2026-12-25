@@ -1472,6 +1472,102 @@ async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: Db
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_restored_viewer_keeps_the_earlier_shared_copy_without_replaying_edits(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(phone, owner_keys), (member, member_keys)] =
+        friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (id, tasks) = project(&phone, "Garden", "Prepare").await;
+    share(&phone, id, "root", &member).await;
+    let path = format!("{PROJECTS}/{id}");
+    let grant = format!("{path}/members/{}", me(&root).id);
+    ask(&phone, "PATCH", &grant, "", json!({"role":"viewer"})).await;
+    member.sync().await.expect("viewing the project");
+    let space = space_of(&pool, id).await;
+    run(
+        &pool,
+        "CREATE TABLE old_records AS TABLE sealed_records;
+         CREATE TABLE old_spaces AS TABLE sealed_spaces;
+         CREATE TABLE old_roles AS SELECT space_id, account_id, role FROM sealed_members",
+    )
+    .await;
+
+    // Both devices see the edit under the later role. The group stays the same.
+    ask(&phone, "PATCH", &grant, "", json!({"role":"editor"})).await;
+    member.sync().await.expect("editor access");
+    let add = async |device: &Engine<Line>, title: &str| {
+        let header = get(device, &path).await;
+        ask(
+            device,
+            "POST",
+            &tasks,
+            data(&header, "revision"),
+            json!({"title":title}),
+        )
+        .await
+    };
+    let edit = add(&member, "Later edit").await;
+    let prior = data(&edit, "id").parse::<Uuid>().expect("task ID");
+    member.sync().await.expect("cache the edit");
+    phone.sync().await.expect("read the edit");
+    let copies = [lines[0].kept(space).await, lines[1].kept(space).await];
+    for copy in &copies {
+        assert!(copy.iter().any(|row| row.id == prior));
+    }
+    let seen = member.seen().await.expect("last confirmed state");
+    drop(member);
+
+    restore(&pool).await;
+    run(
+        &pool,
+        "UPDATE sealed_members m SET role = o.role FROM old_roles o
+         WHERE (m.space_id, m.account_id) = (o.space_id, o.account_id);
+         UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq",
+    )
+    .await;
+    let laptop = Engine::open(line(&router, &user, false), me(&user), owner_keys, None)
+        .await
+        .expect("restored account");
+    add(&laptop, "Water").await;
+    add(&laptop, "Harvest").await;
+    phone.sync().await.expect("read the new history");
+    let viewer = Engine::open(lines[1].clone(), me(&root), member_keys, Some(seen))
+        .await
+        .expect("reopen after restore");
+    let shared = get(&viewer, "/api/v1/shared").await;
+    assert_eq!(shared["data"]["projects"][0]["role"], "viewer");
+    let header = get(&viewer, &path).await;
+    let denied = try_ask(
+        &viewer,
+        "POST",
+        &tasks,
+        data(&header, "revision"),
+        json!({"title":"Wait"}),
+    )
+    .await;
+    assert_eq!(denied.status, 403);
+    for (index, device) in [&phone, &viewer].into_iter().enumerate() {
+        assert!(
+            device
+                .problems()
+                .await
+                .iter()
+                .any(|problem| problem.code == "WENT_BACK")
+        );
+        assert_eq!(lines[index].kept(space).await, copies[index]);
+    }
+    laptop.sync().await.expect("compare the current work");
+    for device in [&phone, &viewer, &laptop] {
+        assert_eq!(
+            titles(device, &tasks).await,
+            ["Prepare", "Water", "Harvest"]
+        );
+    }
+    assert!(!sealed_in(&pool, space).await.contains(&prior));
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
