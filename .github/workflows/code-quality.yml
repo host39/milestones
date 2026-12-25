@@ -253,6 +253,20 @@ jobs:
       - name: Prepare API env for CI
         run: make api-env
 
+      - name: Start disposable PostgreSQL
+        run: |
+          digest=sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+          image=public.ecr.aws/docker/library/postgres:18.6@$digest
+          if ! timeout 60s docker pull "$image"; then
+            image=docker.io/library/postgres:18.6@$digest
+            timeout 60s docker pull "$image"
+          fi
+          docker run --detach --rm --name milestones-ci-postgres \
+            --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_DB=milestones --env POSTGRES_PASSWORD=postgres \
+            "$image"
+          timeout 30s bash -c 'until docker exec milestones-ci-postgres pg_isready -h 127.0.0.1 -U postgres -d milestones; do sleep 1; done'
+
       - name: Run migrations
         run: make migrate
 
@@ -278,20 +292,6 @@ jobs:
 
       - name: Check for third-party egress
         run: node scripts/check-egress.mjs
-
-      - name: Start disposable PostgreSQL
-        run: |
-          digest=sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
-          image=public.ecr.aws/docker/library/postgres:18.6@$digest
-          if ! timeout 60s docker pull "$image"; then
-            image=docker.io/library/postgres:18.6@$digest
-            timeout 60s docker pull "$image"
-          fi
-          docker run --detach --rm --name milestones-ci-postgres \
-            --publish 127.0.0.1:5432:5432 \
-            --env POSTGRES_DB=milestones --env POSTGRES_PASSWORD=postgres \
-            "$image"
-          timeout 30s bash -c 'until docker exec milestones-ci-postgres pg_isready -h 127.0.0.1 -U postgres -d milestones; do sleep 1; done'
 
       - name: Run database tests
         env:
