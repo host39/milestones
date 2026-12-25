@@ -25,6 +25,8 @@ Use signed-in fixtures with distinct owners, editors, and viewers. Run only agai
 
 - Use `apps/api/tests/auth/backups/replace.rs` to check replacement rollback, file handling, and which memberships remain. Include the backup route used by the browser or device under review.
 - Use `apps/api/tests/auth/encrypted/lies.rs` for two-device conflicts and recovery after restoring an older database. Compare visible records, share state, and any files that need to be attached again.
+- Use `apps/api/tests/auth/encrypted/privacy.rs` to check the records actually delivered to a new viewer. The fixture opens the live records, checks that private links and retired content are absent, and opens an ordinary deletion marker to check its content.
+- Use `apps/api/tests/auth/sealed/history.rs` for a device that tries to change membership after a restore. Check the invitation and private history after a refused change.
 - Use `apps/web/tests/encrypted-cache.spec.ts` for two-tab IndexedDB behavior and `apps/web/tests/sharing.spec.ts` for unavailable shared data and unreadable comments. Compare the active editor state with the private workspace in the same run.
 - Use `apps/api/tests/auth/mcp.rs` for connection permissions and `apps/api/tests/auth/sharing.rs` for the shared planning API. Read the assertions and exercise the scope and role combinations affected by the change.
 

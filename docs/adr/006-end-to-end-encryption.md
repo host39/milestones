@@ -140,6 +140,7 @@ The server decides what a device gets to read, so a device checks each answer th
 | The account is not encrypted | asks the person first. The browser and the phone remember encrypted accounts after signing out, by ID and by the name typed at sign-in, so another account under that name is noticed too. Nothing is sent in plaintext while the account is locked |
 | An older vault, an older or missing list of accepted keys, or another sharing key under a replaced key | checks against what this device remembers. A new device lacks that history |
 | Somebody is in a shared goal or project | gives them the key only if a device of the owner let them in. The group is signed by the owner's devices and says who that is |
+| A name belongs to an account whose key the device already knows | shows the account name and key code again before inviting or joining. The device shows any earlier name saved for that key and waits for confirmation |
 | A shared space is for another goal or project | checks the owner and target against the open group and uses the record owner when routing changes. A direct invitation needs its target in the group before a second member gets a key |
 | The account's own space belongs to somebody else | stops |
 | A record under a replaced key, after everything was sealed again | refuses it |
@@ -151,13 +152,14 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 | Finding | Severity | Fixed by |
 | --- | --- | --- |
 | After unlocking, a server that changed its answer to "not encrypted" got everything in plaintext | High | the first row above |
-| A server could seat a person whose key the owner had accepted earlier in any shared project | High | the device verifies the group state as described above. Pending invitations and a device's locally saved trust still need separate checks |
-| A server could point a shared space at a private project, which was then sealed for the people of that space | High | Partly addressed by the fourth row. [Issue 290](https://github.com/host39/milestones/issues/290) remains open |
-| A replaced key could still make records that every device accepted | Medium | the sixth row |
+| A server could seat a person whose key the owner accepted earlier in another project | High | the device verifies the group state and requires the owner’s decision for a new direct invitation. A device with earlier trust ahead of the server still needs a recovery choice ([#287](https://github.com/host39/milestones/issues/287)) |
+| A server could direct an invitation for a typed name to a previously accepted key | High | the confirmation step shows the saved name and key code before sending the invitation ([#291](https://github.com/host39/milestones/issues/291)) |
+| A server could point a shared space at a private project, which was then sealed for the people of that space | High | Known spaces are checked against the open group. [Issue 290](https://github.com/host39/milestones/issues/290) remains open |
+| A replaced key could still make records that every device accepted | Medium | the device refuses records under a replaced account key |
 | An older list of accepted keys was taken after a restart, and a missing one started over | Medium | the second row |
 | After a key was replaced, whoever had the old one could bring a sharing key and accepted people of their own, together with the server | Medium | Partly addressed on devices with saved history. [Issue 301](https://github.com/host39/milestones/issues/301) remains open |
-| A server could swap two projects that others shared, and the device hid their records without a word | Low | the fourth row |
-| A restored server lost changes that devices still had | Low | the last row describes the existing resend path. Recovery across diverging histories remains open ([#294](https://github.com/host39/milestones/issues/294)) |
+| A server could swap two projects that others shared, and the device hid their records without a word | Low | the device checks each known space’s owner and target before routing records |
+| A restored server lost changes that devices still had | Low | history IDs distinguish restores and protect the earlier cache. Recovery across diverging histories remains open ([#294](https://github.com/host39/milestones/issues/294)) |
 
 What stays possible:
 
@@ -177,7 +179,7 @@ An account with 10,000 tasks in Chromium: turning on took 11 s, the first open o
 
 ### Positive
 
-- An encrypted account has the same screens, rules and errors.
+- Encrypted and readable projects use the same planning screens and editor permissions for task ordering. The encryption guide lists the features that need a readable account.
 - A copy of the database shows only how many records of which kind changed when, and who shares a space.
 
 ### Negative
