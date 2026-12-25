@@ -3,7 +3,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::domains::hierarchy::services::instant;
+use crate::domains::hierarchy::services::{input_text, instant};
 use crate::{
     DomainError, DomainResult, Edit, Label, LabelAssignment, LabelFields, LabelRepository,
     LabelScope, PaginatedResult, PaginationOptions, Record, Role, WorkScope,
@@ -34,6 +34,8 @@ impl LabelService {
         fields: LabelFields,
     ) -> DomainResult<Label> {
         let record = Record::new(owner, client_id, instant(at)?)?;
+        input_text("name", Some(&fields.name))?;
+        input_text("description", Some(&fields.description))?;
         let label = Label::restore(record, scope, fields)?;
         self.labels.create(owner, &label).await?;
         Ok(label)
@@ -76,6 +78,8 @@ impl LabelService {
         };
         let mut label = self.get(edit.owner, edit.id).await?;
         let edit = edit.following(label.record());
+        input_text("name", patch.name.as_deref())?;
+        input_text("description", patch.description.as_deref())?;
         let fields = LabelFields {
             name: patch.name.unwrap_or_else(|| label.name().to_owned()),
             color: patch.color.unwrap_or_else(|| label.color()),

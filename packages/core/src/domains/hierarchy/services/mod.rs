@@ -28,6 +28,17 @@ pub use crate::domains::hierarchy::services::work_service::{
     MAX_ASSIGNEES, TaskBatch, WorkPatch, WorkService, require_active,
 };
 
+const MAX_PLANNING_TEXT_BYTES: usize = 64 * 1024;
+
+/// Check user input before filling in omitted fields. Restoring a record or
+/// editing a different field must preserve older text even when it is larger.
+fn input_text(field: &str, value: Option<&str>) -> DomainResult<()> {
+    if value.is_some_and(|text| text.len() > MAX_PLANNING_TEXT_BYTES) {
+        return Err(DomainError::validation("Use at most 64 KiB of UTF-8 text.").with_field(field));
+    }
+    Ok(())
+}
+
 /// Keep returned entities and subsequent reads identical at the stores' microsecond precision.
 fn instant(at: Timestamp) -> DomainResult<Timestamp> {
     Timestamp::from_microsecond(at.as_microsecond())
@@ -37,6 +48,14 @@ fn instant(at: Timestamp) -> DomainResult<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planning_text_counts_utf8_bytes() {
+        let mut text = "é".repeat(32 * 1024);
+        assert!(input_text("description", Some(&text)).is_ok());
+        text.push('!');
+        assert!(input_text("description", Some(&text)).is_err());
+    }
 
     #[test]
     fn timestamps_round_trip_before_and_after_the_epoch() -> DomainResult<()> {

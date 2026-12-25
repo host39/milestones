@@ -3,7 +3,7 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::Date};
 use uuid::Uuid;
 
-use crate::domains::hierarchy::services::instant;
+use crate::domains::hierarchy::services::{input_text, instant};
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
     PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader,
@@ -28,6 +28,9 @@ pub struct ProjectPatch {
 
 impl ProjectPatch {
     fn merge(self, current: &ProjectFields) -> DomainResult<ProjectFields> {
+        input_text("description", self.description.as_deref())?;
+        input_text("icon", self.icon.as_deref())?;
+        input_text("readme", self.readme.as_deref())?;
         let presentation = &current.presentation;
         Ok(ProjectFields {
             title: self.title.unwrap_or_else(|| current.title.clone()),
@@ -87,6 +90,9 @@ impl ProjectService {
         first: ViewLayout,
     ) -> DomainResult<ProjectHeader> {
         let record = Record::new(owner, client_id, instant(at)?)?;
+        input_text("description", Some(&fields.presentation.description))?;
+        input_text("icon", Some(&fields.presentation.icon))?;
+        input_text("readme", Some(&fields.readme))?;
         let goal = self.goal(owner, goal_id).await?;
         let project = ProjectHeader::new(record, goal.as_ref(), fields)?;
         self.projects.create(owner, &project, first).await?;
@@ -211,5 +217,30 @@ impl ProjectService {
         let edit = edit.following(project.record());
         project.delete(edit)?;
         self.projects.save(edit, project.goal_id(), &project).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_readmes_survive_unrelated_edits_and_can_be_shortened() -> DomainResult<()> {
+        let current = ProjectFields {
+            readme: "x".repeat(64 * 1024 + 1),
+            ..Default::default()
+        };
+        let edit = ProjectPatch {
+            archived: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(edit.merge(&current)?.readme, current.readme);
+        let set = |readme| ProjectPatch {
+            readme: Some(readme),
+            ..Default::default()
+        };
+        assert!(set("y".repeat(64 * 1024 + 1)).merge(&current).is_err());
+        assert_eq!(set("Short".into()).merge(&current)?.readme, "Short");
+        Ok(())
     }
 }
