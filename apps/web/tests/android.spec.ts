@@ -876,7 +876,18 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
         encryption = { state: "unlocked", stay };
         return {};
       case "plugin:reader|problems":
-        return { items: [] };
+        return {
+          items: [
+            {
+              code: "SHARE_UNAVAILABLE",
+              target: { kind: "project", id: task.id },
+              account: "01994860-38b2-7123-8316-78234be12234",
+              name: "Robin Diaz",
+              title: null,
+              count: 1,
+            },
+          ],
+        };
       case "plugin:reader|sync":
         return {};
       case "plugin:reader|projects":
@@ -910,6 +921,11 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
 
   await page.locator("main").getByRole("button").first().click();
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+  await expect(
+    page.getByText(
+      `Couldn’t load a shared project from Robin Diaz (${task.id}). Refresh to try again`
+    )
+  ).toBeVisible();
   await accountMenu(page).click();
   await page.getByRole("button", { name: "Settings" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });

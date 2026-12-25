@@ -458,7 +458,7 @@ async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool)
     let space = space_of(&pool, project).await;
     second_line
         .unavailable_once
-        .replace(Some(format!("/api/auth/sharing/groups/{space}")));
+        .replace(Some((format!("/api/auth/sharing/groups/{space}"), 503)));
     assert_eq!(
         second.sync().await.unwrap_err().code(),
         "TEMPORARILY_UNAVAILABLE"
@@ -470,6 +470,124 @@ async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool)
     for device in [&owner, &second, &member] {
         assert_eq!(titles(device, &tasks).await, ["After"]);
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (member, keys)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (garden, shared) = project(&owner, "Garden", "Before").await;
+    let (trip, healthy) = project(&owner, "Travel", "Pack").await;
+    let (diary, private) = project(&member, "Diary", "Personal").await;
+    share(&owner, garden, "root", &member).await;
+    share(&owner, trip, "root", &member).await;
+    assert_eq!(titles(&member, &shared).await, ["Before"]);
+    let space = space_of(&pool, garden).await;
+    let saved = lines[1].kept(space).await;
+    assert!(!saved.is_empty());
+    let records = format!("/api/v1/sealed/spaces/{space}/records");
+    let garden_path = format!("{PROJECTS}/{garden}");
+    let header = get(&owner, &garden_path).await;
+    let revision = data(&header, "revision");
+    ask(&owner, "POST", &shared, revision, json!({"title":"After"})).await;
+
+    // Hide an already visible project while its new page cannot be fetched.
+    lines[1]
+        .unavailable_once
+        .replace(Some((records.clone(), 503)));
+    member.sync().await.expect("other spaces still sync");
+    assert_eq!(
+        try_ask(&member, "GET", &shared, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    assert_eq!(lines[1].kept(space).await, saved);
+    let seen = member.seen().await.expect("device state");
+    drop(member);
+
+    // The restarted device opens cached rows before the failed read. A new
+    // device gets a temporary refusal on the group request instead.
+    lines[1]
+        .unavailable_once
+        .replace(Some((records.clone(), 503)));
+    let restarted = Engine::open(lines[1].clone(), me(&root), keys.clone(), Some(seen))
+        .await
+        .expect("reopen during outage");
+    let phone = line(&router, &root, false);
+    phone
+        .unavailable_once
+        .replace(Some((format!("/api/auth/sharing/groups/{space}"), 429)));
+    let fresh = Engine::open(phone, me(&root), keys, None)
+        .await
+        .expect("open during rate limit");
+    for device in [&restarted, &fresh] {
+        let issues = device.problems().await;
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].code, "SHARE_UNAVAILABLE");
+        assert_eq!(issues[0].account, Some(me(&user).id));
+        assert_eq!(issues[0].target.unwrap().id, garden);
+        assert_eq!(
+            try_ask(device, "GET", &shared, "", Value::Null)
+                .await
+                .status,
+            404
+        );
+        assert_eq!(titles(device, &healthy).await, ["Pack"]);
+        assert_eq!(titles(device, &private).await, ["Personal"]);
+    }
+    let refused = try_ask(
+        &restarted,
+        "POST",
+        &shared,
+        revision,
+        json!({"title":"Wait"}),
+    )
+    .await;
+    assert_eq!(refused.status, 404);
+    for (id, tasks, name) in [(trip, &healthy, "Leave"), (diary, &private, "Write")] {
+        let header = get(&restarted, &format!("{PROJECTS}/{id}")).await;
+        ask(
+            &restarted,
+            "POST",
+            tasks,
+            data(&header, "revision"),
+            json!({"title":name}),
+        )
+        .await;
+    }
+    assert_eq!(lines[1].kept(space).await, saved);
+    owner.sync().await.expect("read the healthy edit");
+    assert_eq!(titles(&owner, &healthy).await, ["Pack", "Leave"]);
+    for device in [&restarted, &fresh] {
+        device.sync().await.expect("retry the guest share");
+        assert!(device.problems().await.is_empty());
+        assert_eq!(titles(device, &shared).await, ["Before", "After"]);
+        assert_eq!(titles(device, &private).await, ["Personal", "Write"]);
+        assert_eq!(titles(device, &healthy).await, ["Pack", "Leave"]);
+    }
+
+    // Losing the membership during a later outage still retires the sealed copy.
+    let header = get(&owner, &garden_path).await;
+    ask(
+        &owner,
+        "POST",
+        &shared,
+        data(&header, "revision"),
+        json!({"title":"Later"}),
+    )
+    .await;
+    lines[1].unavailable_once.replace(Some((records, 503)));
+    restarted.sync().await.expect("defer again");
+    assert!(!lines[1].kept(space).await.is_empty());
+    let remove = format!("{garden_path}/members/{}", me(&root).id);
+    ask(&owner, "DELETE", &remove, "", Value::Null).await;
+    restarted.sync().await.expect("membership gone");
+    assert!(lines[1].kept(space).await.is_empty());
+    assert!(restarted.problems().await.is_empty());
+    assert_eq!(titles(&restarted, &healthy).await, ["Pack", "Leave"]);
 }
 
 #[sqlx::test(migrations = false)]
