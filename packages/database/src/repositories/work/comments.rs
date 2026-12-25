@@ -105,4 +105,50 @@ impl PgWorkRepository {
         Self::advance_owner_cursor(&mut tx, scope.owner).await?;
         tx.commit().await.map_err(failed)
     }
+
+    pub(super) async fn remove_comment(
+        &self,
+        scope: CommentScope,
+        actor: Uuid,
+        id: Uuid,
+    ) -> DomainResult<()> {
+        let (mut tx, _) = self
+            .begin(scope.owner, WorkParent::Project(scope.project))
+            .await?;
+        Self::require_live_top_level_task(&mut tx, scope.owner, scope.project, scope.task, false)
+            .await?;
+        let author = sqlx::query_scalar::<_, Uuid>(
+            "SELECT author_id FROM task_comments
+             WHERE owner_id = $1 AND project_id = $2 AND task_id = $3 AND id = $4 FOR UPDATE",
+        )
+        .bind(scope.owner)
+        .bind(scope.project)
+        .bind(scope.task)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| DomainError::not_found("Comment", id.to_string()))?;
+        scope.require_removal(actor, author)?;
+        let deleted = sqlx::query(
+            "DELETE FROM task_comments c
+             WHERE c.owner_id = $1 AND c.project_id = $2 AND c.task_id = $3 AND c.id = $4
+               AND EXISTS (SELECT 1 FROM project_access a
+                 WHERE a.owner_id = c.owner_id AND a.project_id = c.project_id
+                   AND a.account_id = $5 AND a.role IN ('owner', 'editor'))",
+        )
+        .bind(scope.owner)
+        .bind(scope.project)
+        .bind(scope.task)
+        .bind(id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if deleted.rows_affected() != 1 {
+            return Err(DomainError::forbidden("You can’t edit this project."));
+        }
+        Self::advance_owner_cursor(&mut tx, scope.owner).await?;
+        tx.commit().await.map_err(failed)
+    }
 }

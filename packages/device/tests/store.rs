@@ -251,6 +251,49 @@ async fn a_foreign_dependency_cannot_prevent_task_or_project_deletion() {
 }
 
 #[tokio::test]
+async fn deleting_one_comment_reaches_another_device() {
+    let [first, second] = [Device::new(), Device::new()];
+    let project = first.project().await;
+    let task = first
+        .add(
+            Some(&project),
+            &format!("{project}/tasks"),
+            json!({"title": "Plant beans"}),
+        )
+        .await;
+    let comments = format!("{project}/tasks/{}/comments", task.id());
+    let keep = first
+        .add(None, &comments, json!({"body":"South bed"}))
+        .await;
+    first.sync_to(&second);
+    // Both devices have a comment from a former member that the browser cannot display.
+    let remove = Comment {
+        id: Uuid::now_v7(),
+        task: task.id().parse().expect("task ID"),
+        author: Uuid::from_u128(8),
+        body: "\u{feff}".to_owned(),
+        created_at: Timestamp::now(),
+        concerned: Concerned::default(),
+    };
+    let content = serde_json::to_vec(&remove).expect("JSON");
+    for device in [&first, &second] {
+        let row = ("comment", remove.id, Some(content.as_slice()));
+        device.store.load([row]).expect("load");
+        assert_eq!(device.get(&comments).await.body["total"], 2);
+    }
+    let path = format!("{comments}/{}", remove.id);
+    let deleted = second.send("DELETE", &path, None, Value::Null).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    second.sync_to(&first);
+    for device in [&first, &second] {
+        assert_eq!(
+            device.get(&comments).await.body,
+            json!({"items":[keep.body["data"]],"total":1})
+        );
+    }
+}
+
+#[tokio::test]
 async fn another_device_shows_everything_after_a_sync() {
     let [first, second] = [Device::new(), Device::new()];
     let project = first.project().await;

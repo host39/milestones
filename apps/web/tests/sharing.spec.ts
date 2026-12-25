@@ -550,6 +550,41 @@ test("nobody who works alone sees an inbox", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^Inbox/ })).toHaveCount(0);
 });
 
+test("authors can remove an unreadable comment without losing other comments or drafts", async ({
+  page,
+}) => {
+  await sharedWithCasey(page, "editor");
+  const thread = `${projectPath}/tasks/${task.id}/comments`;
+  const posted = {
+    id: finished.id,
+    authorId: robin,
+    authorName: "Robin Diaz",
+    body: "Ready for review",
+    createdAt: "2026-12-22T09:00:00Z",
+  };
+  const comments = [posted, { ...posted, id: companion.id, authorId: casey, body: "\uFEFF" }];
+  await page.route(`${thread}?*`, (route) => route.fulfill(list(comments)));
+  await page.route(`${thread}/${companion.id}`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    expect(route.request().headers()["x-milestones-owner"]).toBe(casey);
+    comments.pop();
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(table);
+  await page.getByRole("button", { name: task.title, exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Task Details" });
+  await editor.getByText("Comments", { exact: true }).click();
+  const field = editor.getByLabel("Comment", { exact: true });
+  await field.fill("Work in progress");
+  await editor.getByRole("button", { name: "Delete Comment" }).click();
+  await editor.getByRole("button", { name: "Confirm Delete" }).click();
+  await expect.poll(() => comments.length).toBe(1);
+  await expect(editor.getByText(posted.body)).toBeVisible();
+  await expect(editor.getByText(/Couldn’t display/)).toHaveCount(0);
+  await expect(editor.getByRole("button", { name: "Delete Comment" })).toHaveCount(0);
+  await expect(field).toHaveValue("Work in progress");
+});
+
 test("typing @ suggests people, and a mention links to their work", async ({ page }) => {
   await sharedWithCasey(page, "editor");
   let comments: TaskCommentDto[] = [

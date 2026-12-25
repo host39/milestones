@@ -74,6 +74,20 @@ async fn task_comments_follow_the_role_in_the_project(pool: DbPool) {
     let page = reader.get(&format!("{comments}?limit=1")).await;
     assert_eq!(page.body, json!({"items":[reply.body["data"]],"total":2}));
 
+    let original = format!("{comments}/{}", data(&posted.body, "id"));
+    let response = format!("{comments}/{}", data(&reply.body, "id"));
+    for member in [&reader, &writer] {
+        assert_delete(member, &original, StatusCode::FORBIDDEN).await;
+    }
+    let wrong = format!("{misplaced}/{}", data(&reply.body, "id"));
+    assert_delete(&owner, &wrong, StatusCode::NOT_FOUND).await;
+    let extra = writer
+        .write("POST", &comments, None, json!({"body":"Mistake"}))
+        .await;
+    let extra = format!("{comments}/{}", data(&extra.body, "id"));
+    assert_delete(&writer, &extra, StatusCode::NO_CONTENT).await;
+    assert_delete(&writer, &extra, StatusCode::NOT_FOUND).await;
+
     // The comment stays after its author leaves. Encrypted name lookup requires a current relationship.
     let member = format!("{project_url}/members/{}", account(&root));
     let left = writer.write("DELETE", &member, None, Value::Null).await;
@@ -85,6 +99,17 @@ async fn task_comments_follow_the_role_in_the_project(pool: DbPool) {
         expected["authorName"] = Value::Null;
     }
     assert_eq!(reader.get(&comments).await.body["items"][0], expected);
+    assert_delete(&writer, &response, StatusCode::NOT_FOUND).await;
+    assert_delete(&owner, &response, StatusCode::NO_CONTENT).await;
+    assert_eq!(
+        reader.get(&comments).await.body,
+        json!({"items":[posted.body["data"]],"total":1})
+    );
+}
+
+async fn assert_delete(client: &Client<'_>, path: &str, status: StatusCode) {
+    let reply = client.write("DELETE", path, None, Value::Null).await;
+    assert_eq!(reply.status, status);
 }
 
 pub(crate) async fn task(owner: &Client<'_>, title: &str) -> (String, String, String) {

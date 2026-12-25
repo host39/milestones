@@ -38,7 +38,7 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 | Role | Can |
 | --- | --- |
 | `owner` | Do everything: invite, remove and change roles, edit or delete the goal or project, its views, fields and dependencies |
-| `editor` | Create, edit, complete, assign and delete tasks and subtasks, add comments, labels, files and status updates |
+| `editor` | Create, edit, complete, assign and delete tasks and subtasks, add comments, labels, files and status updates, delete own comments |
 | `viewer` | Read the shared work and the labels used on it |
 
 - `GET /api/v1/goals/{goalId}/members` and `GET /api/v1/projects/{projectId}/members` list the owner and everyone who joined. Only the owner also sees the open invitations.
@@ -53,6 +53,8 @@ An owner sees separate rows for direct project access and access through a goal.
 Task filters, including those in saved views, treat goals the caller cannot read as absent. At `/available-labels`, owners and editors can choose from all shared labels and the project's own labels. Viewers see just the labels in use on this project's tasks and subtasks. See the [limits on encrypted sharing](./encryption.md).
 
 The `/api/v1/changes` cursor includes all activity in each account sharing work with you and the number of open invitations. A change to a private item can move the cursor. The cursor reveals activity without identifying the affected item or its contents.
+
+`DELETE /api/v1/projects/{projectId}/tasks/{taskId}/comments/{commentId}` lets the project owner delete a comment or its author delete it while they still have edit access. Comments have no revisions. This route needs no `If-Match` header and returns `204` on success.
 
 `PUT` on a task's or subtask's `/assignees` route replaces the people assigned to it, up to 10 of the project's members. A person who leaves or is removed loses the assignments in that project.
 

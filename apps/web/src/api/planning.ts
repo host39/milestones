@@ -155,9 +155,13 @@ export function readItems<T>(rows: unknown[], schema: ZodType<T>, reject?: (row:
   return items;
 }
 
-export async function readPage<T>(response: Response, schema: ZodType<T>) {
+export async function readPage<T>(
+  response: Response,
+  schema: ZodType<T>,
+  reject?: (row: unknown) => void
+) {
   const page = await decode(response, pageEnvelope);
-  const items = readItems(page.items, schema);
+  const items = readItems(page.items, schema, reject);
   return { items, total: page.total, omitted: page.items.length - items.length };
 }
 

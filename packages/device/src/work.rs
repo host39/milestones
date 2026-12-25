@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use milestones_core::Shared;
 use milestones_core::{
     Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, LabelAssignment, LabelScope,
     LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Progress, ProjectHeader, Record,
     TaskBatch, TaskComment, TaskFilter, TaskStatus, WorkHeader, WorkParent, WorkRepository,
     WorkScope, require_active, stale, validate_create, validate_save,
 };
+use milestones_core::{Role, Shared};
 use uuid::Uuid;
 
 use crate::rows::{Comment, Concerned, WorkRow};
@@ -627,6 +627,23 @@ impl WorkRepository for Store {
                     concerned,
                 },
             );
+            Ok(())
+        })
+    }
+
+    async fn delete_comment(&self, scope: CommentScope, actor: Uuid, id: Uuid) -> DomainResult<()> {
+        self.write(|data| {
+            data.commented_task(scope, false)?;
+            if data.role(actor, Shared::Project(scope.project)) < Some(Role::Editor) {
+                return Err(DomainError::forbidden("You can’t edit this project."));
+            }
+            let comment = data
+                .comments
+                .get(id)
+                .filter(|row| row.task == scope.task && row.id == id)
+                .ok_or_else(|| DomainError::not_found("Comment", id.to_string()))?;
+            scope.require_removal(actor, comment.author)?;
+            data.comments.remove(id);
             Ok(())
         })
     }

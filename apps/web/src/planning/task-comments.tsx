@@ -1,6 +1,11 @@
 import { ApiError } from "@web/api/errors";
 import { sessionEnded } from "@web/api/sharing";
-import { type CommentScope, listTaskComments, postTaskComment } from "@web/api/task-comments";
+import {
+  type CommentScope,
+  deleteTaskComment,
+  listTaskComments,
+  postTaskComment,
+} from "@web/api/task-comments";
 import { MentionField, MentionText } from "@web/planning/mentions";
 import { Pagination, pageSize } from "@web/planning/pagination";
 import { useEffect, useRef, useState } from "react";
@@ -10,14 +15,16 @@ type Result = Awaited<ReturnType<typeof listTaskComments>> | "failed" | "unavail
 
 export function TaskComments({
   owner,
+  owns,
   project,
   task,
   canPost,
   expire,
-}: CommentScope & { canPost: boolean; expire: () => void }) {
+}: CommentScope & { owns: boolean; canPost: boolean; expire: () => void }) {
   const [query, setQuery] = useState({ offset: 0 });
   const [result, setResult] = useState<Result>();
   const [body, setBody] = useState("");
+  const [confirm, setConfirm] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const pending = useRef<AbortController | null>(null);
@@ -31,6 +38,7 @@ export function TaskComments({
       const request = new AbortController();
       active = request;
       setResult(undefined);
+      setConfirm(undefined);
       void listTaskComments({ owner, project, task }, pageSize, query.offset, request.signal).then(
         (page) => {
           if (!request.signal.aborted) setResult(page);
@@ -53,21 +61,26 @@ export function TaskComments({
 
   useEffect(() => () => pending.current?.abort(), []);
 
-  function postFailed(error: unknown) {
+  function writeFailed(error: unknown, deleting: boolean) {
     if (sessionEnded(error)) expire();
-    else if (error instanceof ApiError && error.status === 404) setResult("unavailable");
-    else {
-      setMessage("Couldn’t confirm the comment. Check the thread before trying again.");
+    else if (error instanceof ApiError && error.status === 404) {
+      if (deleting) setQuery({ offset: 0 });
+      else setResult("unavailable");
+    } else {
+      setMessage(
+        deleting
+          ? "Couldn’t confirm deletion. Check the thread before trying again."
+          : "Couldn’t confirm the comment. Check the thread before trying again."
+      );
       setQuery({ offset: 0 });
     }
   }
 
-  async function submit() {
+  async function submit(deleting?: string) {
     if (
       !canPost ||
       pending.current ||
-      !length ||
-      length > 2000 ||
+      (!deleting && (!length || length > 2000)) ||
       !navigator.onLine ||
       document.hidden
     )
@@ -77,18 +90,45 @@ export function TaskComments({
     setBusy(true);
     setMessage("");
     try {
-      await postTaskComment({ owner, project, task }, body, request.signal);
+      const scope = { owner, project, task };
+      if (deleting) await deleteTaskComment(scope, deleting, request.signal);
+      else await postTaskComment(scope, body, request.signal);
       if (request.signal.aborted) return;
-      setBody("");
+      if (!deleting) setBody("");
       setQuery({ offset: 0 });
     } catch (error) {
-      if (!request.signal.aborted) postFailed(error);
+      if (!request.signal.aborted) writeFailed(error, Boolean(deleting));
     } finally {
       if (!request.signal.aborted) {
         pending.current = null;
         setBusy(false);
       }
     }
+  }
+
+  function removal({ id, authorId }: { id: string; authorId: string }) {
+    if (!canPost || (!owns && authorId !== owner)) return null;
+    if (confirm !== id)
+      return (
+        <button type="button" className="control" disabled={busy} onClick={() => setConfirm(id)}>
+          Delete Comment
+        </button>
+      );
+    return (
+      <>
+        <button
+          type="button"
+          className="control"
+          disabled={busy}
+          onClick={() => setConfirm(undefined)}
+        >
+          Keep Comment
+        </button>
+        <button type="button" className="control" disabled={busy} onClick={() => void submit(id)}>
+          Confirm Delete
+        </button>
+      </>
+    );
   }
 
   if (!result) return <p role="status">Loading comments…</p>;
@@ -115,6 +155,16 @@ export function TaskComments({
           page.
         </p>
       )}
+      {result.hidden.map((item) => {
+        const action = removal(item);
+        return (
+          action && (
+            <div key={item.id}>
+              Unreadable comment ({item.id}) {action}
+            </div>
+          )
+        );
+      })}
       {result.items.length ? (
         <ul className="comment-list">
           {result.items.map((item) => (
@@ -128,11 +178,12 @@ export function TaskComments({
               <p dir="auto">
                 <MentionText text={item.body} project={project} owner={owner} />
               </p>
+              {removal(item)}
             </li>
           ))}
         </ul>
       ) : (
-        <p>No comments on this page.</p>
+        !result.omitted && <p>No comments on this page.</p>
       )}
       <Pagination
         offset={query.offset}

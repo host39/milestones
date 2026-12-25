@@ -971,6 +971,10 @@ impl WorkRepository for PgWorkRepository {
         self.insert_comment(scope, comment).await
     }
 
+    async fn delete_comment(&self, scope: CommentScope, actor: Uuid, id: Uuid) -> DomainResult<()> {
+        self.remove_comment(scope, actor, id).await
+    }
+
     async fn assign(
         &self,
         parent: WorkParent,
