@@ -593,6 +593,38 @@ async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_pass
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: DbPool) {
+    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let wire = line(&router, &user, false);
+    let (phone, keys) = start(&wire, &user).await;
+    back_up(&pool).await;
+    project(&phone, "Original work", "Keep").await;
+    phone.sync().await.expect("saved on phone");
+    let old = wire.kept(me(&user).id).await;
+    assert!(!old.is_empty());
+    let rotate = "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq";
+    restore(&pool).await;
+    run(&pool, rotate).await;
+    let laptop = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("restored account");
+    project(&laptop, "New work", "Plant").await;
+    phone.sync().await.expect("new history");
+    assert_eq!(titles(&phone, PROJECTS).await, ["New work"]);
+    assert_eq!(wire.kept(me(&user).id).await, old);
+
+    // Rewind the laptop's branch to its starting point. Only the laptop's
+    // work can be replayed automatically, the old fork remains separate.
+    restore(&pool).await;
+    run(&pool, rotate).await;
+    phone.sync().await.expect("second restore");
+    assert_eq!(titles(&phone, PROJECTS).await, ["New work"]);
+    assert_eq!(wire.kept(me(&user).id).await, old);
+    assert_eq!(code(phone.disable().await), "RECOVERY_PENDING");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
