@@ -1,21 +1,39 @@
-//! Only called inside the exclusive owner transaction, after archive validation.
+//! Preview and replacement bind the archive to the same owner's planning revision.
+use milestones_core::DomainResult;
+use sqlx::{Executor, Postgres};
 use uuid::Uuid;
 
-use crate::repositories::backups::merge::Tx;
+use crate::repositories::PgBackupRepository;
+use crate::repositories::backups::merge::{Tx, failed};
 
+async fn revision<'a>(
+    db: impl Executor<'a, Database = Postgres>,
+    owner: Uuid,
+) -> sqlx::Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT revision FROM owner_changes WHERE owner_id=$1")
+            .bind(owner)
+            .fetch_optional(db)
+            .await?
+            .unwrap_or(0),
+    )
+}
+
+impl PgBackupRepository {
+    /// Unlike the live updates cursor, this excludes invitations and other owners' data.
+    pub async fn replacement_revision(&self, owner: Uuid) -> DomainResult<i64> {
+        revision(&self.0, owner).await.map_err(failed)
+    }
+}
+
+/// Called inside the exclusive owner transaction, after archive validation.
 pub(super) async fn clear(
     tx: &mut Tx,
     owner: Uuid,
     expected: i64,
     incoming: &[Uuid],
 ) -> sqlx::Result<bool> {
-    let cursor =
-        sqlx::query_scalar::<_, i64>("SELECT revision FROM owner_changes WHERE owner_id=$1")
-            .bind(owner)
-            .fetch_optional(&mut **tx)
-            .await?
-            .unwrap_or(0);
-    if cursor != expected {
+    if revision(&mut **tx, owner).await? != expected {
         return Ok(false);
     }
     // Even replacing an empty workspace must consume the preview.
@@ -44,6 +62,7 @@ pub(super) async fn clear(
         "DELETE FROM record_activity WHERE owner_id=$1",
         "DELETE FROM search_documents WHERE owner_id=$1",
         "DELETE FROM deleted_work_scope WHERE owner_id=$1",
+        "DELETE FROM status_updates WHERE owner_id=$1",
         "DELETE FROM dependencies WHERE owner_id=$1",
         "DELETE FROM label_assignments WHERE owner_id=$1",
         "DELETE FROM labels WHERE owner_id=$1",

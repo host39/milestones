@@ -238,9 +238,10 @@ export function Preview({
       {replace ? (
         <>
           <p role="alert">
-            This permanently replaces all projects, tasks, history and attachments for {destination}
-            . Project sharing and progress samples will be cleared. Your account and credentials
-            stay unchanged.
+            This permanently replaces all goals, projects, tasks, history and attachments for{" "}
+            {destination}. You’ll lose comments, status updates, assignees, notifications and
+            progress samples for these items. Shared access and invitations end. You’ll need to
+            invite people again. Your account and credentials stay unchanged.
           </p>
           <label>
             Type REPLACE to confirm

@@ -196,7 +196,13 @@ async fn encrypted(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let input = authenticated(exporter, request).await?;
-    preview::preflight(input, caller.user_id, &state).await
+    preview::preflight(
+        input,
+        caller.user_id,
+        exporter,
+        state.config.attachment_max_bytes,
+    )
+    .await
 }
 
 /// Add a binary age passphrase backup without replacing existing records.
