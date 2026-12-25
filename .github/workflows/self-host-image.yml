@@ -4,9 +4,13 @@ on:
   pull_request:
     paths:
       - deploy/compose.yml
+      - deploy/installation-backup.sh
+      - deploy/postgres-init.sql
+      - docs/deployment-container.md
       - docs/env.md
       - apps/api/Dockerfile
       - apps/api/src/lib.rs
+      - apps/api/src/bin/server.rs
       - packages/wasm/**
       - apps/api/src/bin/server/setup.rs
       - scripts/check-compose-*
@@ -16,9 +20,13 @@ on:
     branches: [main]
     paths:
       - deploy/compose.yml
+      - deploy/installation-backup.sh
+      - deploy/postgres-init.sql
+      - docs/deployment-container.md
       - docs/env.md
       - apps/api/Dockerfile
       - apps/api/src/lib.rs
+      - apps/api/src/bin/server.rs
       - packages/wasm/**
       - apps/api/src/bin/server/setup.rs
       - scripts/check-compose-*
@@ -49,6 +57,7 @@ jobs:
       - name: Check Compose and build the image
         env:
           DB_PASSWORD: ci-fake-db-password
+          POSTGRES_ADMIN_PASSWORD: ci-fake-admin-password
           AUTH_ENCRYPTION_KEY: ci-fake-encryption-key
           AUTH_OPAQUE_SETUP: ci-fake-opaque-setup
           AUTH_SETUP_TOKEN: ci-fake-setup-token
@@ -74,14 +83,26 @@ jobs:
           export WEB_ORIGIN=https://milestones.example.invalid
           project="milestones-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           base_url="http://127.0.0.1:${MILESTONES_API_PORT}"
+          recovery="${project}-restore"
+          recovery_port=13001
+          recovery_subnet=172.31.90.0/24
+          recovery_gateway=172.31.90.1
 
           compose() {
             docker compose --env-file "$config/.env" \
               --project-name "$project" -f deploy/compose.yml "$@"
           }
-          trap 'compose down --volumes --timeout 10; rm -rf -- "$config/client"; rm -f "$config/.env" && rmdir "$config"' EXIT
+          recover() {
+            MILESTONES_API_PORT="$recovery_port" MILESTONES_NETWORK_SUBNET="$recovery_subnet" \
+              MILESTONES_NETWORK_GATEWAY="$recovery_gateway" "$@"
+          }
+          recover_cleanup() {
+            recover docker compose --env-file "$config/.env" --project-name "$recovery" \
+              -f deploy/compose.yml down --volumes --timeout 10
+          }
+          trap 'recover_cleanup; compose down --volumes --timeout 10; rm -rf -- "$config"' EXIT
 
-          compose up --detach --no-build
+          compose up --detach --no-build --wait
           curl --fail --silent --show-error --max-time 5 \
             --retry 30 --retry-delay 2 --retry-max-time 60 --retry-all-errors \
             "$base_url/health/ready" | jq -e '.status == "healthy" and .database == "up"'
@@ -89,7 +110,9 @@ jobs:
 
           opaque_version="$(node -p 'require("./apps/web/package.json").dependencies["@serenity-kit/opaque"]')"
           npm install --prefix "$config/client" --no-audit --no-fund --no-package-lock --ignore-scripts "@serenity-kit/opaque@$opaque_version"
-          NODE_PATH="$config/client/node_modules" node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$base_url"
+          export NODE_PATH="$config/client/node_modules"
+          fixture="$config/recovery.json"
+          node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$base_url" backup "$fixture"
 
           # A container on the bridge is not the reverse proxy.
           compose exec -T postgres bash -s <<'CHECK_PEER'
@@ -123,3 +146,12 @@ jobs:
               --write-out '%{http_code} %{content_type}' "$base_url$path")
             [[ "$response" == '401 application/json'* ]]
           done
+
+          mkdir "$config/backup"
+          bash deploy/installation-backup.sh backup "$config/.env" "$project" "$config/backup"
+          recover bash deploy/installation-backup.sh restore "$config/.env" "$recovery" "$config/backup"
+          recovered_url="http://127.0.0.1:$recovery_port"
+          curl --fail --silent --show-error --max-time 5 \
+            --retry 30 --retry-delay 2 --retry-max-time 60 --retry-all-errors \
+            "$recovered_url/health/ready" | jq -e '.status == "healthy" and .database == "up"'
+          node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$recovered_url" restore "$fixture"

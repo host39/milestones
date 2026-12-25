@@ -11,7 +11,9 @@ docker build -f apps/api/Dockerfile -t milestones-api:self-host .
 mkdir -p -m 700 "$HOME/.config/milestones"
 ```
 
-If you supply all four secrets in `~/.config/milestones/.env`, skip `setup`. Otherwise, run it once. It creates the file with mode `0600` or appends missing keys to a private file. Omit keys you want generated. Existing entries, including empty values, are left untouched.
+The PostgreSQL container needs read access to `deploy/postgres-init.sql`. If your checkout uses owner-only file permissions, run `chmod a+r deploy/postgres-init.sql` before first start.
+
+If you supply all five secrets in `~/.config/milestones/.env`, skip `setup`. Otherwise, run it once. It creates the file with mode `0600` or appends missing keys to a private file. Omit keys you want generated. Existing entries, including empty values, are left untouched.
 
 ```bash
 docker run --rm --network none --user "$(id -u):$(id -g)" \
@@ -22,12 +24,13 @@ Open `~/.config/milestones/.env` in a private editor. Add `WEB_ORIGIN=https://mi
 
 | Setting | Purpose |
 | --- | --- |
-| `DB_PASSWORD` | Password for the PostgreSQL role |
+| `DB_PASSWORD` | Password for the Milestones PostgreSQL role |
+| `POSTGRES_ADMIN_PASSWORD` | Separate password for PostgreSQL initialization and administration |
 | `AUTH_ENCRYPTION_KEY` | RSAuth key that encrypts display names |
 | `AUTH_OPAQUE_SETUP` | RSAuth server setup for password sign-in |
 | `AUTH_SETUP_TOKEN` | First administrator registration token |
 
-Keep the database password and RSAuth keys stable across restarts. Store a secure copy with your backups. [Environment Variables](./env.md) lists the accepted formats.
+Keep both database passwords and the RSAuth keys stable across restarts. Store a secure copy with your backups. The API uses the Milestones role, which can create and update the application schemas. Only the PostgreSQL container receives the administration password. [Environment Variables](./env.md) lists the accepted formats.
 
 Forward that origin through your reverse proxy to `http://127.0.0.1:3000`. Terminate TLS at the proxy, preserve the `Origin` header and request paths, and disable buffering for event streams.
 
@@ -186,21 +189,36 @@ Both modes validate the archive and commit the import in one transaction. If the
 
 ## Backups and Upgrades
 
-Stop writes before taking a backup. From the repository root, run the following in a shell with enough disk space for both volumes.
+From the repository root, run the following in a shell with enough disk space for both volumes. Use the actual Compose project name for your source stack. The command stops the API while it copies the database and attachments and starts the API again when it finishes.
 
 ```bash
-milestones_compose() {
-  docker compose --env-file "$HOME/.config/milestones/.env" \
-    -f deploy/compose.yml "$@"
-}
 umask 077
 backup="$(mktemp -d "$HOME/milestones-backup.XXXXXXXX")"
-milestones_compose stop api
-milestones_compose exec -T postgres pg_dump -U milestones -Fc milestones > "$backup/database.dump"
-docker cp "$(milestones_compose ps --all -q api):/attachments/." - > "$backup/attachments.tar"
-milestones_compose start api
+bash deploy/installation-backup.sh backup "$HOME/.config/milestones/.env" milestones-self-host "$backup"
 ```
 
-Check both commands succeeded. Keep the dump, the full attachment archive including its hidden installation marker, and the matching environment file together in encrypted storage. Test recovery on an isolated stack with the same application version. Restore both the database and attachment volume before starting the API. The server rejects a volume bound to another database.
+Check the command succeeded. Keep the dump, the full attachment archive including its hidden installation marker, and the matching environment file together in encrypted storage.
 
-Before upgrading, keep the current image tag or Git revision and take a backup. Check the release notes for changes to the pre-1.0 migration baseline. With the new checkout, run `milestones_compose build api` and `milestones_compose stop api`. If automatic migration is disabled, run `milestones_compose run --rm api migrate`. Start the new image with `milestones_compose up -d`. Check readiness and sign in. If migrations fail, inspect `milestones_compose logs api` and preserve both volumes. Roll back using the saved version and its matching backup.
+On the recovery machine, check out the matching application version and build or load its `milestones-api:self-host` image. Put the copied environment file outside the checkout with mode `0600`. Use a fresh project name and unused host port and bridge range if another stack is running. Leave the recovery port off the public reverse proxy until you check who has access.
+
+```bash
+MILESTONES_API_PORT=13000 MILESTONES_NETWORK_SUBNET=172.31.90.0/24 MILESTONES_NETWORK_GATEWAY=172.31.90.1 \
+  bash deploy/installation-backup.sh restore "$HOME/.config/milestones/.env" milestones-recovery "$backup"
+curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:13000/health/ready
+```
+
+The restore starts PostgreSQL with an empty database and restores the dump and attachment volume before starting the API. Avoid `pg_restore --clean` against a live database because it drops existing objects. A database backup includes the memberships, invitations, sessions, and access tokens that existed when it was taken. The restore command ends all restored sessions and access tokens before starting the API. Review restored memberships and invitations, and disconnect clients that should stay disconnected before putting the recovered service back online.
+
+To end all restored sessions and tokens manually, keep the restored API stopped and run this against the recovery project:
+
+```bash
+docker compose --env-file "$HOME/.config/milestones/.env" -p milestones-recovery -f deploy/compose.yml \
+  exec -T postgres psql -X -U milestones -d milestones -v ON_ERROR_STOP=1 \
+  -c 'BEGIN; DELETE FROM auth.sessions; DELETE FROM auth.access_tokens; COMMIT;'
+```
+
+Use the restored instance to sign in, open a project, and download an attachment before switching the public origin to it.
+
+If the source stack used the Milestones login as its PostgreSQL superuser, use this backup and restore procedure with a fresh project to set up the separate roles. PostgreSQL runs the initialization SQL when the destination data volume is empty.
+
+Before upgrading, keep the current image tag or Git revision and take a backup. Check the release notes for changes to the pre-1.0 migration baseline. With the new checkout, use the same Compose project and environment file to build the API image and stop the API container. If automatic migration is disabled, run `docker compose run --rm api migrate` with the same file and project options. Start the new image and check readiness and sign-in. If migrations fail, inspect the API logs and preserve both volumes. Roll back using the saved version and its matching backup.

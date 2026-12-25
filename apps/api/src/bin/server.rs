@@ -5,8 +5,11 @@ mod setup;
 #[path = "server/web.rs"]
 mod web;
 
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use milestones_api::helpers::bootstrap::ApiContext;
 use milestones_api::helpers::serve::{Limits, serve as serve_app};
@@ -24,8 +27,29 @@ async fn main() -> Result<ExitCode, BoxError> {
             setup::generate(Path::new(".env"))?;
             Ok(ExitCode::SUCCESS)
         }
-        _ => Err("usage: server [setup|migrate]".into()),
+        (Some(command), None) if command == "healthcheck" => {
+            healthcheck()?;
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err("usage: server [setup|migrate|healthcheck]".into()),
     }
+}
+
+fn healthcheck() -> Result<(), BoxError> {
+    let port = std::env::var("PORT").map_or(Ok(3000), |value| value.parse::<u16>())?;
+    let timeout = Duration::from_secs(2);
+    let mut connection =
+        TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout)?;
+    connection.set_read_timeout(Some(timeout))?;
+    connection.set_write_timeout(Some(timeout))?;
+    connection
+        .write_all(b"GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    let mut status = [0; 13];
+    connection.read_exact(&mut status)?;
+    if status != *b"HTTP/1.1 200 " {
+        return Err("server did not report readiness".into());
+    }
+    Ok(())
 }
 
 async fn run() -> ExitCode {

@@ -30,7 +30,8 @@ sudo apt-get install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2
 
 Run [**Desktop apps**](https://github.com/host39/milestones/actions/workflows/desktop.yml) from
 GitHub Actions and download the `linux` artifact. Publishing a GitHub release adds the packages
-built for that release.
+built for that release. Compare a downloaded package's SHA-256 digest with its entry in
+`desktop-SHA256SUMS` from the same GitHub release.
 
 Windows and macOS packages follow in a later release. The repository variable `ENABLE_EXE` enables
 the `windows` artifact when set to `true`. `ENABLE_DMG` enables `macos` for Apple silicon and
