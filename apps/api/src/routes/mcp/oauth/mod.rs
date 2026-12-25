@@ -11,7 +11,7 @@ use axum::extract::rejection::{FormRejection, JsonRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Form, Query, State};
 use axum::http::header::{HeaderValue, LOCATION, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, StatusCode};
-use axum::middleware::map_response;
+use axum::middleware::{from_fn, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
@@ -60,6 +60,7 @@ pub(crate) fn router(connections: Connections) -> Router<AppState> {
         .route("/oauth/authorize", get(ask).post(decide))
         .route("/oauth/token", post(token))
         .layer(DefaultBodyLimit::max(16 * 1024))
+        .route_layer(from_fn(milestones_middleware::deadline))
         .layer(map_response(private))
         .layer(Extension(Authority {
             connections,

@@ -69,6 +69,7 @@ http-body-util = { workspace = true }
 milestones-client = { workspace = true }
 rsauth = { workspace = true, features = ["testing", "vault-os"] }
 sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 zip = { version = "9.9.0", default-features = false }
