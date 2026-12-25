@@ -95,6 +95,18 @@ pub struct SharedProjectDto {
     pub role: RoleDto,
 }
 
+/// Membership that remains available when the record cannot be displayed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnavailableShareDto {
+    pub kind: SharedKindDto,
+    #[schema(format = "uuid")]
+    pub id: String,
+    pub owner: String,
+    pub role: RoleDto,
+}
+
 /// Everything others share with the caller.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -103,6 +115,7 @@ pub struct SharedDto {
     pub goals: Vec<SharedGoalDto>,
     /// Archived projects included.
     pub projects: Vec<SharedProjectDto>,
+    pub unavailable: Vec<UnavailableShareDto>,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

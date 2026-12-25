@@ -46,6 +46,7 @@ async function sharedWithCasey(page: Page, role: RoleDto) {
   await page.route("**/web/api/v1/projects?*", (route) => route.fulfill(list([])));
   const data: SharedDto = {
     goals: [],
+    unavailable: [],
     projects: [
       {
         project: { ...project, goalId: "01994860-38b2-7123-8316-78234be12299" },
@@ -73,7 +74,7 @@ test("invalid shared projects leave private work and membership controls usable"
     { ...project, id: "01994860-38b2-7123-8316-78234be12297", title: "Healthy shared project" },
   ].map((project) => ({ project, owner: "Robin Diaz", role: "editor" }));
   await page.route("**/web/api/v1/shared", (route) =>
-    route.fulfill({ json: { data: { goals: [], projects } } })
+    route.fulfill({ json: { data: { goals: [], projects, unavailable: [] } } })
   );
   await people(page, [member(robin, "Robin Diaz", "owner"), member(casey, "Casey Chen", "editor")]);
   for (const id of [finished.id, companion.id]) {
@@ -104,6 +105,42 @@ test("invalid shared projects leave private work and membership controls usable"
   }
 });
 
+test("a server-reported unavailable project keeps its leave control and other work", async ({
+  page,
+}) => {
+  await setup(page, "table");
+  const directory: SharedDto = {
+    goals: [],
+    projects: [
+      {
+        project: { ...project, id: companion.id, title: "Shared Garden" },
+        owner: "Robin Diaz",
+        role: "viewer",
+      },
+    ],
+    unavailable: [{ kind: "project", id: finished.id, owner: "Robin Diaz", role: "viewer" }],
+  };
+  await page.route("**/web/api/v1/shared", (route) => route.fulfill({ json: { data: directory } }));
+  await people(page, [member(robin, "Robin Diaz", "owner"), member(casey, "Casey Chen", "viewer")]);
+  await page.route(`**/web/api/v1/projects/${finished.id}/members/${casey}`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    directory.unavailable = [];
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(table);
+  const own = page.getByRole("button", { name: task.title, exact: true });
+  const neighbor = page.getByText("Shared Garden", { exact: true });
+  const unreadable = page.getByText(`Shared project from Robin Diaz (${finished.id})`);
+  await expect(own).toBeVisible();
+  await expect(neighbor).toBeVisible();
+  await expect(page.getByText("Couldn’t display 1 item", { exact: false })).toBeVisible();
+  await unreadable.getByRole("button", { name: "People" }).click();
+  await page.getByRole("button", { name: "Leave Project" }).click();
+  await expect(unreadable).toHaveCount(0);
+  await expect(own).toBeVisible();
+  await expect(neighbor).toBeVisible();
+});
+
 test("private work opens before the shared directory and stays editable through a retry", async ({
   page,
 }) => {
@@ -119,6 +156,7 @@ test("private work opens before the shared directory and stays editable through 
       json: {
         data: {
           goals: [{ goal, owner: "Robin Diaz", role: "viewer" }],
+          unavailable: [],
           projects: [
             {
               project: { ...project, id: finished.id, title: "x".repeat(161) },
@@ -200,6 +238,7 @@ test("ambiguous shared IDs neither replace private roles nor hide other projects
       json: {
         data: {
           goals: [],
+          unavailable: [],
           projects: [
             shared(project.id, "Duplicate private ID"),
             shared(companion.id, "First duplicate"),
@@ -323,7 +362,7 @@ test("an invitation is joined or declined on Home", async ({ page }) => {
     { id: robin, kind: "goal", title: "Garden", owner: "Robin Diaz", role: "editor" },
     { id: companion.id, kind: "project", title: "Attic", owner: "Robin Diaz", role: "viewer" },
   ];
-  const data: SharedDto = { goals: [], projects: [] };
+  const data: SharedDto = { goals: [], projects: [], unavailable: [] };
   await setup(page);
   await page.route("**/web/api/v1/planning/open-tasks?*", (route) =>
     route.fulfill({ headers: { "X-Milestones-Owner": casey }, ...list([]) })

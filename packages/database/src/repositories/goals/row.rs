@@ -19,7 +19,7 @@ pub(crate) struct GoalRow {
 }
 
 fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
-    DomainError::internal("database.goals.row.invalid", error)
+    DomainError::unreadable_record("database.goals.row.invalid", error)
 }
 
 impl TryFrom<GoalRow> for Goal {

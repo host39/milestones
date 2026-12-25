@@ -27,7 +27,7 @@ pub(crate) struct ProjectRow {
 }
 
 fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
-    DomainError::internal("database.projects.row.invalid", error)
+    DomainError::unreadable_record("database.projects.row.invalid", error)
 }
 
 pub(crate) fn status(value: ProjectStatus) -> &'static str {
