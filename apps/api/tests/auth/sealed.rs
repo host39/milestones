@@ -337,7 +337,7 @@ pub fn open(keys: &Keys, space: &str, record: &Value) -> Option<Value> {
         .ok()
 }
 
-fn seal_file(keys: &Keys, id: &str, bytes: &[u8]) -> Vec<u8> {
+pub fn seal_file(keys: &Keys, id: &str, bytes: &[u8]) -> Vec<u8> {
     let mut sealer = keys.file_sealer(&mut OsRandom, "milestones/file/v1", id);
     let mut sealed = sealer.header().to_vec();
     sealed.extend(sealer.seal(bytes, true).expect("seals"));

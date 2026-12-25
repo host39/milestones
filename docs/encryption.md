@@ -49,7 +49,7 @@ The first name you confirm for a key stays in your encrypted account. **People**
 
 Removing someone from a goal ends their access through that goal. A separate project invitation can still give them access. For older projects you may need to confirm who has direct access. When someone loses their last way into a project, your device changes its key. They can still have copies of what they read earlier.
 
-If a sharing change is unfinished, refresh and check **People** for a pending key update. If the person you removed is still listed, remove them again. To give them access again later, send a new invitation.
+If a sharing change is unfinished, refresh and check **People** for a pending key update. If the person you removed is still listed, remove them again. A task that is too large or an attachment whose file is missing can also hold a change up. Shorten or delete it in the project that you stopped sharing. Everything else keeps working meanwhile, and people who left have no key. To give them access again later, send a new invitation.
 
 Someone who left a project or goal gets its key again only after they accept a new invitation and open Milestones. Until then the app tells the owner that they gave up the key.
 
