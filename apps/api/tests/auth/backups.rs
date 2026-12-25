@@ -43,6 +43,7 @@ use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::attachments::upload;
+pub(crate) use crate::backups::merge::{export, preview};
 use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{PASSWORD, data, request, send, unauthorized};

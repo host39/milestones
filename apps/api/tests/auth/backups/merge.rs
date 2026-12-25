@@ -338,7 +338,7 @@ async fn graph(owner: &Client<'_>, project: &str, task: &str, leaf: &str) {
     }
 }
 
-pub(super) async fn export(
+pub(crate) async fn export(
     pool: &DbPool,
     storage: &Arc<LocalAttachments>,
     owner: &Client<'_>,
@@ -361,6 +361,10 @@ pub(super) async fn export(
 
 pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
     post_merge(owner, bytes, "/api/v1/backups/merge").await
+}
+
+pub(crate) async fn preview(owner: &Client<'_>, bytes: &[u8]) -> Reply {
+    post_merge(owner, bytes, "/api/v1/backups/preview").await
 }
 
 async fn post_merge(owner: &Client<'_>, bytes: &[u8], path: &str) -> Reply {
@@ -1460,5 +1464,78 @@ async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
     downloaded(&owner, &path, IMAGE, FIRST, "photo%2Epng").await;
     storage.reconcile().await?;
     tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_paired_creation_and_deletion_pass_backup_preview(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    use milestones_core::{ActivitySource, domains::taskies::PairedTaskCreate};
+
+    migrate::prepare(&pool, true).await?;
+    let root = tempfile::tempdir()?;
+    let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
+    let (router, session, _) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let owner = Client {
+        router: &router,
+        token: data(&session, "token"),
+    };
+    let owner_id = account(&session).parse()?;
+    let project = crate::tasks::project(&owner).await;
+    let task = Uuid::now_v7();
+    let paired = PairedTaskCreate {
+        id: task,
+        project: project_id(&project).parse()?,
+        title: "Paired seedlings".into(),
+        reference: AppLink::new(
+            LinkApp::Taskies,
+            "https://taskies.example.org".into(),
+            "seedlings".into(),
+        )?,
+    };
+    let accepted = PgTaskiesPull::new(pool.clone())
+        .create_task(owner_id, paired)
+        .await?;
+    assert_eq!(accepted.id, task);
+    for deleted in [false, true] {
+        if deleted {
+            let path = format!("{project}/tasks/{task}");
+            let tag = revision(&owner, &path).await;
+            let reply = owner.write("DELETE", &path, Some(&tag), Value::Null).await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+        }
+        let archive = export(&pool, &storage, &owner, json!({})).await?;
+        let preview = preview(&owner, &archive).await;
+        assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+        assert_eq!(preview.body["data"]["tasks"], u32::from(!deleted));
+
+        let (_, plan) =
+            milestones_backup::merge::plan(Cursor::new(archive), owner_id, |_, _| Ok(None))
+                .expect("published Taskies archive should pass restore validation");
+        let history: Vec<_> = plan
+            .data()
+            .history
+            .iter()
+            .filter(|event| event.id == task)
+            .collect();
+        assert_eq!(history.len(), 1 + usize::from(deleted));
+        let created = history[0];
+        assert_eq!(created.revision, 1);
+        assert_eq!(created.source, Some(ActivitySource::Taskies));
+        assert!(created.changes.contains(&"title"));
+        assert!(created.changes.contains(&"links"));
+        if deleted {
+            assert_eq!(history[1].changes, ["deleted"]);
+            assert!(plan.data().work.is_empty());
+            let (kind, record) = plan.data().tombstones[0].header();
+            assert_eq!(kind, "task");
+            assert_eq!(record.id(), task);
+        } else {
+            assert_eq!(plan.data().work[0].1.id(), task);
+        }
+    }
     Ok(())
 }
