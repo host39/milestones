@@ -3,7 +3,9 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use rsauth::vault::{Caller, Group, GroupState, RecoveryKey, Seat, ServerKey, SignedHeader};
+use rsauth::ports::{KeyBoxes, Kid as ServerKid, VaultBoxes};
+use rsauth::vault::{Caller, Group, GroupState, RecoveryKey, Seat, SignedHeader};
+use rsauth::{AccountKey, UserId};
 use serde_json::Value;
 
 use super::*;
@@ -56,7 +58,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-fn header(account: Uuid, keys: &Keys, server: Option<&ServerKey>, epoch: i64) -> Header {
+fn header(account: Uuid, keys: &Keys, server: Option<&str>, epoch: i64) -> Header {
     let identity = Identity::generate(&mut random, &account.to_string()).expect("identity");
     let slots = match server {
         Some(_) => Vec::new(),
@@ -73,15 +75,9 @@ fn header(account: Uuid, keys: &Keys, server: Option<&ServerKey>, epoch: i64) ->
             ]
         }
     };
-    keys.create(
-        &mut random,
-        &identity,
-        slots,
-        server.map(ServerKey::public),
-        epoch,
-    )
-    .expect("vault")
-    .header()
+    keys.create(&mut random, &identity, slots, server, epoch)
+        .expect("vault")
+        .header()
 }
 
 #[test]
@@ -106,7 +102,7 @@ fn an_old_server_slot_does_not_open_an_account_that_the_device_saw_close() {
     let previous = Keys::generate(&mut random);
     let private = header(account, &keys, None, 2);
     let memory = ready(&keys, &Memory::new(), Some(&private), &[]).expect("checked private vault");
-    let public = ServerKey::new(&[1; 32]);
+    let public = VaultBoxes.public_key(&[1; 32]);
     let old = header(account, &previous, Some(&public), 1);
     let server = TestServer::new(json!(old));
 
@@ -137,13 +133,12 @@ fn a_fresh_device_accepts_a_verified_server_handover() {
                     };
                     let body: Value = serde_json::from_str(&body).expect("JSON");
                     let device = body["deviceKey"].as_str().expect("public key");
-                    let sealed = rsauth::vault::hand_over(
-                        &mut random,
-                        device,
-                        &self.account.to_string(),
-                        &self.keys,
-                    )
-                    .expect("seal to the new device");
+                    let kid = ServerKid::parse(&self.keys.kid().to_string(), "kid")
+                        .expect("server key id");
+                    let key = AccountKey::new(kid, *self.keys.key().bytes());
+                    let sealed = VaultBoxes
+                        .hand_over(device, UserId::from(self.account), &key)
+                        .expect("seal to the new device");
                     json!({ "data": { "kid": self.header.kid, "sealed": sealed } })
                 }
                 (_, path) => panic!("unexpected request {path}"),
@@ -154,7 +149,7 @@ fn a_fresh_device_accepts_a_verified_server_handover() {
 
     let account = Uuid::from_u128(1);
     let keys = Keys::generate(&mut random);
-    let public = ServerKey::new(&[1; 32]);
+    let public = VaultBoxes.public_key(&[1; 32]);
     let header = header(account, &keys, Some(&public), 1);
     let server = HandoverServer {
         header,
@@ -219,7 +214,7 @@ fn explicit_review_requires_the_exact_older_private_header_and_its_key() {
     let previous = Keys::generate(&mut random);
     let latest = header(account, &keys, None, 2);
     let private = header(account, &previous, None, 1);
-    let public = ServerKey::new(&[1; 32]);
+    let public = VaultBoxes.public_key(&[1; 32]);
     let open = header(account, &previous, Some(&public), 1);
     let memory = ready(&keys, &Memory::new(), Some(&latest), &[]).expect("checked private vault");
 
@@ -249,7 +244,7 @@ fn first_sign_in_creates_a_server_slot_and_refuses_plain_records() {
 
     struct PlainServer {
         account: Uuid,
-        public: ServerKey,
+        public: String,
         vault: RefCell<Option<NewVault>>,
     }
 
@@ -266,7 +261,7 @@ fn first_sign_in_creates_a_server_slot_and_refuses_plain_records() {
                 }
                 ("GET", "/api/auth/vault/retired") => json!({ "items": [] }),
                 ("GET", "/api/auth/vault/server") => {
-                    json!({ "data": { "publicKey": self.public.public() } })
+                    json!({ "data": { "publicKey": self.public } })
                 }
                 ("GET", "/api/auth/vault/next") => json!({ "data": { "epoch": 1 } }),
                 ("POST", VAULT) => {
@@ -322,7 +317,7 @@ fn first_sign_in_creates_a_server_slot_and_refuses_plain_records() {
     let account = Uuid::from_u128(1);
     let server = PlainServer {
         account,
-        public: ServerKey::new(&[1; 32]),
+        public: VaultBoxes.public_key(&[1; 32]),
         vault: RefCell::new(None),
     };
     let me = Me {
