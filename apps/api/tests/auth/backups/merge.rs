@@ -25,7 +25,7 @@ use crate::backups::{
     AUDIT, ENCRYPTION_FIXTURE, IMAGE, PATH, app_link, inspect_fields, project_id, run_export,
     sprints, team_options,
 };
-use crate::resources::{Client, FIRST, hidden, sessions_with_storage};
+use crate::resources::{Client, FIRST, hidden, sessions_with_config, sessions_with_storage};
 use crate::sealed::Device;
 use crate::sharing::{account, join};
 use crate::tasks::{SECOND, create_item};
@@ -1537,40 +1537,76 @@ async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
 async fn taskies_paired_creation_and_deletion_pass_backup_preview(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    use milestones_core::{ActivitySource, domains::taskies::PairedTaskCreate};
+    use milestones_core::ActivitySource;
 
     migrate::prepare(&pool, true).await?;
     let root = tempfile::tempdir()?;
     let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
+    let mut config = crate::config();
+    config.taskies_links_enabled = true;
+    config.taskies_reference_writes_enabled = true;
+    config.taskies_task_creates_enabled = true;
+    config.taskies_task_deletions_enabled = true;
     let (router, session, _) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+        sessions_with_config(pool.clone(), Some((storage.clone(), 1024)), config).await;
     let owner = Client {
         router: &router,
         token: data(&session, "token"),
     };
     let owner_id = account(&session).parse()?;
     let project = crate::tasks::project(&owner).await;
-    let task = Uuid::now_v7();
-    let paired = PairedTaskCreate {
-        id: task,
-        project: project_id(&project).parse()?,
-        title: "Paired seedlings".into(),
-        reference: AppLink::new(
-            LinkApp::Taskies,
-            "https://taskies.example.org".into(),
-            "seedlings".into(),
-        )?,
+    let sync = async |body: Value| {
+        let req = request("POST", "/api/v1/sync")
+            .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+            .header(CONTENT_TYPE, "application/json")
+            .header("X-Taskies-Link", "1")
+            .body(Body::from(body.to_string()))
+            .expect("Taskies request");
+        let reply = send(&router, req).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        reply.body
     };
-    let accepted = PgTaskiesPull::new(pool.clone())
-        .create_task(owner_id, paired)
-        .await?;
-    assert_eq!(accepted.id, task);
+    let server = "https://taskies.example.org";
+    let peer_id = "seedlings";
+    let accepted = sync(json!({"pairedCreate":{
+        "projectId":project_id(&project),"title":"Paired seedlings",
+        "taskiesServer":server,"taskiesOwner":Uuid::now_v7(),"taskiesId":peer_id,
+        "createdAt":jiff::Timestamp::now().as_millisecond()
+    }}))
+    .await;
+    let task: Uuid = accepted["accepted"][0]["id"]
+        .as_str()
+        .expect("paired task")
+        .parse()?;
+    let push = |current: &Value, data: Value, operation: &str| {
+        json!({"taskId":task,"push":[{
+            "kind":"tasks","id":task,"base":current["seq"],"updatedAt":current["updatedAt"],
+            "data":data,(operation):{"server":server,"id":peer_id}
+        }]})
+    };
+
+    let current = sync(json!({"taskId":task})).await;
+    let current = &current["pull"][0];
+    let prefix = "**Seedlings**\n\n";
+    let notes = format!("{prefix}{}", "界".repeat(10_000 - prefix.len()));
+    let change_notes = |text| {
+        let mut next = current["data"].clone();
+        next["notes"] = json!(text);
+        push(current, next, "notesFor")
+    };
+    let rejected = sync(change_notes(format!("{notes}字"))).await;
+    assert_eq!(rejected["rejected"][0]["reason"], "invalid");
+    assert_eq!(rejected["accepted"], json!([]));
+    let saved = sync(change_notes(notes.clone())).await;
+    assert_eq!(saved["rejected"], json!([]));
+    assert_eq!(saved["accepted"][0]["id"], task.to_string());
+
     for deleted in [false, true] {
         if deleted {
-            let path = format!("{project}/tasks/{task}");
-            let tag = revision(&owner, &path).await;
-            let reply = owner.write("DELETE", &path, Some(&tag), Value::Null).await;
-            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+            let current = sync(json!({"taskId":task})).await;
+            let removed = sync(push(&current["pull"][0], Value::Null, "deletionFor")).await;
+            assert_eq!(removed["rejected"], json!([]));
+            assert_eq!(removed["accepted"][0]["id"], task.to_string());
         }
         let archive = export(&pool, &storage, &owner, json!({})).await?;
         let preview = preview(&owner, &archive).await;
@@ -1586,20 +1622,30 @@ async fn taskies_paired_creation_and_deletion_pass_backup_preview(
             .iter()
             .filter(|event| event.id == task)
             .collect();
-        assert_eq!(history.len(), 1 + usize::from(deleted));
+        assert_eq!(history.len(), 2 + usize::from(deleted));
         let created = history[0];
         assert_eq!(created.revision, 1);
         assert_eq!(created.source, Some(ActivitySource::Taskies));
         assert!(created.changes.contains(&"title"));
         assert!(created.changes.contains(&"links"));
+        let edited = history[1];
+        assert_eq!(edited.revision, 2);
+        assert_eq!(edited.source, Some(ActivitySource::Taskies));
+        assert_eq!(edited.changes, ["description"]);
         if deleted {
-            assert_eq!(history[1].changes, ["deleted"]);
+            assert_eq!(history[2].changes, ["deleted"]);
+            assert_eq!(history[2].source, Some(ActivitySource::Taskies));
             assert!(plan.data().work.is_empty());
             let (kind, record) = plan.data().tombstones[0].header();
             assert_eq!(kind, "task");
             assert_eq!(record.id(), task);
         } else {
-            assert_eq!(plan.data().work[0].1.id(), task);
+            let saved = &plan.data().work[0].1;
+            assert_eq!(saved.id(), task);
+            assert!(
+                saved.fields().details.description == notes,
+                "backup changed the notes"
+            );
         }
     }
     Ok(())
