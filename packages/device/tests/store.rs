@@ -878,3 +878,45 @@ async fn a_valid_backup_from_a_fast_device_can_be_restored_and_edited() {
     assert_eq!(deleted["updatedAt"], at.as_microsecond());
     assert_eq!(deleted["deletedAt"], at.as_microsecond());
 }
+
+#[tokio::test]
+async fn work_changes_only_the_progress_of_its_project() {
+    let device = Device::new();
+    let project = device.project().await;
+    let tasks = format!("{project}/tasks");
+    let kinds = |device: &Device| -> Vec<&str> {
+        let changes = device.store.pending().expect("changes");
+        changes.iter().map(|change| change.kind).collect()
+    };
+    let has = |device: &Device, kind| kinds(device).contains(&kind);
+    assert!(has(&device, "project") && has(&device, "progress"));
+    let first = device.store.pending().expect("changes");
+    device.store.confirm();
+
+    let task = json!({"title":"Plant beans"});
+    device.add(Some(&project), &tasks, task).await;
+    assert!(!has(&device, "project") && has(&device, "progress"));
+    let second = device.store.pending().expect("changes");
+    device.store.confirm();
+    device
+        .change("PATCH", &project, json!({"title":"Orchard"}))
+        .await;
+    assert!(has(&device, "project") && has(&device, "progress"));
+    device.store.revert();
+
+    // Another device gets the same project, whichever record it reads first.
+    let mut rows = first;
+    rows.retain(|row| row.kind != "progress");
+    rows.extend(second);
+    let expected = device.get(&project).await;
+    for _ in 0..2 {
+        let other = Device::new();
+        let read = rows
+            .iter()
+            .map(|row| (row.kind, row.id, row.content.as_deref()));
+        other.store.load(read).expect("load");
+        assert_eq!(other.get(&project).await.body, expected.body);
+        assert_eq!(kinds(&other), Vec::<&str>::new());
+        rows.reverse();
+    }
+}

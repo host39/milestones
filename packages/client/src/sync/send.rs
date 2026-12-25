@@ -240,7 +240,10 @@ impl State {
                     continue;
                 }
                 let wanted = homes.contains(id);
-                if held.live(&key).is_some_and(|kept| !kept.usable) {
+                // An editor's device wrote something else there. The owner's puts it right.
+                let repairs =
+                    key.0 == RecordKind::Progress.as_str() && held.info.owner.id == self.account;
+                if !repairs && held.live(&key).is_some_and(|kept| !kept.usable) {
                     if is_dirty
                         && (wanted
                             || homes.is_empty()

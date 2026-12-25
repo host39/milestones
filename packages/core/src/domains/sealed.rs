@@ -52,11 +52,11 @@ pub const MAX_INVITATION_TITLE: usize = 960;
 const KID: usize = 22;
 
 macro_rules! kinds {
-    ($($kind:ident = $name:literal,)+) => {
+    ($($(#[$note:meta])* $kind:ident = $name:literal,)+) => {
         /// What a record is, which the server uses to decide what an editor may change.
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub enum RecordKind {
-            $($kind,)+
+            $($(#[$note])* $kind,)+
         }
 
         impl RecordKind {
@@ -83,6 +83,8 @@ macro_rules! kinds {
 kinds! {
     Goal = "goal",
     Project = "project",
+    /// The part of a project that changes with its tasks.
+    Progress = "progress",
     Work = "work",
     WorkLinks = "work_links",
     Field = "field",
@@ -115,8 +117,8 @@ impl RecordKind {
         }
     }
 
-    /// Whether an editor may make this change. The server cannot see what is in a record, so an
-    /// editor's device is what keeps the title of a project as it is.
+    /// Whether an editor may make this change. The server cannot see what is in a record, so what
+    /// only the owner decides is in records that only the owner writes.
     fn editable(self, change: Action) -> bool {
         match self {
             Self::Work
@@ -125,11 +127,12 @@ impl RecordKind {
             | Self::Comment
             | Self::StatusUpdate
             | Self::Activity => true,
-            // Task progress advances the project revision and leaves the goal unchanged.
-            Self::Project => change == Action::Update,
+            // Every change of a task advances its project.
+            Self::Progress => change == Action::Update,
             // Deleting a task deletes its dependencies.
             Self::Dependency => change == Action::Delete,
             Self::Goal
+            | Self::Project
             | Self::Field
             | Self::View
             | Self::Label

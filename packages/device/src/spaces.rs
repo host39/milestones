@@ -144,7 +144,7 @@ impl Data {
     pub fn homes(&self, kind: &str, id: Uuid) -> Option<Vec<Uuid>> {
         match kind {
             "goal" => Self::one(self.home(Shared::Goal(id))),
-            "project" => Self::one(self.home(Shared::Project(id))),
+            "project" | "progress" => Self::one(self.home(Shared::Project(id))),
             "work" => Self::one(self.home_of_work_row(self.work.get(id)?)),
             "field" => {
                 Self::one(self.home(Shared::Project(self.fields.get(id)?.field.project_id())))
