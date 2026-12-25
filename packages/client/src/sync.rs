@@ -1405,6 +1405,14 @@ impl State {
                 Ok(()) => {}
                 Err(error) if error.code() == "FILE_MISSING" => {
                     lost.missing = true;
+                    // A later file request can fail before the pending queue is saved.
+                    // Keep the confirmed result on the current queue for that retry.
+                    if let Some(queued) = self.resent.iter_mut().find(|queued| {
+                        (queued.space, queued.key, queued.version)
+                            == (lost.space, lost.key, lost.version)
+                    }) {
+                        queued.missing = true;
+                    }
                     pending.push(lost);
                 }
                 Err(error) => return Err(error),
