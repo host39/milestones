@@ -66,30 +66,42 @@ test("invalid shared projects leave private work and membership controls usable"
   page,
 }) => {
   await setup(page, "table");
-  const projects = [
+  let projects = [
     { ...project, id: task.id, title: "x".repeat(161) },
     { ...project, id: companion.id, start: "2026-04-04", end: "2026-04-01" },
     { ...project, id: finished.id, start: "-000001-01-01" },
+    { ...project, id: "01994860-38b2-7123-8316-78234be12297", title: "Healthy shared project" },
   ].map((project) => ({ project, owner: "Robin Diaz", role: "editor" }));
   await page.route("**/web/api/v1/shared", (route) =>
     route.fulfill({ json: { data: { goals: [], projects } } })
   );
   await people(page, [member(robin, "Robin Diaz", "owner"), member(casey, "Casey Chen", "editor")]);
-  await page.route(`**/web/api/v1/projects/${finished.id}/members/${casey}`, (route) => {
-    expect(route.request().method()).toBe("DELETE");
-    projects.pop();
-    return route.fulfill({ status: 204 });
-  });
+  for (const id of [finished.id, companion.id]) {
+    await page.route(`**/web/api/v1/projects/${id}/members/${casey}`, (route) => {
+      expect(route.request().method()).toBe("DELETE");
+      projects = projects.filter(({ project }) => project.id !== id);
+      return route.fulfill({ status: 204 });
+    });
+  }
   await page.goto(table);
-  await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  const own = page.getByRole("button", { name: task.title, exact: true });
+  const healthy = page.getByText("Healthy shared project", { exact: true });
+  await expect(own).toBeVisible();
+  await expect(healthy).toBeVisible();
   await expect(page.getByText("Couldn’t display 3 items", { exact: false })).toBeVisible();
-  await page
-    .getByText(`Shared project from Robin Diaz (${finished.id})`)
-    .getByRole("button", { name: "People" })
-    .click();
-  await page.getByRole("button", { name: "Leave Project" }).click();
-  await expect(page.getByText("Couldn’t display 2 items", { exact: false })).toBeVisible();
-  await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  for (const [id, remaining] of [
+    [finished.id, "2 items"],
+    [companion.id, "1 item"],
+  ]) {
+    await page
+      .getByText(`Shared project from Robin Diaz (${id})`)
+      .getByRole("button", { name: "People" })
+      .click();
+    await page.getByRole("button", { name: "Leave Project" }).click();
+    await expect(page.getByText(`Couldn’t display ${remaining}`, { exact: false })).toBeVisible();
+    await expect(own).toBeVisible();
+    await expect(healthy).toBeVisible();
+  }
 });
 
 test("private work opens before the shared directory and stays editable through a retry", async ({
