@@ -20,10 +20,10 @@ use jiff::Timestamp;
 use milestones_core::domains::mcp::{McpGrant, McpOutcome};
 use milestones_core::domains::taskies::TaskiesDetails;
 use milestones_core::{
-    AttachmentService, BackupProjects, CopyService, DEFAULT_PAGE_SIZE, DependencyId,
-    DependencyService, DomainError, DomainResult, Edit, FieldService, GoalService, LabelScope,
-    LabelService, PaginationOptions, ProjectService, SearchService, ViewService, WorkHeader,
-    WorkScope, WorkService,
+    AttachmentService, BackupProjects, DEFAULT_PAGE_SIZE, DependencyId, DependencyService,
+    DomainError, DomainResult, Edit, FieldService, GoalService, LabelScope, LabelService,
+    PaginationOptions, ProjectService, SearchService, ViewService, WorkHeader, WorkScope,
+    WorkService,
 };
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
@@ -209,7 +209,6 @@ pub trait Backups: Send + Sync {
 
 pub struct Services {
     pub projects: Arc<ProjectService>,
-    pub copies: Arc<CopyService>,
     pub goals: Arc<GoalService>,
     pub work: Arc<WorkService>,
     pub dependencies: Arc<DependencyService>,

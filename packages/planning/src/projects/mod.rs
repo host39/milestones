@@ -227,7 +227,7 @@ async fn copy(
     JsonBody(input): JsonBody<CopyProjectRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
     let project = state
-        .copies
+        .projects
         .copy(caller.user_id, copied(id, input)?)
         .await?;
     let location = format!("/api/v1/projects/{}", project.id());

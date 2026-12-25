@@ -8,9 +8,10 @@ mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
-    Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgress, ProjectProgressSample,
-    ProjectRepository, ProjectScope, ProjectStatus, ProjectView, ViewLayout, WeightedProgress,
+    Activity, CopyPlan, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions,
+    ProjectCounts, ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgress,
+    ProjectProgressSample, ProjectRepository, ProjectScope, ProjectStatus, ProjectView, ViewLayout,
+    WeightedProgress,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -57,6 +58,8 @@ macro_rules! bind_project {
             .bind(fields.schedule.end().map(|d| d.to_string()))
     }};
 }
+
+mod copy;
 
 #[derive(Clone, Debug)]
 pub struct PgProjectRepository {
@@ -179,6 +182,10 @@ impl PgProjectRepository {
 
 #[async_trait]
 impl ProjectRepository for PgProjectRepository {
+    async fn copy(&self, plan: &CopyPlan) -> DomainResult<()> {
+        self.copy_project(plan).await
+    }
+
     async fn create(
         &self,
         owner: Uuid,
@@ -309,18 +316,21 @@ impl ProjectRepository for PgProjectRepository {
         project: Uuid,
         excluded: bool,
     ) -> DomainResult<Option<bool>> {
-        sqlx::query_scalar(sql::SET_ASSISTANT_EXCLUDED)
+        let mut tx = self.pool.begin_write(owner).await?;
+        let saved = sqlx::query_scalar(sql::SET_ASSISTANT_EXCLUDED)
             .bind(owner)
             .bind(project)
             .bind(excluded)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|error| {
                 DomainError::internal(
                     "database.projects.assistant-preferences.write.failed",
                     error,
                 )
-            })
+            })?;
+        tx.commit().await.map_err(write_error)?;
+        Ok(saved)
     }
 
     async fn list_progress(

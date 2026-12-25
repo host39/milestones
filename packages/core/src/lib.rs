@@ -18,7 +18,7 @@ pub use crate::domains::hierarchy::{
     Activity, ActivityAction, ActivitySource, AggregateBy, AggregateField, AggregateGroup, AppLink,
     AppLinks, AssigneeTest, Attachment, AttachmentFields, AttachmentRepository, AttachmentScope,
     AttachmentService, AttachmentTarget, BoardSource, BoardSwimlane, BoardTask, BoardTasks,
-    CapturedTasks, ColumnLane, ColumnValue, CommentScope, CopyService, Dependency, DependencyId,
+    CapturedTasks, ColumnLane, ColumnValue, CommentScope, CopyPlan, Dependency, DependencyId,
     DependencyRepository, DependencyScheduleWarning, DependencyScope, DependencyService,
     DependencyTarget, Edit, Estimate, FieldChange, FieldConversion, FieldImpact, FieldOption,
     FieldPatch, FieldRepository, FieldService, FieldType, FieldValue, FilterClause, Goal,

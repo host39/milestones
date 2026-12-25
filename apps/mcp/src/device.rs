@@ -149,7 +149,6 @@ impl<S: Server> Device<S> {
         let (sender, jobs) = mpsc::unbounded_channel();
         let planning = engine.services();
         let services = Services {
-            copies: Arc::clone(&planning.copies),
             projects: Arc::clone(&planning.projects),
             goals: Arc::clone(&planning.goals),
             work: Arc::clone(&planning.work),
