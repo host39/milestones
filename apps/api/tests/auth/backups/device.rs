@@ -510,8 +510,10 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     migrate::prepare(&pool, true).await?;
     let temp = tempfile::tempdir()?;
     let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
-    let (router, user, admin) = sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
-    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1024))).await;
+    let owner = me(&user).id;
+    let (first, _) = start(&line(&router, &user, false), &user).await;
     let deleted = create(&first, GOALS, json!({"title":"Spring"})).await;
     let kept = create(&first, GOALS, json!({"title":"Summer"})).await;
     let original = first
@@ -525,6 +527,24 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     assert_eq!(original.status, StatusCode::CREATED.as_u16());
     let original: Value = serde_json::from_slice(&original.body)?;
     let original = data(&original, "id");
+    first
+        .disable()
+        .await
+        .expect("healthy files can turn encryption off");
+    let plain = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    downloaded(
+        &plain,
+        &format!("{GOALS}/{kept}/attachments/{original}"),
+        IMAGE,
+        FIRST,
+        "photo%2Epng",
+    )
+    .await;
+
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
     let token = first
         .preview_backup(written(&first).await, None)
         .await
@@ -561,7 +581,7 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .as_ref()
         .expect("attachments")
         .service
-        .get(me(&user).id, scope, late_id.parse()?)
+        .get(owner, scope, late_id.parse()?)
         .await?;
     first.sync().await.expect("first device sees the late file");
     second
@@ -592,6 +612,36 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .restore_backup(archive.clone(), None, Some(token))
         .await;
     assert_eq!(code(replace), "FULL_BACKUP_REQUIRED");
+    let blocked = first
+        .disable()
+        .await
+        .expect_err("late file blocks turning encryption off");
+    assert_eq!(blocked.code(), "ATTACHMENTS_ORPHANED");
+    assert!(blocked.message().await.contains("Keep encryption on"));
+    assert!(
+        first
+            .is_encrypted()
+            .await
+            .expect("account is still encrypted")
+    );
+    let staged_plaintext: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM sealed_files WHERE owner_id=$1 AND plain)
+             OR EXISTS (SELECT FROM attachment_uploads WHERE owner_id=$1 AND purpose='plain')
+             OR EXISTS (SELECT FROM attachments WHERE owner_id=$1)",
+    )
+    .bind(owner)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!staged_plaintext);
+    let retained_file: Uuid = sqlx::query_scalar(
+        "SELECT file_id FROM sealed_records
+         WHERE space_id=$1 AND kind='attachment' AND id=$2 AND NOT removed AND sealed IS NOT NULL",
+    )
+    .bind(owner)
+    .bind(saved.id())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(retained_file, saved.file_id());
     for engine in [&first, &second] {
         let file = engine
             .read_attachment(&saved)
