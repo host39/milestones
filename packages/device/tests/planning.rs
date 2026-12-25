@@ -1,5 +1,3 @@
-mod common;
-
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
@@ -8,24 +6,16 @@ use milestones_core::{
     ProjectPatch, ProjectScope, ProjectService, Record, Schedule, TaskDetails, TaskStatus,
     WorkFields, WorkHeader, WorkParent, WorkPatch, WorkService,
 };
-use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
-use sqlx::PgPool;
+use milestones_device::Store;
 use uuid::Uuid;
 
-use crate::common::{TestResult, owners};
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_planning_scope(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
-    let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-        pool.clone(),
-    ))));
-    let projects = ProjectService::new(
-        Arc::new(PgProjectRepository::new(pool.clone())),
-        goals.clone(),
-    );
-    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool)));
+#[tokio::test]
+async fn planning_scope() -> DomainResult<()> {
+    let store = Store::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
+    let goals = Arc::new(GoalService::new(Arc::new(store.clone())));
+    let projects = ProjectService::new(Arc::new(store.clone()), goals.clone());
+    let work = WorkService::new(Arc::new(store));
     exercise(&goals, &projects, &work, owner, other).await?;
     Ok(())
 }

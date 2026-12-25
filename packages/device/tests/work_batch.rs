@@ -1,5 +1,3 @@
-mod common;
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -8,23 +6,18 @@ use milestones_core::{
     ProjectPatch, ProjectService, ProjectStatus, Record, TaskBatch, TaskStatus, WorkFields,
     WorkHeader, WorkParent, WorkScope, WorkService,
 };
-use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
-use sqlx::PgPool;
+use milestones_device::Store;
 use uuid::Uuid;
 
-use crate::common::{TestResult, owners};
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_batch(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+#[tokio::test]
+async fn batch() -> DomainResult<()> {
+    let store = Store::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
     let projects = ProjectService::new(
-        Arc::new(PgProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-            pool.clone(),
-        )))),
+        Arc::new(store.clone()),
+        Arc::new(GoalService::new(Arc::new(store.clone()))),
     );
-    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool)));
+    let work = WorkService::new(Arc::new(store));
     exercise(projects, work, owner, other).await?;
     Ok(())
 }
