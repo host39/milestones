@@ -15,7 +15,7 @@ mod work_service;
 
 pub use crate::domains::hierarchy::services::attachment_service::AttachmentService;
 pub use crate::domains::hierarchy::services::copy_service::{
-    CopyService, MAX_COPIED_TASKS, ProjectCopy,
+    CopyPlan, MAX_COPIED_TASKS, ProjectCopy,
 };
 pub use crate::domains::hierarchy::services::dependency_service::DependencyService;
 pub use crate::domains::hierarchy::services::field_service::FieldService;

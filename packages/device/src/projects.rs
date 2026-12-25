@@ -4,10 +4,10 @@ use async_trait::async_trait;
 use jiff::ToSpan;
 use milestones_core::Shared;
 use milestones_core::{
-    Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgress, ProjectProgressSample,
-    ProjectRepository, ProjectScope, ProjectStatus, ProjectView, TaskStatus, ViewLayout,
-    WeightedProgress, stale, validate_create, validate_save,
+    Activity, CopyPlan, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions,
+    ProjectCounts, ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgress,
+    ProjectProgressSample, ProjectRepository, ProjectScope, ProjectStatus, ProjectView, TaskStatus,
+    ViewLayout, WeightedProgress, stale, validate_create, validate_save,
 };
 use uuid::Uuid;
 
@@ -19,7 +19,44 @@ fn not_found(id: Uuid) -> DomainError {
     DomainError::not_found("Project", id.to_string())
 }
 
+mod copy;
+
 impl Data {
+    fn insert_project(
+        &mut self,
+        project: &ProjectHeader,
+        assistant_excluded: bool,
+    ) -> DomainResult<()> {
+        let owner = project.record().owner();
+        self.require_goal(owner, project.goal_id())?;
+        self.require_new_id(project.id())?;
+        self.projects.set(
+            project.id(),
+            ProjectRow {
+                header: project.clone(),
+                assistant_excluded,
+                samples: BTreeMap::new(),
+            },
+        );
+        self.log(
+            project.record(),
+            owner,
+            &[
+                "goalId",
+                "title",
+                "description",
+                "readme",
+                "icon",
+                "color",
+                "archived",
+                "status",
+                "start",
+                "end",
+            ],
+        );
+        Ok(())
+    }
+
     pub fn live_project(&self, owner: Uuid, id: Uuid) -> Option<&ProjectRow> {
         self.projects
             .get(id)
@@ -111,6 +148,10 @@ impl Store {
 
 #[async_trait]
 impl ProjectRepository for Store {
+    async fn copy(&self, plan: &CopyPlan) -> DomainResult<()> {
+        self.write(|data| data.copy_project(plan))
+    }
+
     async fn create(
         &self,
         owner: Uuid,
@@ -122,32 +163,7 @@ impl ProjectRepository for Store {
             return Err(DomainError::validation("A new project must be open."));
         }
         self.write(|data| {
-            data.require_goal(owner, project.goal_id())?;
-            data.require_new_id(project.id())?;
-            data.projects.set(
-                project.id(),
-                ProjectRow {
-                    header: project.clone(),
-                    assistant_excluded: false,
-                    samples: BTreeMap::new(),
-                },
-            );
-            data.log(
-                project.record(),
-                owner,
-                &[
-                    "goalId",
-                    "title",
-                    "description",
-                    "readme",
-                    "icon",
-                    "color",
-                    "archived",
-                    "status",
-                    "start",
-                    "end",
-                ],
-            );
+            data.insert_project(project, false)?;
             for view in ProjectView::defaults(project, first)? {
                 let limits = Vec::new();
                 data.views.set(view.id(), ViewRow { view, limits });

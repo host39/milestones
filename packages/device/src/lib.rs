@@ -32,8 +32,8 @@ mod work;
 use std::sync::Arc;
 
 use milestones_core::{
-    AttachmentService, CopyService, DependencyService, FieldService, GoalService, LabelService,
-    ProjectService, SearchService, SharingService, StatusUpdateService, ViewService, WorkService,
+    AttachmentService, DependencyService, FieldService, GoalService, LabelService, ProjectService,
+    SearchService, SharingService, StatusUpdateService, ViewService, WorkService,
 };
 use milestones_middleware::People;
 use milestones_planning::Planning;
@@ -52,13 +52,6 @@ pub fn planning(store: &Store, people: People) -> Planning {
     let views = Arc::new(ViewService::new(store.clone()));
     let labels = Arc::new(LabelService::new(store.clone()));
     let work = Arc::new(WorkService::new(store.clone()));
-    let copies = Arc::new(CopyService {
-        projects: projects.clone(),
-        fields: fields.clone(),
-        views: views.clone(),
-        labels: labels.clone(),
-        work: work.clone(),
-    });
     Planning {
         assistant_replies: store.clone(),
         attachments: Some(Attachments {
@@ -66,7 +59,6 @@ pub fn planning(store: &Store, people: People) -> Planning {
             files: Arc::new(ServerRemoves),
         }),
         changes: store.clone(),
-        copies,
         dependencies: Arc::new(DependencyService::new(store.clone())),
         fields,
         goals,

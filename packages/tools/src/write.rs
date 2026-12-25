@@ -163,7 +163,7 @@ impl Toolbox<'_> {
             schedule: Schedule::new(input.start, input.end)?,
             tasks: input.include_tasks.unwrap_or(false),
         };
-        let project = self.services.copies.copy(self.owner, copy).await?;
+        let project = self.services.projects.copy(self.owner, copy).await?;
         Ok(Answer::created(
             record::project_details(&project),
             "delete_project",

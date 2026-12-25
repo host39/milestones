@@ -22,8 +22,8 @@ use axum::response::Response;
 use axum::{Extension, Router};
 use milestones_core::domains::mcp::McpService;
 use milestones_core::{
-    CopyService, DependencyService, FieldService, GoalService, LabelService, ProjectService,
-    SearchService, SharingService, StatusUpdateService, ViewService, WorkService,
+    DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
+    SharingService, StatusUpdateService, ViewService, WorkService,
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{
@@ -94,13 +94,6 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let fields = Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
         db.clone(),
     ))));
-    let copies = Arc::new(CopyService {
-        projects: Arc::clone(&projects),
-        fields: Arc::clone(&fields),
-        views: Arc::clone(&views),
-        labels: Arc::clone(&labels),
-        work: Arc::clone(&work),
-    });
     let encryption = Arc::new(Encryption::new(
         &db,
         &auth,
@@ -113,7 +106,6 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         McpService::new(Arc::new(PgMcpRepository::new(db.clone()))),
         Arc::clone(&encryption),
         milestones_tools::Services {
-            copies: Arc::clone(&copies),
             projects: Arc::clone(&projects),
             goals: Arc::clone(&goals),
             work: Arc::clone(&work),
@@ -145,7 +137,6 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
             files: storage.clone(),
         }),
         changes: Arc::new(PgChangeRepository::new(db.clone())),
-        copies,
         dependencies,
         fields,
         goals,

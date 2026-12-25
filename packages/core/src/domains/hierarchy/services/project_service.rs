@@ -50,7 +50,7 @@ impl ProjectPatch {
 
 pub struct ProjectService {
     goals: Arc<GoalService>,
-    projects: Arc<dyn ProjectRepository>,
+    pub(super) projects: Arc<dyn ProjectRepository>,
 }
 
 impl ProjectService {
@@ -58,7 +58,7 @@ impl ProjectService {
         Self { projects, goals }
     }
 
-    async fn goal(&self, owner: Uuid, id: Option<Uuid>) -> DomainResult<Option<Goal>> {
+    pub(super) async fn goal(&self, owner: Uuid, id: Option<Uuid>) -> DomainResult<Option<Goal>> {
         match id {
             Some(id) => self.goals.get(owner, id).await.map(Some),
             None => Ok(None),

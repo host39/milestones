@@ -1,5 +1,8 @@
 //! Moving a task to another project, and copying a project as a template.
 
+#[path = "moves/bulk.rs"]
+mod bulk;
+
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use milestones_database::DbPool;
@@ -197,6 +200,12 @@ async fn a_project_is_copied_with_and_without_its_tasks(pool: DbPool) {
     let (owner, other) = (client(&user), client(&root));
     let source = project(&owner).await;
     let look = json!({"description":"Beds","icon":"🌱","color":[1,2,3],"readme":"# How","start":"2028-01-01"});
+    let privacy = |url: &str| format!("/api/v1/ai/projects/{}/privacy", project_id(url));
+    let excluded = json!({"excluded":true});
+    let saved = owner
+        .write("PUT", &privacy(&source), None, excluded.clone())
+        .await;
+    assert_eq!(saved.status, StatusCode::OK);
     write(&owner, "PATCH", &source, &source, look).await;
     let (field, option) = select_field(&owner, &source).await;
     let own = label(&owner, Some(project_id(&source)), "Own").await;
@@ -239,6 +248,7 @@ async fn a_project_is_copied_with_and_without_its_tasks(pool: DbPool) {
     let plain = owner.write("POST", &action, None, copy(false)).await;
     assert_eq!(plain.status, StatusCode::CREATED, "{}", plain.body);
     let plain = plain.headers[LOCATION].to_str().expect("project URL");
+    assert_eq!(owner.get(&privacy(plain)).await.body["data"], excluded);
     let listed = owner.get(&format!("{plain}/tasks")).await.body;
     assert_eq!(listed["total"], 0);
 
@@ -259,6 +269,7 @@ async fn a_project_is_copied_with_and_without_its_tasks(pool: DbPool) {
         [&Value::Null, &json!("2029-01-01")]
     );
     let target = created.headers[LOCATION].to_str().expect("project URL");
+    assert_eq!(owner.get(&privacy(target)).await.body["data"], excluded);
     assert_ne!(target, source);
 
     let fields = owner.get(&format!("{target}/fields")).await.body;

@@ -8,9 +8,9 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::domains::mcp::{McpGrant, McpOutcome};
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentService, BackupProjects, CopyService,
-    DependencyService, DomainResult, Edit, FieldService, FieldType, GoalService, LabelService,
-    NewField, ProjectService, SearchService, ViewService, WorkScope, WorkService,
+    Attachment, AttachmentFields, AttachmentService, BackupProjects, DependencyService,
+    DomainResult, Edit, FieldService, FieldType, GoalService, LabelService, NewField,
+    ProjectService, SearchService, ViewService, WorkScope, WorkService,
 };
 use milestones_database::repositories::{
     PgAttachmentRepository, PgDependencyRepository, PgFieldRepository, PgGoalRepository,
@@ -156,13 +156,6 @@ impl Fixture {
             pool.clone(),
         ))));
         let services = Services {
-            copies: Arc::new(CopyService {
-                projects: Arc::clone(&projects),
-                fields: Arc::clone(&fields),
-                views: Arc::clone(&views),
-                labels: Arc::clone(&labels),
-                work: Arc::clone(&work),
-            }),
             projects,
             goals,
             work,
