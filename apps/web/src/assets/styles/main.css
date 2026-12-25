@@ -146,6 +146,8 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .filter-row { display: flex; gap: 0.45rem; margin-bottom: 0.72rem; align-items: center; }
 .people-list { display: grid; gap: 0.45rem; }
 .people-list li { display: flex; align-items: center; gap: 0.5rem; min-height: 2.2rem; }
+.people-list li:has(> .dialog-form) { flex-wrap: wrap; }
+.people-list li > .dialog-form { flex-basis: 100%; overflow-wrap: anywhere; }
 .people-list li > span { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .people-list small, .assignee-picker small { color: var(--ms-muted); }
 .invite-form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }

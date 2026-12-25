@@ -46,26 +46,8 @@ impl Data {
         self.access(account, target).map(|(_, role)| role)
     }
 
-    /// Everyone besides the owner. A project also lists the people of its goal, once each and with
-    /// their highest role.
-    pub fn people_in(&self, target: Shared) -> Vec<Member> {
-        let mut people: Vec<Member> = Vec::new();
-        for member in self
-            .space_of(target)
-            .into_iter()
-            .flat_map(|space| &space.members)
-        {
-            let joined = member.invited_as.is_none();
-            let known = people.iter_mut().find(|known| {
-                known.account == member.account && known.invited_as.is_none() == joined
-            });
-            match known {
-                Some(known) if known.role < member.role => *known = member.clone(),
-                Some(_) => {}
-                None => people.push(member.clone()),
-            }
-        }
-        people
+    pub fn people_in(&self, target: Shared) -> &[Member] {
+        self.space_of(target).map_or(&[], |space| &space.members)
     }
 }
 
@@ -98,7 +80,7 @@ impl ShareRepository for Store {
     }
 
     async fn members(&self, _owner: Uuid, target: Shared) -> DomainResult<Vec<Member>> {
-        Ok(self.read(|data| data.people_in(target)))
+        Ok(self.read(|data| data.people_in(target).to_vec()))
     }
 
     async fn invite(

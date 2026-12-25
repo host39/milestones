@@ -7,8 +7,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use milestones_core::{
     DomainResult, Edit, GoalService, LabelFields, LabelPatch, LabelScope, LabelService,
-    PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
-    WorkService,
+    PaginationOptions, ProjectFields, ProjectService, Record, Role, WorkFields, WorkParent,
+    WorkScope, WorkService,
 };
 use milestones_database::repositories::{
     PgGoalRepository, PgLabelRepository, PgProjectRepository, PgWorkRepository,
@@ -150,7 +150,7 @@ async fn visibility_and_assignment_follow_owner_and_project_scope(pool: PgPool) 
     );
     assert!(
         labels
-            .available(other_owner, f.project_id, page)
+            .available(other_owner, f.project_id, Role::Owner, page)
             .await
             .is_err()
     );
@@ -159,10 +159,19 @@ async fn visibility_and_assignment_follow_owner_and_project_scope(pool: PgPool) 
         std::slice::from_ref(&label)
     );
     assert_eq!(
-        labels.available(owner, other.project_id, page).await?.items,
+        labels
+            .available(owner, other.project_id, Role::Owner, page)
+            .await?
+            .items,
         [shared]
     );
-    assert_eq!(labels.available(owner, f.project_id, page).await?.total, 2);
+    assert_eq!(
+        labels
+            .available(owner, f.project_id, Role::Editor, page)
+            .await?
+            .total,
+        2
+    );
     let change = edit(label.record(), 4);
     assert_eq!(labels.update(change, rename("Local")).await?, label);
     let renamed = labels.update(change, rename("New")).await?;
@@ -192,6 +201,13 @@ async fn visibility_and_assignment_follow_owner_and_project_scope(pool: PgPool) 
     };
     assert!(labels.assign(owner, wrong, id, None, at(5)).await.is_err());
     let assigned = labels.assign(owner, f.leaf, id, None, at(5)).await?;
+    assert_eq!(
+        labels
+            .available(owner, f.project_id, Role::Viewer, page)
+            .await?
+            .items,
+        [renamed]
+    );
     assert_eq!(
         labels.assignments(owner, f.leaf, page).await?.items,
         [assigned]

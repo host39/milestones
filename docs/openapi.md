@@ -37,7 +37,7 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 | --- | --- |
 | `owner` | Do everything: invite, remove and change roles, edit or delete the goal or project, its views, fields and dependencies |
 | `editor` | Create, edit, complete, assign and delete tasks and subtasks, add comments, labels, files and status updates |
-| `viewer` | Read everything the editors read |
+| `viewer` | Read the shared work and the labels used on it |
 
 - `GET /api/v1/goals/{goalId}/members` and `GET /api/v1/projects/{projectId}/members` list the owner and everyone who joined. Only the owner also sees the open invitations.
 - `POST` on the same path invites an account by username or by its verified email address. An unknown account answers `422` with `ACCOUNT_NOT_FOUND`. An account can send 20 invitations in 10 minutes (`429`, `INVITE_RATE_LIMITED`), so nobody can try out usernames. A goal or project holds up to 50 people.
@@ -45,6 +45,12 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 - `GET /api/v1/invitations` lists the invitations waiting for the signed-in account. An invitation gives no access until it is accepted.
 - `GET /api/v1/shared` lists the goals and projects shared with the account, with the owner and the role.
 - Without access, every route answers `404`, as if the goal or project did not exist.
+
+An owner sees separate rows for direct project access and access through a goal. To remove an inherited role, delete the membership on the goal. This removes that grant from every project in the goal. Direct grants stay in place. Other members see each person once with their highest role.
+
+Task filters, including those in saved views, treat goals the caller cannot read as absent. At `/available-labels`, owners and editors can choose from all shared labels and the project's own labels. Viewers see just the labels in use on this project's tasks and subtasks. See the [limits on encrypted sharing](./encryption.md).
+
+The `/api/v1/changes` cursor includes all activity in each account sharing work with you and the number of open invitations. A change to a private item can move the cursor. The cursor reveals activity without identifying the affected item or its contents.
 
 `PUT` on a task's or subtask's `/assignees` route replaces the people assigned to it, up to 10 of the project's members. A person who leaves or is removed loses the assignments in that project.
 

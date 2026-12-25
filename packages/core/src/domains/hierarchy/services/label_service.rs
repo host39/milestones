@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     DomainError, DomainResult, Edit, Label, LabelAssignment, LabelFields, LabelRepository,
-    LabelScope, PaginatedResult, PaginationOptions, Record, WorkScope,
+    LabelScope, PaginatedResult, PaginationOptions, Record, Role, WorkScope,
 };
 
 #[derive(Debug, Default)]
@@ -56,14 +56,17 @@ impl LabelService {
         self.labels.list(owner, scope, page).await
     }
 
-    /// All labels that may be applied to work in this project.
+    /// Editors can choose a label. Viewers only need labels already on work in this project.
     pub async fn available(
         &self,
         owner: Uuid,
         project_id: Uuid,
+        role: Role,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Label>> {
-        self.labels.available(owner, project_id, page).await
+        self.labels
+            .available(owner, project_id, role == Role::Viewer, page)
+            .await
     }
 
     pub async fn update(&self, edit: Edit, patch: LabelPatch) -> DomainResult<Label> {

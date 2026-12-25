@@ -26,7 +26,12 @@ macro_rules! filter {
     (page) => {
         concat!(
             filter!(),
-            "AND (l.project_id IS NOT DISTINCT FROM $2 OR ($3 AND l.project_id IS NULL)) "
+            "AND (l.project_id IS NOT DISTINCT FROM $2 OR ($3 AND l.project_id IS NULL))
+             AND (NOT $4 OR EXISTS (
+               SELECT 1 FROM label_assignments a
+               JOIN records w ON w.owner_id = a.owner_id AND w.id = a.work_id AND w.kind = a.work_kind
+               WHERE a.owner_id = l.owner_id AND a.project_id = $2 AND a.label_id = l.id
+                 AND a.active AND w.deleted_at IS NULL)) "
         )
     };
 }
@@ -48,7 +53,7 @@ pub(crate) const LIST: &str = concat!(
     filter!(page),
     "AND ",
     valid_scope!(),
-    "ORDER BY l.id LIMIT $4 OFFSET $5"
+    "ORDER BY l.id LIMIT $5 OFFSET $6"
 );
 pub(crate) const COUNT: &str = concat!("SELECT COUNT(*)", filter!(page), "HAVING ", valid_scope!());
 

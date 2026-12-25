@@ -218,18 +218,21 @@ impl PgLabelRepository {
         owner: Uuid,
         project: Option<Uuid>,
         include_shared: bool,
+        used_only: bool,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Label>> {
         let rows = sqlx::query_as::<_, LabelRow>(sql::LIST)
             .bind(owner)
             .bind(project)
             .bind(include_shared)
+            .bind(used_only)
             .bind(i64::from(page.limit))
             .bind(i64::from(page.offset));
         let count = sqlx::query_scalar::<_, i64>(sql::COUNT)
             .bind(owner)
             .bind(project)
-            .bind(include_shared);
+            .bind(include_shared)
+            .bind(used_only);
         let (rows, total) =
             tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_optional(&self.pool))
                 .map_err(|err| DomainError::internal("database.labels.list.failed", err))?;
@@ -301,16 +304,19 @@ impl LabelRepository for PgLabelRepository {
         scope: LabelScope,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Label>> {
-        self.page(owner, scope.project_id(), false, page).await
+        self.page(owner, scope.project_id(), false, false, page)
+            .await
     }
 
     async fn available(
         &self,
         owner: Uuid,
         project_id: Uuid,
+        used_only: bool,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Label>> {
-        self.page(owner, Some(project_id), true, page).await
+        self.page(owner, Some(project_id), true, used_only, page)
+            .await
     }
 
     async fn save(&self, edit: Edit, label: &Label) -> DomainResult<()> {

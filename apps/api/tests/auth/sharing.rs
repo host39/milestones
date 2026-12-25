@@ -604,3 +604,205 @@ async fn shared_work_appears_in_the_member_s_planning(pool: DbPool) {
         assert_eq!(member.get(path).await.body["total"], 0, "{path}");
     }
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn owners_manage_each_grant_and_members_see_effective_roles(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let other = register(&router, "observer", None).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor, viewer) = (client(&user), client(&root), client(&other));
+    let (id, goal) = create(&owner, GOALS, None, json!({"title":"Garden"})).await;
+    let (_, project) = create(
+        &owner,
+        COLLECTION,
+        None,
+        json!({"title":"Beds","goalId":id}),
+    )
+    .await;
+    let members = format!("{project}/members");
+    join(&owner, &editor, &goal, "root", "editor").await;
+    join(&owner, &editor, &project, "root", "viewer").await;
+    join(&owner, &viewer, &project, "observer", "viewer").await;
+    join(&owner, &viewer, &goal, "observer", "viewer").await;
+
+    let grants = owner.get(&members).await.body;
+    assert_eq!(grants["total"], 5);
+    for (account, inherited, role) in [
+        (account(&root), true, "editor"),
+        (account(&root), false, "viewer"),
+        (account(&other), true, "viewer"),
+        (account(&other), false, "viewer"),
+    ] {
+        assert!(
+            grants["items"]
+                .as_array()
+                .expect("members")
+                .iter()
+                .any(|entry| entry["id"] == account
+                    && entry["inherited"] == inherited
+                    && entry["role"] == role),
+            "{grants}"
+        );
+    }
+    for member in [&editor, &viewer] {
+        let people = member.get(&members).await.body;
+        assert_eq!(people["total"], 3);
+        assert!(
+            people["items"]
+                .as_array()
+                .expect("members")
+                .iter()
+                .any(|entry| entry["id"] == account(&root) && entry["role"] == "editor")
+        );
+    }
+    let from_goal = format!("{goal}/members/{}", account(&root));
+    done(&owner.write("DELETE", &from_goal, None, Value::Null).await);
+    missing(&editor.get(&goal).await);
+    assert_eq!(
+        editor.get(SHARED).await.body["data"]["projects"][0]["role"],
+        "viewer"
+    );
+    let direct = format!("{members}/{}", account(&other));
+    done(&owner.write("DELETE", &direct, None, Value::Null).await);
+    assert_eq!(viewer.get(&goal).await.status, StatusCode::OK);
+    assert_eq!(viewer.get(&project).await.status, StatusCode::OK);
+    let remaining = format!("{members}/{}", account(&root));
+    done(&owner.write("DELETE", &remaining, None, Value::Null).await);
+    missing(&editor.get(&project).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn private_goals_are_absent_from_project_filters_and_saved_views(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let other = register(&router, "observer", None).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor, viewer) = (client(&user), client(&root), client(&other));
+    let (id, goal) = create(&owner, GOALS, None, json!({"title":"Garden"})).await;
+    let (_, project) = create(
+        &owner,
+        COLLECTION,
+        None,
+        json!({"title":"Beds","goalId":id}),
+    )
+    .await;
+    let tasks = format!("{project}/tasks");
+    create(&owner, &tasks, Some(FIRST), json!({"title":"Plant"})).await;
+    let views = owner.get(&format!("{project}/views")).await.body;
+    let view_id = views["items"][0]["id"].as_str().expect("first view");
+    let view = format!("{project}/views/{view_id}");
+    let saved = owner
+        .write(
+            "PATCH",
+            &view,
+            Some(&tag(&owner, &view).await),
+            json!({"filter":"goal:Garden"}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let listing = format!("{view}/tasks");
+    for (member, name, role) in [(&editor, "root", "editor"), (&viewer, "observer", "viewer")] {
+        join(&owner, member, &project, name, role).await;
+        missing(&member.get(&goal).await);
+        assert_eq!(member.get(&listing).await.body["total"], 0);
+        for (filter, visible) in [
+            ("goal:Garden", 0),
+            ("goal:Other", 0),
+            ("has:goal", 0),
+            ("no:goal", 1),
+            ("-goal:Garden", 1),
+        ] {
+            for path in [&tasks, &listing] {
+                let page = member.get(&format!("{path}?filter={filter}")).await;
+                assert_eq!(
+                    page.body["total"], visible,
+                    "{role} {path} {filter}: {}",
+                    page.body
+                );
+            }
+        }
+        join(&owner, member, &goal, name, role).await;
+        assert_eq!(member.get(&listing).await.body["total"], 1);
+    }
+    assert_eq!(owner.get(&listing).await.body["total"], 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn viewers_only_list_labels_used_in_the_project(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let other = register(&router, "observer", None).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor, viewer) = (client(&user), client(&root), client(&other));
+    let (id, project) = create(&owner, COLLECTION, None, json!({"title":"Beds"})).await;
+    let (_, task) = create(
+        &owner,
+        &format!("{project}/tasks"),
+        Some(FIRST),
+        json!({"title":"Plant"}),
+    )
+    .await;
+    crate::labels::create(&owner, None).await;
+    let used = crate::labels::create(&owner, Some(&id)).await;
+    let (_, link) = create(
+        &owner,
+        &format!("{task}/label-assignments"),
+        None,
+        json!({"labelId":used["id"]}),
+    )
+    .await;
+    join(&owner, &editor, &project, "root", "editor").await;
+    join(&owner, &viewer, &project, "observer", "viewer").await;
+    let labels = format!("{project}/available-labels?limit=1");
+    for account in [&owner, &editor] {
+        assert_eq!(account.get(&labels).await.body["total"], 2);
+    }
+    assert_eq!(
+        viewer.get(&labels).await.body,
+        json!({"total":1,"items":[used]})
+    );
+    assert_eq!(
+        viewer.get(&format!("{labels}&offset=1")).await.body,
+        json!({"total":1,"items":[]})
+    );
+    done(&owner.write("DELETE", &link, Some(FIRST), Value::Null).await);
+    assert_eq!(
+        viewer.get(&labels).await.body,
+        json!({"total":0,"items":[]})
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn collaborators_see_owner_activity_in_the_cursor_without_private_content(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let other = register(&router, "observer", None).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor, viewer) = (client(&user), client(&root), client(&other));
+    let (_, project) = create(&owner, COLLECTION, None, json!({"title":"Shared"})).await;
+    join(&owner, &editor, &project, "root", "editor").await;
+    join(&owner, &viewer, &project, "observer", "viewer").await;
+    let mut before = Vec::new();
+    for account in [&owner, &editor, &viewer] {
+        before.push((account, crate::changes::cursor(account).await));
+    }
+    let (_, private) = create(&owner, GOALS, None, json!({"title":"Private"})).await;
+    for (account, earlier) in before {
+        assert_ne!(crate::changes::cursor(account).await, earlier);
+    }
+    missing(&editor.get(&private).await);
+    missing(&viewer.get(&private).await);
+}

@@ -9,7 +9,10 @@ const MAX_QUERY_CHARS: usize = 2048;
 const MAX_RELATIVE_DAYS: u32 = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct TaskFilter(Vec<TaskFilterClause>);
+pub struct TaskFilter {
+    clauses: Vec<TaskFilterClause>,
+    reader: Option<Uuid>,
+}
 
 pub type TaskFilterClause = FilterClause<TaskFilterPredicate>;
 
@@ -217,16 +220,21 @@ impl TaskFilter {
     /// field with OR. A leading minus negates that clause. Double quotes preserve
     /// spaces and commas in a value. Blank input matches all tasks.
     pub fn parse(query: &str, today: Date) -> Result<Self, TaskFilterError> {
-        parse(query, today, Some, "This task filter field is unsupported.").map(Self)
+        let clauses = parse(query, today, Some, "This task filter field is unsupported.")?;
+        Ok(Self {
+            clauses,
+            reader: None,
+        })
     }
 
     pub fn parse_at(query: &str, at: Timestamp) -> Result<Self, TaskFilterError> {
         Self::parse(query, Offset::UTC.to_datetime(at).date())
     }
 
-    /// Reads `assignee:@me` as this account.
+    /// Resolve `assignee:@me` and restrict goal matches to this account's visible goals.
     pub fn seen_by(mut self, account: Uuid) -> Self {
-        for predicate in self.0.iter_mut().flat_map(|clause| &mut clause.any) {
+        self.reader = Some(account);
+        for predicate in self.clauses.iter_mut().flat_map(|clause| &mut clause.any) {
             if *predicate == TaskFilterPredicate::Assignee(AssigneeTest::Me) {
                 *predicate = TaskFilterPredicate::Assignee(AssigneeTest::Account(account));
             }
@@ -234,8 +242,13 @@ impl TaskFilter {
         self
     }
 
+    /// An owner-only query has no separate reader.
+    pub fn reader(&self) -> Option<Uuid> {
+        self.reader
+    }
+
     pub fn field_references(&self) -> impl Iterator<Item = (Uuid, FieldType)> + '_ {
-        self.0
+        self.clauses
             .iter()
             .flat_map(|clause| &clause.any)
             .filter_map(|predicate| match *predicate {
@@ -250,7 +263,7 @@ impl TaskFilter {
 
     /// Every clause must match.
     pub fn clauses(&self) -> &[TaskFilterClause] {
-        &self.0
+        &self.clauses
     }
 }
 

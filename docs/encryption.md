@@ -31,7 +31,7 @@ The server also delivers the app. Whoever controls it could deliver a changed on
 
 Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone replaces that key, but they may have kept what they already read.
 
-- Everybody in the project sees all of the owner’s labels.
+- The app shows viewers only the labels used on the project’s tasks and subtasks. A member with a modified device can still read every shared label that the owner’s device copies to the encrypted project.
 - You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
 - Viewers and editors are limited by the server. It cannot see what an editor writes, so someone with a changed app could rename the project or write in another member’s name.
 
