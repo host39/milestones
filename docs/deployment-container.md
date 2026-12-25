@@ -169,6 +169,10 @@ docker compose --env-file "$HOME/.config/milestones/.env" \
   -f deploy/compose.yml run --rm api migrate
 ```
 
+## Browser Sessions
+
+Open **Settings** and choose **Active Sessions** to see where your account is signed in. Choose **End Session** for one device or **End Other Sessions** to keep only this browser signed in. The browser sends the current account ID with each request, and the server checks it against the session cookie.
+
 ## Taskies Links
 
 Set `TASKIES_LINKS_ENABLED=true` to connect Taskies and `TASKIES_REFERENCE_WRITES_ENABLED=true` to exchange approved changes, including imported time. Add the exact Taskies web origin to `CORS_ALLOWED_ORIGINS` when you use Taskies in a browser. Sign in to Milestones from Taskies, select the work to pair, and enable time sync on the paired task when you want its Taskies entries displayed in Milestones.
