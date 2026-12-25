@@ -260,24 +260,23 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
 
 pub(crate) fn forward_cookie(headers: &mut HeaderMap) -> Result<(), AuthError> {
     let mut session = None;
-    for header in headers.get_all(COOKIE) {
-        for pair in header
-            .to_str()
-            .map_err(|_| AuthError::Unauthorized)?
-            .split(';')
-        {
-            let (name, value) = pair
-                .trim_start()
-                .split_once('=')
-                .ok_or(AuthError::Unauthorized)?;
-            if name.trim_end() != SESSION {
-                continue;
-            }
-            if session.is_some() || name != SESSION || !valid(value) {
-                return Err(AuthError::Unauthorized);
-            }
-            session = Some(value);
+    for pair in headers
+        .get_all(COOKIE)
+        .iter()
+        .flat_map(|header| header.as_bytes().split(|&byte| byte == b';'))
+    {
+        let mut fields = pair.trim_ascii_start().splitn(2, |&byte| byte == b'=');
+        let (Some(name), Some(value)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        if name.trim_ascii_end() != SESSION.as_bytes() {
+            continue;
         }
+        let value = std::str::from_utf8(value).map_err(|_| AuthError::Unauthorized)?;
+        if session.is_some() || name != SESSION.as_bytes() || !valid(value) {
+            return Err(AuthError::Unauthorized);
+        }
+        session = Some(value);
     }
     if let Some(token) = session {
         let mut bearer = HeaderValue::from_str(&format!("Bearer {token}"))
@@ -327,4 +326,30 @@ fn invalid_response() -> Response {
         "Unexpected sign-in response",
     ))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_malformed_cookies_do_not_hide_the_session() {
+        let token = base64url::encode(&[3; RandomTokens::BYTES]);
+        let mut cookie = b"missing-separator; other=\xff; ".to_vec();
+        cookie.extend_from_slice(format!("{SESSION}={token}").as_bytes());
+        let mut headers = HeaderMap::new();
+        headers.append(COOKIE, HeaderValue::from_bytes(&cookie).unwrap());
+        forward_cookie(&mut headers).unwrap();
+        assert_eq!(headers[AUTHORIZATION], format!("Bearer {token}"));
+        assert!(!headers.contains_key(COOKIE));
+
+        headers.append(
+            COOKIE,
+            HeaderValue::from_str(&format!("{SESSION}={token}; {SESSION}={token}")).unwrap(),
+        );
+        assert!(matches!(
+            forward_cookie(&mut headers),
+            Err(AuthError::Unauthorized)
+        ));
+    }
 }

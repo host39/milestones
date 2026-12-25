@@ -10,7 +10,7 @@ use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::sealed::{Columns, IS_ENCRYPTED, failed, invalid, notify, quota, write};
+use crate::repositories::sealed::{Columns, IS_ENCRYPTED, invalid, notify, quota, write};
 use crate::repositories::search::terms;
 
 const BATCH: usize = 2000;
@@ -408,15 +408,27 @@ impl Conversion {
 
 /// The records contradict each other, for example a task without its project.
 fn refused(error: sqlx::Error) -> DomainError {
-    let class = error
-        .as_database_error()
-        .and_then(|error| error.code())
-        .map(|code| code.starts_with("23") || code.starts_with("22"));
-    if class != Some(true) {
+    let sqlstate = error.as_database_error().and_then(|error| error.code());
+    if !sqlstate
+        .as_ref()
+        .is_some_and(|code| code.starts_with("23") || code.starts_with("22"))
+    {
         return failed(error);
     }
-    tracing::warn!(error = %error, "database.sealed.plain.refused");
+    tracing::warn!(sqlstate = ?sqlstate, "database.sealed.plain.refused");
     DomainError::validation("The records do not fit together.").with_field("records")
+}
+
+fn failed(error: sqlx::Error) -> DomainError {
+    // PostgreSQL diagnostics can contain the values of rows rejected during conversion.
+    let detail = error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .map_or_else(
+            || "PostgreSQL conversion failed".to_owned(),
+            |code| format!("PostgreSQL conversion failed with SQLSTATE {code}"),
+        );
+    DomainError::internal("database.sealed.failed", detail)
 }
 
 fn text<'a>(row: &'a JsonValue, column: &'static str) -> DomainResult<&'a str> {

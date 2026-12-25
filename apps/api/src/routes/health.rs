@@ -1,19 +1,44 @@
 //! Health routes: API info, liveness, and readiness (database connectivity).
 
-use axum::Json;
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use milestones_contracts::{HealthResponse, ReadyResponse, RootResponse};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+
+const READINESS_LIFETIME: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct Readiness(Mutex<Option<(Instant, bool)>>);
+
+impl Readiness {
+    async fn check(&self, ping: impl Future<Output = bool>) -> bool {
+        let mut cached = self.0.lock().await;
+        if let Some((at, ready)) = *cached
+            && at.elapsed() < READINESS_LIFETIME
+        {
+            return ready;
+        }
+        let ready = ping.await;
+        *cached = Some((Instant::now(), ready));
+        ready
+    }
+}
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(root))
         .routes(routes!(health))
         .routes(routes!(ready))
+        .layer(Extension(Arc::new(Readiness::default())))
 }
 
 #[utoipa::path(
@@ -49,8 +74,11 @@ pub async fn health() -> Json<HealthResponse> {
         (status = SERVICE_UNAVAILABLE, description = "Service unavailable", body = ReadyResponse)
     )
 )]
-pub async fn ready(State(state): State<AppState>) -> (StatusCode, Json<ReadyResponse>) {
-    if milestones_database::ping(&state.db).await {
+async fn ready(
+    State(state): State<AppState>,
+    Extension(readiness): Extension<Arc<Readiness>>,
+) -> (StatusCode, Json<ReadyResponse>) {
+    if readiness.check(milestones_database::ping(&state.db)).await {
         let body = ReadyResponse {
             status: "healthy".to_owned(),
             database: "up".to_owned(),
@@ -76,6 +104,20 @@ mod tests {
     use serde_json::json;
 
     use crate::helpers::testing::{app, app_with, config, get, send};
+    use crate::routes::health::{READINESS_LIFETIME, Readiness};
+
+    #[tokio::test]
+    async fn readiness_reuses_recent_results_and_refreshes_expired_ones() {
+        let readiness = Readiness::default();
+        assert!(readiness.check(async { true }).await);
+        assert!(readiness.check(async { panic!("cached readiness") }).await);
+        {
+            let mut cached = readiness.0.lock().await;
+            cached.as_mut().unwrap().0 -= READINESS_LIFETIME;
+        }
+        assert!(!readiness.check(async { false }).await);
+        assert!(!readiness.check(async { panic!("cached outage") }).await);
+    }
 
     #[tokio::test]
     async fn root_returns_api_info() {
