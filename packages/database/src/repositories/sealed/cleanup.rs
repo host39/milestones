@@ -4,7 +4,7 @@ use milestones_core::DomainResult;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::failed;
+use crate::repositories::sealed::failed;
 
 #[derive(Clone)]
 pub struct PgVaultCleanup(pub PgPool);
