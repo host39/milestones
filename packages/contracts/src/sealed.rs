@@ -73,7 +73,16 @@ pub struct SpaceDto {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveSpaceRequest {
+    /// History of the owner's private space when deciding what to share.
+    pub account_history: Uuid,
     pub target: SpaceTargetDto,
+}
+
+/// A newly shared space can receive records before the next list of spaces.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavedSpaceDto {
+    pub history: Uuid,
 }
 
 /// A space the account may join.
@@ -123,6 +132,8 @@ pub struct SealedRecordDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SealedChangeDto {
     pub space_id: Uuid,
+    /// The history on which this device made the edit.
+    pub history: Uuid,
     pub kind: String,
     pub id: Uuid,
     /// One more than the version it replaces.
@@ -214,6 +225,7 @@ pub struct EnableEncryptionRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DisableEncryptionRequest {
+    pub history: Uuid,
     /// The position of the account's own space that `records` has.
     pub seq: i64,
     pub records: Vec<PlainRecordDto>,

@@ -242,9 +242,9 @@ impl State {
 
         let private = spaces.len() == 1 && self.spaces.len() <= 1;
         let restored = spaces.iter().any(|info| {
-            self.spaces.get(&info.id).is_some_and(|held| {
-                !held.info.history.is_nil() && held.info.history != info.history
-            })
+            self.spaces
+                .get(&info.id)
+                .is_some_and(|held| held.info.history != info.history)
         });
         self.went_back |= restored;
         let current: HashSet<Uuid> = spaces.iter().map(|space| space.id).collect();
@@ -495,10 +495,7 @@ impl State {
     ) -> Result<(), Fault> {
         let id = info.id;
         let mut held = match self.spaces.remove(&id) {
-            Some(held)
-                if !held.info.history.is_nil()
-                    && diverged(&info, Some(held.info.history), held.seq, private) =>
-            {
+            Some(held) if diverged(&info, Some(held.info.history), held.seq, private) => {
                 // A competing edit might have the same version as the old one. Read the
                 // current server state from zero and never replay the old queue over it.
                 self.resent.retain(|lost| lost.space != id);
@@ -1232,6 +1229,7 @@ impl State {
         };
         Ok(Some(SealedChangeDto {
             space_id: change.space,
+            history: held.info.history,
             kind: kind.to_owned(),
             id,
             version,
@@ -1382,6 +1380,13 @@ impl State {
 
     pub fn position(&self) -> i64 {
         self.spaces.get(&self.account).map_or(0, |held| held.seq)
+    }
+
+    pub fn account_history(&self) -> Result<Uuid, Fault> {
+        self.spaces
+            .get(&self.account)
+            .map(|held| held.info.history)
+            .ok_or_else(|| Fault::Answer("missing private space".to_owned()))
     }
 }
 

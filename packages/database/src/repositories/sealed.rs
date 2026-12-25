@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
     Sealed, SealedChange, SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation,
-    SpaceMember, SpaceScope,
+    SpaceMember, SpaceScope, history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
@@ -114,12 +114,16 @@ const NOTIFY: &str = "INSERT INTO owner_changes (owner_id, revision)
 const NOTIFY_OWNER: &str = "INSERT INTO owner_changes (owner_id, revision) VALUES ($1, 1)
      ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1";
 
+// Take the same ordered locks as a push moving records between these spaces.
+const SHARING_HISTORIES: &str = "SELECT id, history FROM sealed_spaces
+    WHERE owner_id = $1 AND ((id = $1 AND kind = 'account') OR id = $2) ORDER BY id FOR UPDATE";
+
 const SAVE_SPACE: &str = "INSERT INTO sealed_spaces (id, owner_id, record_id, goal_id, kind)
      VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT DO NOTHING";
+     ON CONFLICT DO NOTHING RETURNING history";
 
 const MOVE_SPACE: &str = "UPDATE sealed_spaces SET goal_id = $4
-     WHERE id = $1 AND owner_id = $2 AND record_id = $3 AND kind = $5";
+     WHERE id = $1 AND owner_id = $2 AND record_id = $3 AND kind = $5 RETURNING history";
 
 const DELETE_SPACE: &str = "DELETE FROM sealed_spaces s WHERE s.id = $1 AND s.owner_id = $2
      AND s.kind <> 'account' AND NOT EXISTS (
@@ -536,44 +540,59 @@ impl SealedRepository for PgSealedRepository {
             .into_iter()
             .map(Space::try_from)
             .collect::<DomainResult<Vec<_>>>()?;
-        let same = |space: &Space| {
-            current.iter().any(|now| {
-                now.id == space.id && now.role == space.role && now.history == space.history
-            })
-        };
-        if !spaces.iter().all(same)
-            || !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await?
-        {
+        for space in spaces {
+            let Some(now) = current.iter().find(|now| now.id == space.id) else {
+                return Ok(false);
+            };
+            if now.history != space.history {
+                return Err(history_changed());
+            }
+            if now.role != space.role {
+                return Ok(false);
+            }
+        }
+        if !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await? {
             return Ok(false);
         }
         tx.commit().await.map_err(failed)?;
         Ok(true)
     }
 
-    async fn save_space(&self, owner: Uuid, id: Uuid, scope: SpaceScope) -> DomainResult<bool> {
+    async fn save_space(
+        &self,
+        owner: Uuid,
+        account_history: Uuid,
+        id: Uuid,
+        scope: SpaceScope,
+    ) -> DomainResult<Option<Uuid>> {
         let (record, goal, kind) = columns(scope);
         let mut tx = self.pool.begin_session_write().await?;
-        let mut changed = 0;
+        let current: Vec<(Uuid, Uuid)> = sqlx::query_as(SHARING_HISTORIES)
+            .bind(owner)
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if !current.contains(&(owner, account_history)) {
+            return Err(history_changed());
+        }
         for statement in [SAVE_SPACE, MOVE_SPACE] {
-            if changed == 0 {
-                changed = sqlx::query(statement)
-                    .bind(id)
-                    .bind(owner)
-                    .bind(record)
-                    .bind(goal)
-                    .bind(kind)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(failed)?
-                    .rows_affected();
+            if let Some(history) = sqlx::query_scalar(statement)
+                .bind(id)
+                .bind(owner)
+                .bind(record)
+                .bind(goal)
+                .bind(kind)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(failed)?
+            {
+                notify(&mut tx, owner).await?;
+                tx.commit().await.map_err(failed)?;
+                return Ok(Some(history));
             }
         }
-        if changed == 0 {
-            return Ok(false);
-        }
-        notify(&mut tx, owner).await?;
-        tx.commit().await.map_err(failed)?;
-        Ok(true)
+        Ok(None)
     }
 
     async fn delete_space(&self, owner: Uuid, id: Uuid) -> DomainResult<bool> {

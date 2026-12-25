@@ -168,7 +168,15 @@ impl<'a> Device<'a> {
         }
     }
 
-    pub async fn save(&self, changes: Value) -> Reply {
+    pub async fn save(&self, mut changes: Value) -> Reply {
+        let visible = self.client.get(&format!("{SEALED}/spaces")).await;
+        let spaces = visible.body["data"]["spaces"].as_array();
+        for change in changes.as_array_mut().expect("changes") {
+            let history =
+                spaces.and_then(|rows| rows.iter().find(|row| row["id"] == change["spaceId"]));
+            // Some fixtures deliberately write without access to the space.
+            change["history"] = history.map_or(json!(Uuid::nil()), |row| row["history"].clone());
+        }
         let body = json!({ "changes": changes });
         self.client
             .write("POST", &format!("{SEALED}/changes"), None, body)
@@ -186,6 +194,16 @@ impl<'a> Device<'a> {
         let reply = self.client.get(&format!("{SEALED}/spaces")).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         reply.body["data"].clone()
+    }
+
+    async fn history(&self) -> Value {
+        self.spaces().await["spaces"]
+            .as_array()
+            .expect("spaces")
+            .iter()
+            .find(|row| row["id"] == self.account)
+            .expect("account")["history"]
+            .clone()
     }
 
     async fn plaintext(&self) -> Value {
@@ -209,7 +227,7 @@ impl<'a> Device<'a> {
             }
             records.push(json!({"kind":record["kind"],"id":record["id"],"content":content}));
         }
-        json!({"seq":seq,"records":records})
+        json!({"history":self.history().await,"seq":seq,"records":records})
     }
 
     pub(crate) async fn turn_off(&self) -> Reply {
@@ -1040,7 +1058,7 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
     done(&stranger.save(json!([add(&other)])).await);
 
     // Turning off needs the newest position.
-    let body = json!({"seq":1,"records":[]});
+    let body = json!({"history":device.history().await,"seq":1,"records":[]});
     let path = format!("{SEALED}/disable");
     conflict(
         &device.client.write("POST", &path, None, body).await,
@@ -1053,6 +1071,65 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn stale_history_refuses_atomic_restore_conversion_and_sharing(pool: DbPool) {
+    let (router, user, _) = sessions(pool.clone()).await;
+    let mut device = Device::new(&router, &user).await;
+    device.turn_on().await;
+    let history = device.history().await;
+    let shared = new_id(&mut OsRandom);
+    device.seat(None, &shared, &[]).await;
+    let space = &device.account;
+    let id = Uuid::now_v7().to_string();
+    let content = seal(
+        &device.keys,
+        space,
+        "goal",
+        &id,
+        1,
+        &json!({"title": "Earlier"}),
+    );
+    let mut changes = json!({"changes":[{"spaceId":space,"history":history,"kind":"goal","id":id,
+        "version":1,"content":content,"fileId":null}]});
+    let seq = device.spaces().await["spaces"][0]["seq"].clone();
+    sqlx::query("UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq")
+        .execute(&pool).await.expect("restore");
+    for path in ["changes", "restore"] {
+        let reply = device
+            .client
+            .write("POST", &format!("{SEALED}/{path}"), None, changes.clone())
+            .await;
+        conflict(&reply, "SEALED_HISTORY_CHANGED");
+    }
+    let disable = json!({"history":history,"seq":seq,"records":[]});
+    let reply = device
+        .client
+        .write("POST", &format!("{SEALED}/disable"), None, disable)
+        .await;
+    conflict(&reply, "SEALED_HISTORY_CHANGED");
+    let share = json!({"accountHistory":history,"target":{"kind":"goal","id":id,"goalId":null}});
+    let reply = device
+        .client
+        .write("PUT", &format!("{SEALED}/spaces/{shared}"), None, share)
+        .await;
+    conflict(&reply, "SEALED_HISTORY_CHANGED");
+    assert_eq!(
+        device.spaces().await["spaces"]
+            .as_array()
+            .expect("spaces")
+            .len(),
+        1
+    );
+    changes["changes"][0]["history"] = device.history().await;
+    done(
+        &device
+            .client
+            .write("POST", &format!("{SEALED}/restore"), None, changes)
+            .await,
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: DbPool) {
     let (router, first, second) = sessions(pool).await;
     let mut owner = Device::new(&router, &first).await;
@@ -1061,25 +1138,21 @@ async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: Db
     other.turn_on().await;
 
     let target = Uuid::now_v7();
-    let project = json!({"target":{"kind":"project","id":target,"goalId":null}});
+    let project = |history: Value| json!({"accountHistory":history,"target":{"kind":"project","id":target,"goalId":null}});
     let first_space = new_id(&mut OsRandom);
     let second_space = new_id(&mut OsRandom);
     owner.seat(None, &first_space, &[]).await;
     other.seat(None, &second_space, &[]).await;
     let first_url = format!("{SEALED}/spaces/{first_space}");
     let second_url = format!("{SEALED}/spaces/{second_space}");
-    done(
-        &owner
+    for (device, url) in [(&owner, &first_url), (&other, &second_url)] {
+        let reply = device
             .client
-            .write("PUT", &first_url, None, project.clone())
-            .await,
-    );
-    done(
-        &other
-            .client
-            .write("PUT", &second_url, None, project.clone())
-            .await,
-    );
+            .write("PUT", url, None, project(device.history().await))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert!(Uuid::parse_str(data(&reply.body, "history")).is_ok());
+    }
 
     let duplicate = new_id(&mut OsRandom);
     owner.seat(None, &duplicate, &[]).await;
@@ -1090,7 +1163,7 @@ async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: Db
                 "PUT",
                 &format!("{SEALED}/spaces/{duplicate}"),
                 None,
-                project,
+                project(owner.history().await),
             )
             .await,
         "SEALED_CONFLICT",
@@ -1225,15 +1298,18 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let project = Uuid::now_v7().to_string();
     let space = new_id(&mut OsRandom);
     let path = format!("{SEALED}/spaces/{space}");
-    let target = json!({"target":{"kind":"project","id":project,"goalId":null}});
+    let target = json!({"accountHistory":owner.history().await,"target":{"kind":"project","id":project,"goalId":null}});
     failure(
         &owner.client.write("PUT", &path, None, target.clone()).await,
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
     );
     let group = owner.seat(None, &space, &[]).await;
-    done(&owner.client.write("PUT", &path, None, target.clone()).await);
-    done(&owner.client.write("PUT", &path, None, target).await);
+    let created = owner.client.write("PUT", &path, None, target.clone()).await;
+    let saved = owner.client.write("PUT", &path, None, target).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(data(&created.body, "history"), data(&saved.body, "history"));
 
     let title = json!({"title":SECRET});
     let row = |keys: &Keys, kind: &str, id: &str, version: i64, file: Value| {

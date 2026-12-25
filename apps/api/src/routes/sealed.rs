@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use axum::middleware::from_fn;
 use milestones_contracts::sealed::{
     EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest, PersonDto,
-    SaveSealedRequest, SaveSpaceRequest, SealedChangeDto, SealedRecordDto, SpaceDto,
+    SaveSealedRequest, SaveSpaceRequest, SavedSpaceDto, SealedChangeDto, SealedRecordDto, SpaceDto,
     SpaceInvitationDto, SpaceMemberDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
@@ -148,6 +148,7 @@ fn envelope(content: EnvelopeDto) -> DomainResult<Sealed> {
 fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
     Ok(SealedChange {
         space: input.space_id,
+        history: Some(input.history),
         kind: kind(&input.kind)?,
         id: input.id,
         version: input.version,
@@ -279,11 +280,11 @@ async fn invitations(
     params(("spaceId" = Uuid, Path, description = "The ID of the group")),
     request_body = SaveSpaceRequest,
     responses(
-        (status = 204, description = "Saved"),
+        (status = 200, description = "Saved with its current history", body = DetailsResponse<SavedSpaceDto>),
         (status = 400, description = "A goal cannot be in a goal", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 404, description = "The caller does not manage this group", body = ErrorResponse),
-        (status = 409, description = "The goal or project has another space, or ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "The goal or project has another space, SEALED_HISTORY_CHANGED or ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -292,7 +293,7 @@ async fn save_space(
     caller: Caller,
     ResourceId(id): ResourceId,
     JsonBody(input): JsonBody<SaveSpaceRequest>,
-) -> Result<StatusCode, HttpError> {
+) -> Result<Json<DetailsResponse<SavedSpaceDto>>, HttpError> {
     let scope = match (input.target.kind, input.target.goal_id) {
         (SharedKindDto::Goal, None) => SpaceScope::Goal(input.target.id),
         (SharedKindDto::Goal, Some(_)) => {
@@ -308,12 +309,12 @@ async fn save_space(
     let encryption = &state.encryption;
     encryption.service.require_encrypted(caller.user_id).await?;
     encryption.require_manager(caller.user_id, id).await?;
-    encryption
+    let history = encryption
         .service
-        .save_space(caller.user_id, id, scope)
+        .save_space(caller.user_id, input.account_history, id, scope)
         .await?;
     tracing::info!(user_id = %caller.user_id, space_id = %id, "api.sealed.space.saved");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(details(SavedSpaceDto { history }))
 }
 
 /// Ends the sharing of a goal or project, once its records are back in the account's own space.
@@ -408,7 +409,7 @@ async fn records(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "FILE_MISSING, RECORD_ID_RESERVED or SEALED_QUOTA_EXCEEDED", body = ErrorResponse),

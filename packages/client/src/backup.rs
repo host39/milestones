@@ -133,6 +133,7 @@ fn fingerprint(state: &State, preview: &Preview) -> Option<String> {
     let digest = preview.full_digest.as_ref()?;
     let hash = Sha256::new()
         .chain_update(state.account.as_bytes())
+        .chain_update(state.account_history().ok()?.as_bytes())
         .chain_update(state.position().to_be_bytes())
         .chain_update(digest.as_bytes())
         .chain_update(preview.created_at.as_bytes())

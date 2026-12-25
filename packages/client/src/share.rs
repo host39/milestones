@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use jiff::Timestamp;
 use milestones_contracts::sealed::{
     EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, PersonDto, SaveSpaceRequest,
-    SpaceDto, SpaceInvitationDto, SpaceTargetDto,
+    SavedSpaceDto, SpaceDto, SpaceInvitationDto, SpaceTargetDto,
 };
 use milestones_contracts::{
     DetailsResponse, InviteMemberRequest, MemberRoleRequest, RoleDto, SharedKindDto,
@@ -212,7 +212,10 @@ impl State {
 
         let changed = !(missing.is_empty() && ended.is_empty() && moved.is_empty());
         for (id, target) in moved {
-            let request = SaveSpaceRequest { target };
+            let request = SaveSpaceRequest {
+                account_history: self.account_history()?,
+                target,
+            };
             api.send("PUT", format!("{SEALED}/spaces/{id}"), &request)
                 .await?;
         }
@@ -274,9 +277,19 @@ impl State {
                 .create_group(&mut random, &mut trust, &id.to_string(), &[me])?;
         api.send("POST", GROUPS, &change).await?;
         let target = target_dto(target, goal);
-        let request = SaveSpaceRequest { target };
-        api.send("PUT", format!("{SEALED}/spaces/{id}"), &request)
+        let request = SaveSpaceRequest {
+            account_history: self.account_history()?,
+            target,
+        };
+        let reply = api
+            .send("PUT", format!("{SEALED}/spaces/{id}"), &request)
             .await?;
+        let DetailsResponse {
+            data: SavedSpaceDto { history },
+        } = serde_json::from_slice(&reply.body)?;
+        if history.is_nil() {
+            return Err(Fault::Answer("missing shared space history".to_owned()));
+        }
         self.circle.trust = trust;
         let info = SpaceDto {
             id,
@@ -287,8 +300,7 @@ impl State {
             },
             target: Some(target),
             role: RoleDto::Owner,
-            // Until the first response from the server there is no position to compare.
-            history: Uuid::nil(),
+            history,
             previous_history: None,
             restore_seq: 0,
             seq: 0,

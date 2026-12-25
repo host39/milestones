@@ -95,7 +95,8 @@ impl State {
     /// Remembers that the server may have more or other records than this device thinks.
     pub fn distrust(&mut self, fault: &Fault) {
         self.behind = true;
-        self.stale |= fault.is_behind();
+        self.stale |= fault.is_behind()
+            || fault.code() == milestones_core::domains::sealed::SEALED_HISTORY_CHANGED;
         self.distrust_sent();
     }
 

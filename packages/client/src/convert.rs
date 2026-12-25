@@ -214,6 +214,7 @@ impl<S: Server> Engine<S> {
             });
         }
         let request = DisableEncryptionRequest {
+            history: state.account_history()?,
             seq: state.position(),
             records,
         };
