@@ -411,7 +411,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     assert_eq!(next.status, StatusCode::ACCEPTED);
     assert_eq!(owner.get(CURRENT).await.body, next.body);
     let failed = repo.claim(Uuid::now_v7()).await?.expect("replacement");
-    repo.fail(&failed).await?;
+    repo.fail(&failed, None).await?;
     let req = request("GET", &download)
         .header(AUTHORIZATION, format!("Bearer {}", owner.token))
         .body(Body::empty())?;
@@ -546,6 +546,16 @@ async fn run_export(
     owner: &Client<'_>,
     path: &str,
 ) -> Result<(), BoxError> {
+    wait_for_export(pool, storage, owner, path, "ready").await
+}
+
+async fn wait_for_export(
+    pool: DbPool,
+    storage: Arc<LocalAttachments>,
+    owner: &Client<'_>,
+    path: &str,
+    state: &str,
+) -> Result<(), BoxError> {
     let auth = RsAuth::builder()
         .ports(Fakes::new().ports())
         .config(
@@ -560,7 +570,7 @@ async fn run_export(
     let runner = Runner::start(pool, auth.service().clone(), Some(storage), 90, shutdown);
     timeout(Duration::from_secs(8), async {
         loop {
-            if owner.get(path).await.body["data"]["status"] == "ready" {
+            if owner.get(path).await.body["data"]["status"] == state {
                 break;
             }
             sleep(Duration::from_millis(30)).await;
@@ -568,6 +578,48 @@ async fn run_export(
     })
     .await?;
     runner.stop().await;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn exceeding_the_attachment_limit_reports_why_without_retrying(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (router, user, _) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let goal = Uuid::parse_str(&crate::projects::goal(&owner).await)?;
+    sqlx::query(
+        "WITH rows AS (
+           INSERT INTO records (owner_id, id, kind, created_at, updated_at)
+           SELECT g.owner_id, uuidv7(), 'attachment', 1, 1 FROM goals g
+           CROSS JOIN generate_series(1, 257) WHERE g.id = $1 RETURNING owner_id, id
+         )
+         INSERT INTO attachments (owner_id, id, file_id, goal_id, byte_size, file_name, media_type)
+         SELECT owner_id, id, uuidv7(), $1, 1, 'sample.png', 'image/png' FROM rows",
+    )
+    .bind(goal)
+    .execute(&pool)
+    .await?;
+    let queued = owner.write("POST", PATH, None, json!({})).await;
+    assert_eq!(queued.status, StatusCode::ACCEPTED, "{}", queued.body);
+    let path = queued.headers[LOCATION].to_str()?;
+    wait_for_export(pool.clone(), storage, &owner, path, "failed").await?;
+    let failed = owner.get(path).await;
+    assert_eq!(failed.body["data"]["failureReason"], "files");
+    let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM backup_exports WHERE id = $1")
+        .bind(Uuid::parse_str(data(&failed.body, "id"))?)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(attempts, 1);
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }
 

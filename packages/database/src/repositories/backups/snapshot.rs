@@ -268,8 +268,11 @@ impl PgBackupRepository {
                 .fetch(&mut *tx);
             while let Some(row) = rows.try_next().await? {
                 count += 1;
-                if count > 100_000 || (name == "attachments" && items.len() >= 256) {
-                    return Err("backup.rows.exceeded".into());
+                if count > 100_000 {
+                    return Err(super::BackupFailure::Records.into());
+                }
+                if name == "attachments" && items.len() >= 256 {
+                    return Err(super::BackupFailure::Files.into());
                 }
                 if name == "attachments" {
                     files.insert(row.try_get("id")?, row.try_get("file_id")?);
@@ -277,7 +280,7 @@ impl PgBackupRepository {
                 let row: String = row.try_get(0)?;
                 remaining = remaining
                     .checked_sub(row.len())
-                    .ok_or("backup.metadata.exceeded")?;
+                    .ok_or(super::BackupFailure::Metadata)?;
                 items.push(row);
             }
             data.insert(name, items);

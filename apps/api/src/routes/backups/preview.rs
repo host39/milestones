@@ -121,8 +121,8 @@ async fn preview(
 /// their options, iterations, task values and planning activity. Full archives
 /// retain deleted activity without restoring deleted content. Unsupported
 /// populated collections reject the entire merge.
-/// Maximum 10,000 rows and 16 MiB of uncompressed data.json,
-/// and 64 KiB per text field. Each file must respect the configured attachment size limit.
+/// Maximum 100,000 rows and 64 MiB of uncompressed data.json.
+/// Each file must respect the configured attachment size limit.
 #[utoipa::path(
     post, path = "/api/v1/backups/merge", tag = "backups", operation_id = "mergeBackup",
     security(("bearerAuth" = [])),

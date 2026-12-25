@@ -36,7 +36,8 @@ pub use crate::repositories::attachments::{
 };
 pub use crate::repositories::audit::{AuditEntry, PgAuditRepository};
 pub use crate::repositories::backups::{
-    Backup, BackupAttempt, PgBackupRepository, PreparedMerge, ReservedMerge, Snapshot,
+    Backup, BackupAttempt, BackupFailure, PgBackupRepository, PreparedMerge, ReservedMerge,
+    Snapshot,
 };
 pub use crate::repositories::changes::{ChangePage, PgChangeRepository, RecordChange};
 pub use crate::repositories::dependencies::PgDependencyRepository;

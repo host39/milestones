@@ -51,6 +51,9 @@ pub struct BackupDto {
     #[schema(required, minimum = 1, maximum = 100)]
     pub selected_projects: Option<i32>,
     pub include_attachments: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub failure_reason: Option<String>,
 }
 
 /// Counts verified from the archive. Tasks exclude subtasks.

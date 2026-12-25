@@ -93,6 +93,7 @@ fn backup(row: Backup) -> Result<BackupDto, HttpError> {
         requested_at: row.requested_at,
         selected_projects: row.selected_projects,
         include_attachments: row.include_attachments,
+        failure_reason: row.failure_reason,
     })
 }
 

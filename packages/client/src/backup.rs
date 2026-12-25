@@ -155,10 +155,12 @@ impl<S: Server> Engine<S> {
             .finish(rows, projects, choice.include_attachments)
             .map_err(failed)?
             .into_inner();
-        // A backup that does not restore is worse than none. One with too many records is only
-        // refused where it is restored.
+        if archive.len() as u64 > MAX_BYTES {
+            return Err(too_large());
+        }
         match merge::plan(Cursor::new(&archive[..]), self.account(), |_, _| Ok(None)) {
-            Ok(_) | Err(PreviewError::Limit) => {}
+            Ok(_) => {}
+            Err(error @ PreviewError::Limit) => return Err(error.into()),
             Err(error) => {
                 tracing::error!(?error, "client.backup.incomplete");
                 return Err(Fault::rule(

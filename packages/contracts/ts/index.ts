@@ -254,9 +254,12 @@ export const backupSchema = z
     requestedAt: z.iso.datetime(),
     selectedProjects: z.int().min(1).max(100).nullable(),
     includeAttachments: z.boolean(),
+    failureReason: z.enum(["files", "records", "metadata", "archive", "restore"]).optional(),
   })
   .refine(
-    (row) => (row.status === "ready") === (row.sizeBytes !== null)
+    (row) =>
+      (row.status === "ready") === (row.sizeBytes !== null) &&
+      (row.failureReason === undefined || row.status === "failed")
   ) satisfies z.ZodType<BackupDto>;
 
 export const backupPreviewSchema = z.strictObject({
