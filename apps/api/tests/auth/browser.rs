@@ -18,6 +18,7 @@ use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
 use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url};
 use serde_json::{Value, json};
+use sqlx::postgres::PgPoolOptions;
 use tokio::sync::oneshot;
 
 use crate::resources::sessions_with_config;
@@ -139,6 +140,56 @@ async fn browser_password_requires_origin_session_and_one_matching_owner() {
             assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
             assert_eq!(response.body["code"], "ACCOUNT_CHANGED");
         }
+    }
+}
+
+#[tokio::test]
+async fn browser_password_requires_two_connections_for_a_vault_enabled_server() {
+    for browser in [false, true] {
+        // The provider uses memory here. The app still has a one-connection pool.
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:test@127.0.0.1:1/test")
+            .expect("one-connection pool");
+        let setup = RandomTokens.issue().0;
+        let settings = AuthConfig::builder()
+            .setup_token(setup.expose())
+            .opaque_setup(Fakes::SETUP)
+            .vault(true)
+            .build()
+            .expect("test config");
+        let router = browser_with(pool, settings, &Fakes::new()).await;
+        let signup = register(&router, setup.expose()).await;
+        let (cookie, token) = session(&signup);
+        let owner = signup.body["data"]["user"]["id"].as_str().expect("id");
+        for path in [PASSWORD_START, PASSWORD_FINISH] {
+            let reply = submit(
+                &router,
+                post(path).header(COOKIE, cookie).header(OWNER, owner),
+                password_start(),
+            )
+            .await;
+            assert_eq!(
+                reply.status,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{}",
+                reply.body
+            );
+            assert_eq!(reply.body["code"], "PASSWORD_CHANGE_UNAVAILABLE");
+        }
+        let create = if browser {
+            post("/web/api/auth/vault").header(COOKIE, cookie)
+        } else {
+            request("POST", "/api/auth/vault").header(AUTHORIZATION, format!("Bearer {token}"))
+        };
+        let (keys, slots) = crate::device::new_vault();
+        let reply = submit(
+            &router,
+            create,
+            json!(keys.create(slots, 1).expect("vault header")),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
     }
 }
 

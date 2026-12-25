@@ -9,6 +9,9 @@ function explain(error: unknown) {
   if (error instanceof AuthError && error.status === 401)
     return "The current password is incorrect.";
   if (error instanceof ApiError) {
+    if (error.code === "PASSWORD_CHANGE_UNAVAILABLE") {
+      return "Password changes are unavailable with this server’s database configuration.";
+    }
     if (error.code === "STEP_UP_REQUIRED") {
       return "Sign out and sign in again with your second factor, then change your password.";
     }

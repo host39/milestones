@@ -25,7 +25,7 @@ pub(crate) struct Changes {
     vault: Option<Arc<VaultService>>,
     encryption: Arc<Encryption>,
     db: DbPool,
-    locks: Semaphore,
+    locks: Option<Semaphore>,
 }
 
 impl Changes {
@@ -37,7 +37,7 @@ impl Changes {
             vault: auth.vault().cloned(),
             encryption,
             db,
-            locks: Semaphore::new(slots as usize),
+            locks: (slots > 0).then(|| Semaphore::new(slots as usize)),
         })
     }
 
@@ -73,7 +73,9 @@ impl Change {
         match request.uri().path() {
             "/api/auth/opaque/password/start" if browser => Some(Self::StartPassword),
             "/api/auth/opaque/password/finish" if browser => Some(Self::FinishPassword),
-            "/api/auth/vault" if changes.vault.is_some() => Some(Self::CreateVault),
+            "/api/auth/vault" if changes.vault.is_some() && changes.locks.is_some() => {
+                Some(Self::CreateVault)
+            }
             _ => None,
         }
     }
@@ -132,10 +134,20 @@ async fn proceed(
             code: "ACCOUNT_CHANGED",
         });
     }
-    if matches!(change, Change::StartPassword) || changes.vault.is_none() {
-        changes.require_no_vault(owner).await?;
-        return Ok(next.run(request).await);
-    }
+    let locks = match (&changes.vault, &changes.locks, change) {
+        (None, _, _) | (_, Some(_), Change::StartPassword) => {
+            changes.require_no_vault(owner).await?;
+            return Ok(next.run(request).await);
+        }
+        (_, Some(locks), _) => locks,
+        _ => {
+            return Err(HttpError::Status {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                message: "Browser password changes require at least two database connections when vaults are enabled.",
+                code: "PASSWORD_CHANGE_UNAVAILABLE",
+            });
+        }
+    };
 
     // Receive the whole request under the deadline before reserving a connection or a lock.
     let (parts, body) = request.into_parts();
@@ -152,7 +164,7 @@ async fn proceed(
             DomainError::validation("Could not read the request body.").into()
         }
     })?;
-    let _slot = changes.locks.try_acquire().map_err(|_| busy())?;
+    let _slot = locks.try_acquire().map_err(|_| busy())?;
     let lock = lock_credentials(&changes.db, owner)
         .await?
         .ok_or_else(busy)?;
