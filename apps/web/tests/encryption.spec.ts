@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { setup } from "./fixtures/order";
-import { test } from "./fixtures/test";
+import { test, unshared } from "./fixtures/test";
 
 const account = "01994860-38b2-7123-8316-78234be12230";
 const memory = `milestones.encryption.${account}`;
@@ -135,14 +135,22 @@ test("a clock warning can be dismissed without blocking planning", async ({ page
   await expect(menu(page)).toBeVisible();
 });
 
-/** Keeps the vault that the page creates. Nothing of the account can be encrypted. */
-async function encryption(page: Page) {
-  await setup(page);
-  const server = {
+/** Browsers of one account share the server, but each has its own keys and cache. */
+async function encryption(
+  page: Page,
+  server = {
     encrypted: false,
+    epoch: 1,
     vault: undefined as { slots: object[] } | undefined,
+    sharing: undefined as object | undefined,
+    plain: [] as object[],
+    records: new Map<string, Change & { seq: number; fileId: null }>(),
+    seq: 0,
+    restoreSeq: undefined as number | undefined,
     sent: [] as string[],
-  };
+  }
+) {
+  await setup(page);
   page.on("request", (request) => server.sent.push(request.postData() ?? ""));
   await page.route("**/web/api/v1/sealed", (route) =>
     route.request().method() === "GET"
@@ -151,8 +159,14 @@ async function encryption(page: Page) {
   );
   await page.route("**/web/api/v1/sealed/**", (route) => route.abort());
   await page.route("**/web/api/auth/vault/next", (route) =>
-    route.fulfill({ json: { data: { epoch: 1 } } })
+    route.fulfill({ json: { data: { epoch: server.epoch } } })
   );
+  await page.route("**/web/api/auth/vault/disable", (route) => {
+    server.vault = undefined;
+    server.sharing = undefined;
+    server.epoch++;
+    return route.fulfill({ status: 204 });
+  });
   await page.route("**/web/api/auth/vault", (route) => {
     const request = route.request();
     if (request.method() === "POST") {
@@ -168,16 +182,23 @@ async function encryption(page: Page) {
   await page.route("**/web/api/auth/vault/retired", (route) =>
     route.fulfill({ json: { items: [], total: 0 } })
   );
-  await page.route("**/web/api/auth/sharing", (route) =>
-    route.request().method() === "PUT"
-      ? route.fulfill({ json: { data: { revision: 1 } } })
-      : route.fulfill({ status: 404, json: { error: "Not found", code: "SHARING_NOT_FOUND" } })
+  await page.route("**/web/api/auth/sharing/groups", (route) =>
+    route.fulfill({ json: { items: [], total: 0 } })
   );
+  await page.route("**/web/api/auth/sharing", (route) => {
+    if (route.request().method() === "PUT") {
+      const { revision, kid, publicKey, sealed, trust } = route.request().postDataJSON();
+      server.sharing = { revision: revision + 1, kid, publicKey, sealed, trust };
+      return route.fulfill({ json: { data: { revision: revision + 1 } } });
+    }
+    return server.sharing
+      ? route.fulfill({ json: { data: server.sharing } })
+      : route.fulfill({ status: 404, json: { error: "Not found", code: "SHARING_NOT_FOUND" } });
+  });
   return server;
 }
 
 async function openSettings(page: Page) {
-  await page.goto("/");
   await menu(page).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Encryption", exact: true }).click();
@@ -186,6 +207,7 @@ async function openSettings(page: Page) {
 
 /** Creates the key and turns encryption on. Answers the recovery key. */
 async function turnOn(page: Page) {
+  await page.goto("/");
   const dialog = await openSettings(page);
   await expect(dialog).toContainText("If you lose every way to unlock, your data is gone.");
   await expect(dialog.getByRole("list")).toContainText("Backups on the server");
@@ -216,33 +238,40 @@ async function createKey(page: Page) {
 type Change = { kind: string; id: string; version: number; content: object | null };
 
 /** Keeps the sealed records of the account. */
-async function sealedRecords(page: Page, server: { encrypted: boolean }) {
-  const records = new Map<string, Change & { seq: number; fileId: null }>();
-  let seq = 0;
-  let restored = false;
+async function sealedRecords(page: Page, server: Awaited<ReturnType<typeof encryption>>) {
+  const { records } = server;
   function save({ kind, id, version, content }: Change) {
-    records.set(`${kind} ${id}`, { kind, id, version, content, fileId: null, seq: ++seq });
+    records.set(`${kind} ${id}`, { kind, id, version, content, fileId: null, seq: ++server.seq });
   }
   await page.route("**/web/api/v1/sealed/**", (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.split("/sealed/")[1];
     const owner = { id: account, name: "Casey Chen", username: "casey" };
+    const restored = server.restoreSeq !== undefined;
     const space = {
       id: account,
       owner,
       target: null,
       role: "owner",
-      seq,
+      seq: server.seq,
       history: restored ? "01994860-38b2-7123-8316-78234be12244" : account,
       previousHistory: restored ? account : null,
-      restoreSeq: 0,
+      restoreSeq: server.restoreSeq ?? 0,
       members: [],
     };
     switch (path) {
       case "plain":
-        return route.fulfill({ json: { data: { fingerprint: "empty", records: [] } } });
+        return route.fulfill({ json: { data: { fingerprint: "fixture", records: server.plain } } });
       case "enable":
+        for (const row of request.postDataJSON().records) save({ ...row, version: 1 });
+        server.plain = [];
         server.encrypted = true;
+        return route.fulfill({ status: 204 });
+      case "disable":
+        server.plain = request.postDataJSON().records;
+        server.encrypted = false;
+        records.clear();
+        server.seq = 0;
         return route.fulfill({ status: 204 });
       case "spaces":
         return route.fulfill({ json: { data: { spaces: [space] } } });
@@ -263,8 +292,8 @@ async function sealedRecords(page: Page, server: { encrypted: boolean }) {
   });
   return () => {
     records.clear();
-    restored = true;
-    seq++;
+    server.restoreSeq = 0;
+    server.seq++;
   };
 }
 
@@ -465,6 +494,71 @@ test("an unavailable invitation inbox does not block encrypted planning", async 
   expect(server.encrypted).toBe(true);
 });
 
+async function unlock(device: Page, recovery: string, projects: string[]) {
+  await device.goto("/");
+  await device.getByRole("button", { name: "Use Your Recovery Key" }).click();
+  await device.getByLabel("Recovery Key", { exact: true }).fill(recovery);
+  await device.getByRole("button", { name: "Unlock", exact: true }).click();
+  await showProjects(device, projects);
+}
+
+async function showProjects(device: Page, projects: string[]) {
+  const section = device.getByRole("button", { name: /^(Expand|Collapse) No Goal$/ });
+  await expect(section).toBeVisible();
+  if (await device.getByRole("button", { name: "Expand No Goal" }).isVisible()) {
+    await section.click();
+  }
+  for (const name of projects) await expect(device.getByRole("link", { name })).toBeVisible();
+}
+
+test("two browsers reload every project after encryption is turned off and on", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  const other = await browser.newPage({ serviceWorkers: "block" });
+  await unshared(other);
+  await encryption(other, server);
+  await sealedRecords(other, server);
+  for (const device of [page, other]) {
+    await device.route(/\/web\/api\/v1\/(?!sealed)/, (route) =>
+      server.encrypted
+        ? route.fulfill({
+            status: 409,
+            json: { error: "The account is encrypted.", code: "ACCOUNT_ENCRYPTED" },
+          })
+        : route.fallback()
+    );
+  }
+  try {
+    const first = await turnOn(page);
+    await createProject(page, "Rhubarb shed");
+    await page.getByRole("link", { name: "Home", exact: true }).click();
+    await createProject(page, "Apple orchard");
+    await unlock(other, first.recovery, ["Rhubarb shed", "Apple orchard"]);
+    expect((await cacheCounts(other))[1]).toBeGreaterThan(1);
+
+    const dialog = await openSettings(page);
+    await dialog.getByRole("button", { name: "Turn Off", exact: true }).click();
+    await dialog.getByRole("button", { name: "Turn Off Encryption" }).click();
+    await expect(dialog).toHaveCount(0);
+    await other.reload();
+    await other.getByRole("button", { name: "I Turned It Off" }).click();
+    await expect(menu(other)).toBeVisible();
+    expect(await cacheCounts(other)).toEqual([0, 0]);
+
+    const second = await turnOn(page);
+    await createProject(page, "Pond");
+    for (const device of [page, other]) {
+      await unlock(device, second.recovery, ["Rhubarb shed", "Apple orchard", "Pond"]);
+    }
+  } finally {
+    await other.close();
+  }
+});
+
 test("an encrypted project keeps its name out of the tab title", async ({ page }) => {
   const server = await encryption(page);
   await sealedRecords(page, server);
@@ -473,9 +567,7 @@ test("an encrypted project keeps its name out of the tab title", async ({ page }
   await expect(page).toHaveTitle("Milestones");
 });
 
-test("reviewing an earlier private copy keeps it until explicit confirmation", async ({ page }) => {
-  const server = await encryption(page);
-  const restore = await sealedRecords(page, server);
+async function cursors(page: Page) {
   await page.addInitScript(() => {
     Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
     class Stream extends EventTarget {
@@ -492,11 +584,17 @@ test("reviewing an earlier private copy keeps it until explicit confirmation", a
     }
     Object.defineProperty(window, "EventSource", { value: Stream });
   });
-  const notify = (detail: string) =>
+  return (detail: string) =>
     page.evaluate(
       (detail) => window.dispatchEvent(new CustomEvent("test-cursor", { detail })),
       detail
     );
+}
+
+test("reviewing an earlier private copy keeps it until explicit confirmation", async ({ page }) => {
+  const server = await encryption(page);
+  const restore = await sealedRecords(page, server);
+  const notify = await cursors(page);
   await turnOn(page);
   await createProject(page, "Rhubarb shed");
   await page.getByRole("link", { name: "Home", exact: true }).click();
@@ -525,6 +623,82 @@ test("reviewing an earlier private copy keeps it until explicit confirmation", a
   await expect(button("Recover Earlier Copy")).toHaveCount(0);
   await expect.poll(async () => (await cacheCounts(page))[1]).toBe(0);
   expect(server.sent.some((body) => body.includes("Rhubarb shed"))).toBe(false);
+});
+
+/** Compare the sealed records themselves. A tab may renew the lease on the metadata row. */
+function cachedRecords(page: Page) {
+  return page.evaluate(
+    () =>
+      new Promise<string[]>((resolve, reject) => {
+        const request = indexedDB.open("milestones-encryption", 1);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const rows = db.transaction("records").objectStore("records").getAll();
+          rows.onerror = () => reject(rows.error);
+          rows.onsuccess = () => resolve(rows.result.flatMap((row) => row.record ?? []));
+          db.close();
+        };
+      })
+  );
+}
+
+test("two tabs show restored projects while one reviews the earlier copy", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(120_000);
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  const other = await context.newPage();
+  await encryption(other, server);
+  await sealedRecords(other, server);
+  const refresh = await cursors(page);
+  const refreshOther = await cursors(other);
+  const { recovery } = await turnOn(page);
+  const add = async (title: string) => {
+    await createProject(page, title);
+    await page.getByRole("link", { name: "Home", exact: true }).click();
+  };
+  await add("Rhubarb shed");
+  const checkpoint = server.seq;
+  await add("Apple orchard");
+  const current = new Map(server.records);
+  const position = server.seq;
+  await add("Earlier pond");
+  await refresh("1");
+  await expect.poll(() => cachedRecords(page)).toHaveLength(server.records.size);
+  const projects = ["Rhubarb shed", "Apple orchard"];
+  await unlock(other, recovery, [...projects, "Earlier pond"]);
+  const previous = await cachedRecords(other);
+  expect(previous).toHaveLength(server.records.size);
+
+  // The restored history includes the first project and a subsequent write of the second.
+  server.restoreSeq = checkpoint;
+  server.seq = position;
+  server.records.clear();
+  for (const [key, row] of current) server.records.set(key, row);
+  const review = (tab: Page) => tab.getByRole("button", { name: "Recover Earlier Copy" });
+  await refresh("2");
+  await review(page).click();
+  await refreshOther("1");
+  await review(other).click();
+  await other.getByRole("button", { name: "Keep Both for Now" }).click();
+  for (const tab of [page, other]) {
+    await showProjects(tab, projects);
+    await expect(tab.getByRole("link", { name: "Earlier pond" })).toHaveCount(0);
+  }
+  expect(await cachedRecords(page)).toEqual(previous);
+
+  // Reading the current history again in the other tab must leave this review usable.
+  await unlock(other, recovery, projects);
+  await expect(review(other)).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download Earlier ZIP" }).click();
+  const zip = await download;
+  expect((await readFile(await zip.path())).includes("Earlier pond")).toBe(true);
+  await page.getByRole("button", { name: "Keep Both for Now" }).click();
+  expect(await cachedRecords(other)).toEqual(previous);
 });
 
 test("an encrypted account writes and restores its backups on the device", async ({ page }) => {
