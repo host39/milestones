@@ -311,7 +311,7 @@ impl Store {
             for view in views {
                 data.views.set(view.view.id(), view);
             }
-            Ok(changed)
+            Ok(data.detach_crossed_projects(owner)? || changed)
         })
     }
 }

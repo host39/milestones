@@ -27,19 +27,49 @@ impl Data {
             .map(|row| row.id())
             .collect();
         for id in linked {
-            let Some(row) = self.projects.edit(id) else {
-                continue;
-            };
-            let record = advance(row.header.record(), edit.at)?;
-            row.header = ProjectHeader::restore(
-                record,
-                None,
-                row.header.fields().clone(),
-                row.header.status(),
-            )?;
-            self.log(&record, edit.actor, &["goalId"]);
+            self.detach_project(id, edit.actor, edit.at)?;
         }
         Ok(())
+    }
+
+    fn detach_project(&mut self, id: Uuid, actor: Uuid, at: Timestamp) -> DomainResult<()> {
+        let Some(row) = self.projects.edit(id) else {
+            return Ok(());
+        };
+        let record = advance(row.header.record(), at)?;
+        row.header = ProjectHeader::restore(
+            record,
+            None,
+            row.header.fields().clone(),
+            row.header.status(),
+        )?;
+        self.log(&record, actor, &["goalId"]);
+        Ok(())
+    }
+
+    /// Apply the usual detach to a project that arrived after its goal was deleted.
+    pub fn detach_crossed_projects(&mut self, owner: Uuid) -> DomainResult<bool> {
+        let crossed: Vec<_> = self
+            .projects
+            .iter()
+            .filter_map(|(id, row)| {
+                if row.id() != id
+                    || !is_live(row.record(), owner)
+                    || row.record().revision() == i64::MAX
+                {
+                    return None;
+                }
+                let goal = row.header.goal_id()?;
+                let record = self.goals.get(goal)?.record();
+                let deleted_at = record.deleted_at()?;
+                (record.owner() == owner && record.id() == goal).then_some((id, deleted_at))
+            })
+            .collect();
+        let changed = !crossed.is_empty();
+        for (project, at) in crossed {
+            self.detach_project(project, owner, at)?;
+        }
+        Ok(changed)
     }
 }
 
