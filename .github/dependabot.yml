@@ -1,3 +1,5 @@
+# No release wait before 1.0.0, see docs/dependency-updates.md. Without the zeros
+# Dependabot waits three days.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -5,7 +7,7 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
+      default-days: 0
     groups:
       dev-dependencies:
         dependency-type: development
@@ -18,7 +20,7 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
+      default-days: 0
     groups:
       rust-dependencies:
         patterns:
@@ -29,7 +31,7 @@ updates:
     schedule:
       interval: monthly
     cooldown:
-      default-days: 7
+      default-days: 0
 
   # Image digests: the API's build stage and the local Postgres. The Postgres service in
   # `.github/workflows/code-quality.yml` follows `docker-compose.yml` by hand.
@@ -38,7 +40,7 @@ updates:
     schedule:
       interval: monthly
     cooldown:
-      default-days: 7
+      default-days: 0
 
   - package-ecosystem: docker-compose
     directories:
@@ -47,4 +49,4 @@ updates:
     schedule:
       interval: monthly
     cooldown:
-      default-days: 7
+      default-days: 0
