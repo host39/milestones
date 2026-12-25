@@ -10,6 +10,7 @@ mod assistant;
 mod attachments;
 mod backup;
 mod cascade;
+mod conflicts;
 mod dependencies;
 mod fields;
 mod filter;

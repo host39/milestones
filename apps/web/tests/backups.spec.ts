@@ -438,6 +438,18 @@ test("oversized preview metadata cannot enable a merge", async ({ page }) => {
   await expect(button(page, "Merge Backup")).toHaveCount(0);
 });
 
+test("incomplete backups identify omissions and allow only merging", async ({ page }) => {
+  const missing = "1 missing (project), first ID 01994860-38b2-7123-8316-78234be12231";
+  await page.route(`${root}/preview`, (route) =>
+    route.fulfill({ json: { data: { ...counts, omissions: [missing] } } })
+  );
+  await select(page);
+  await button(page, "Preview Backup").click();
+  await expect(page.getByRole("alert")).toContainText(missing);
+  await expect(page.getByLabel("Replace All Planning Data")).toHaveCount(0);
+  await expect(button(page, "Merge Backup")).toBeVisible();
+});
+
 test("only a full preview and explicit confirmation can replace an account", async ({ page }) => {
   const replacementToken = "f".repeat(64);
   await page.route(`${root}/preview`, (route) =>

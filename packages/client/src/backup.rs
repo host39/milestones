@@ -149,6 +149,7 @@ fn summary(preview: Preview, replacement_token: Option<String>) -> BackupPreview
         tasks: preview.tasks,
         subtasks: preview.subtasks,
         attachments: preview.attachments,
+        omissions: preview.omissions,
         replacement_token,
     }
 }
@@ -182,6 +183,9 @@ impl<S: Server> Engine<S> {
         let mut rows = backup.rows;
         let attachments = rows.remove("attachments").unwrap_or_default();
         let mut writer = Writer::new(Cursor::new(Vec::with_capacity(size as usize)));
+        for (kind, id) in state.backup_omissions() {
+            writer.omit(kind, id);
+        }
         for (item, row) in backup.files.iter().zip(attachments) {
             let file = self.read_attachment(item).await?;
             writer.attach(&row, &file[..]).map_err(failed)?;

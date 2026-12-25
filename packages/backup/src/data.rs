@@ -587,7 +587,10 @@ pub(super) fn check<'a>(
         tasks: counts["tasks"] - state.subtasks,
         subtasks: state.subtasks,
         attachments: counts["attachments"],
-        full_digest: (manifest.projects.is_none() && manifest.include_attachments)
-            .then(|| manifest.data.sha256.clone()),
+        omissions: manifest.omissions(),
+        full_digest: (manifest.projects.is_none()
+            && manifest.include_attachments
+            && manifest.omissions.is_empty())
+        .then(|| manifest.data.sha256.clone()),
     })
 }

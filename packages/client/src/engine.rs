@@ -166,7 +166,18 @@ impl<S: Server> Engine<S> {
         state.refresh_keys(&api).await?;
         state.pull(&api, &self.store).await?;
         state.send_again(&api, &self.store).await?;
-        state.settle(&api, &self.store).await
+        if state.settle(&api, &self.store).await? {
+            return Ok(true);
+        }
+        // A guest or an incomplete device cannot decide what belongs in the owner's graph.
+        if !state.went_back
+            && state.closed.is_empty()
+            && state.unreadable().next().is_none()
+            && self.store.reconcile_links(self.account)?
+        {
+            state.push(&api, &self.store, Upload::Whole).await?;
+        }
+        Ok(false)
     }
 
     fn undo(&self, state: &mut State, fault: &Fault) {

@@ -56,7 +56,11 @@ test("backup status and preview reject inconsistent metadata", () => {
     attachments: 1,
   };
   assert.deepEqual(backupPreviewSchema.parse(preview), preview);
+  const partial = { ...preview, omissions: [`1 missing (project), first ID ${id}`] };
+  assert.deepEqual(backupPreviewSchema.parse(partial), partial);
   for (const change of [
+    { omissions: [] },
+    { omissions: partial.omissions, replacementToken: "a".repeat(64) },
     { version: 2 },
     { goals: -1 },
     { replacementToken: "REPLACE" },

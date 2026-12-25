@@ -112,6 +112,7 @@ export type BackupPreview = {
   tasks: number;
   subtasks: number;
   attachments: number;
+  omissions?: string[];
   replacementToken?: string;
 };
 

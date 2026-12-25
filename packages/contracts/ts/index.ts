@@ -262,19 +262,24 @@ export const backupSchema = z
       (row.failureReason === undefined || row.status === "failed")
   ) satisfies z.ZodType<BackupDto>;
 
-export const backupPreviewSchema = z.strictObject({
-  version: z.literal(1),
-  createdAt: z.iso.datetime({ offset: true }),
-  projects: z.uint32(),
-  goals: z.uint32(),
-  tasks: z.uint32(),
-  subtasks: z.uint32(),
-  attachments: z.uint32(),
-  replacementToken: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
-}) satisfies z.ZodType<BackupPreviewDto>;
+export const backupPreviewSchema = z
+  .strictObject({
+    version: z.literal(1),
+    createdAt: z.iso.datetime({ offset: true }),
+    projects: z.uint32(),
+    goals: z.uint32(),
+    tasks: z.uint32(),
+    subtasks: z.uint32(),
+    attachments: z.uint32(),
+    omissions: z.array(z.string().min(1).max(128)).min(1).max(14).optional(),
+    replacementToken: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+  })
+  .refine(
+    (value) => !value.omissions || !value.replacementToken
+  ) satisfies z.ZodType<BackupPreviewDto>;
 
 const assistantText = (limit: number) =>
   z

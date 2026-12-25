@@ -415,6 +415,7 @@ fn summary(
             tasks: result.tasks,
             subtasks: result.subtasks,
             attachments: result.attachments,
+            omissions: result.omissions,
             replacement_token,
         },
     })
