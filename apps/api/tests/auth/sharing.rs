@@ -3,9 +3,11 @@ use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use milestones_database::DbPool;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::projects::COLLECTION;
 use crate::resources::{Client, FIRST, failure, sessions};
+use crate::sealed::Device;
 use crate::{Reply, data, read, register, unauthorized};
 
 const GOALS: &str = "/api/v1/goals";
@@ -74,6 +76,65 @@ async fn create(
 async fn tag(client: &Client<'_>, path: &str) -> String {
     let reply = client.get(path).await;
     reply.headers[ETAG].to_str().expect("ETag").to_owned()
+}
+
+/// Reproduce an installation where the former deletion path kept the grant.
+pub async fn stale_member(pool: &DbPool, project: &str, member: &Value) {
+    let rows = sqlx::query(
+        "INSERT INTO members (owner_id, record_id, kind, account_id, role, invited_as, accepted_at)
+         SELECT owner_id, id, kind, $2, 'editor', 'root', now() FROM records
+         WHERE id = $1 AND deleted_at IS NOT NULL",
+    )
+    .bind(Uuid::parse_str(project.rsplit('/').next().unwrap()).unwrap())
+    .bind(Uuid::parse_str(account(member)).unwrap())
+    .execute(pool)
+    .await
+    .expect("legacy grant");
+    assert_eq!(rows.rows_affected(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn deleting_shared_records_ends_access_and_allows_encryption(pool: DbPool) {
+    let (router, user, root) = sessions(pool.clone()).await;
+    register(&router, "observer", None).await;
+    let owner = Device::new(&router, &user).await;
+    let member = Device::new(&router, &root).await;
+    let (writer, reader) = (&owner.client, &member.client);
+    let goal_id = crate::projects::goal(writer).await;
+    let goal = format!("{GOALS}/{goal_id}");
+    let direct = crate::projects::create(writer, &goal_id).await;
+    let inherited = crate::projects::create(writer, &goal_id).await;
+    join(writer, reader, &goal, "root", "viewer").await;
+    join(writer, reader, &direct, "root", "editor").await;
+    assert_eq!(reader.get(&inherited).await.status, StatusCode::OK);
+    for path in [&goal, &direct] {
+        done(&invite(writer, path, "observer", "viewer").await);
+        let revision = tag(writer, path).await;
+        done(
+            &writer
+                .write("DELETE", path, Some(&revision), Value::Null)
+                .await,
+        );
+        missing(&reader.get(path).await);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM members WHERE record_id=$1")
+            .bind(Uuid::parse_str(path.rsplit('/').next().unwrap()).unwrap())
+            .fetch_one(&pool)
+            .await
+            .expect("sharing removed");
+        assert_eq!(count, 0);
+        if path == &goal {
+            missing(&reader.get(&inherited).await);
+            assert_eq!(reader.get(&direct).await.status, StatusCode::OK);
+        }
+    }
+
+    stale_member(&pool, &direct, &root).await;
+    let before = reader.get("/api/v1/changes").await.body;
+    crate::tasks::project(writer).await;
+    assert_eq!(reader.get("/api/v1/changes").await.body, before);
+    member.turn_on().await;
+    owner.turn_on().await;
 }
 
 #[sqlx::test(migrations = false)]

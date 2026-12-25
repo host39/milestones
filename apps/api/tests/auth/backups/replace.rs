@@ -55,6 +55,44 @@ pub(super) fn rows(bytes: &[u8]) -> Result<Value, BoxError> {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn restoring_a_deleted_project_never_revives_legacy_grants(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let former = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let project = crate::tasks::project(&owner).await;
+    crate::sharing::join(&owner, &former, &project, "root", "editor").await;
+    let archive = export(&pool, &storage, &owner, json!({})).await?;
+    let removed = owner
+        .write("DELETE", &project, Some(FIRST), Value::Null)
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    crate::sharing::stale_member(&pool, &project, &admin).await;
+    let additive = crate::backups::merge::merge(&owner, &archive).await;
+    assert_eq!(additive.status, StatusCode::CONFLICT);
+    assert_eq!(former.get(&project).await.status, StatusCode::NOT_FOUND);
+    let token = preview(&owner, &archive).await;
+    let replaced = submit(&owner, "replace", &archive, Some(&token)).await;
+    assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.body);
+    assert_eq!(owner.get(&project).await.status, StatusCode::OK);
+    assert_eq!(former.get(&project).await.status, StatusCode::NOT_FOUND);
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn replace_requires_current_full_preview_and_rolls_back_files(
     pool: DbPool,
 ) -> Result<(), BoxError> {

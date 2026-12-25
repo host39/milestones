@@ -19,6 +19,7 @@ use crate::repositories::goals::row::GoalRow;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
+use crate::repositories::sharing::end_sharing;
 
 const INSERT_RECORD: &str = "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
     VALUES ($1, $2, 'goal', $3, $3)";
@@ -241,6 +242,7 @@ impl GoalRepository for PgGoalRepository {
             return Err(stale());
         }
         if record.is_deleted() {
+            end_sharing(&mut transaction, edit.owner, edit.id).await?;
             transaction.delete_attachments(edit, edit.id, None).await?;
             let advanced = sqlx::query(ADVANCE_PROJECTS)
                 .bind(edit.at.as_microsecond())

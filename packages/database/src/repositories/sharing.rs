@@ -63,9 +63,12 @@ const MEMBERS: &str = concat!(
      ) people ORDER BY created_at, account_id"
 );
 
+// A concurrent tombstone must see this grant or finish first and exclude the invitation.
+// FOR KEY SHARE would allow the non-key update of deleted_at.
 const INVITE: &str = "INSERT INTO members (owner_id, record_id, kind, account_id, role, invited_as)
      SELECT owner_id, id, kind, $4, $5, $6 FROM records
      WHERE owner_id = $1 AND id = $2 AND kind = $3 AND deleted_at IS NULL
+     FOR SHARE
      ON CONFLICT (record_id, account_id) DO NOTHING";
 
 const SET_ROLE: &str =
@@ -101,6 +104,22 @@ const DECLINE: &str =
 
 fn failed(error: sqlx::Error) -> DomainError {
     DomainError::internal("database.sharing.failed", error)
+}
+
+/// Called after tombstoning a goal or project. The record stays for sync, so its
+/// foreign key alone would leave both accepted members and pending invitations.
+pub(super) async fn end_sharing(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    record: Uuid,
+) -> DomainResult<()> {
+    sqlx::query("DELETE FROM members WHERE owner_id = $1 AND record_id = $2")
+        .bind(owner)
+        .bind(record)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+    Ok(())
 }
 
 async fn notify(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> DomainResult<()> {
