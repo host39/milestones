@@ -519,7 +519,8 @@ impl State {
             return Ok(Ok(keys));
         }
         let space = held.info.id;
-        if !self.unknown.insert((space, kid.to_owned())) {
+        let lookup = (space, kid.to_owned());
+        if self.unknown.contains(&lookup) {
             return Ok(Err(VaultError::OtherKey));
         }
         if held.is_shared() {
@@ -531,7 +532,11 @@ impl State {
         } else {
             self.require_current_key(api).await?;
         }
-        Ok(held.key(self, kid))
+        let key = held.key(self, kid);
+        if matches!(key, Err(VaultError::OtherKey)) {
+            self.unknown.insert(lookup);
+        }
+        Ok(key)
     }
 
     async fn open_page<S: Server>(
@@ -725,7 +730,7 @@ impl State {
         store: &Store,
         upload: Upload,
     ) -> Result<(), Fault> {
-        let mut outgoing = self.outgoing(store);
+        let mut outgoing = self.outgoing(store)?;
         // A record that moves is added first, so that it is never missing on the server. A project
         // leaves its old space before its tasks do: without it, nobody shows the rest.
         outgoing.sort_by_key(|change| (!change.keep, change.key.0 != RecordKind::Project.as_str()));
@@ -811,7 +816,7 @@ impl State {
         }
     }
 
-    fn outgoing(&self, store: &Store) -> Vec<Outgoing> {
+    fn outgoing(&self, store: &Store) -> Result<Vec<Outgoing>, Fault> {
         let shares = self
             .spaces
             .values()
@@ -840,6 +845,19 @@ impl State {
             let is_dirty = dirty.contains(&key);
             for (id, held) in &self.spaces {
                 let wanted = homes.contains(id);
+                if held.live(&key).is_some_and(|kept| !kept.usable) {
+                    if is_dirty
+                        && (wanted
+                            || homes.is_empty()
+                                && store.belongs(key.0, key.1, *id, held.info.owner.id))
+                    {
+                        return Err(Fault::rule(
+                            "This device could not read the latest version. Try again after it syncs.",
+                            "ENCRYPTED_RECORD_UNREADABLE",
+                        ));
+                    }
+                    continue;
+                }
                 let live = held.live(&key).is_some_and(|kept| kept.usable || ends(id));
                 let owns = held.info.role == RoleDto::Owner;
                 let differs = if wanted { is_dirty || !live } else { live };
@@ -857,7 +875,7 @@ impl State {
             let owns = shares && held.info.role == RoleDto::Owner;
             let gone = held.records.iter().filter(|(key, kept)| {
                 kept.kid.is_some()
-                    && (kept.usable || self.ending.contains(id))
+                    && kept.usable
                     && !seen.contains(*key)
                     && (owns || dirty.contains(*key))
             });
@@ -867,7 +885,7 @@ impl State {
                 keep: false,
             }));
         }
-        outgoing
+        Ok(outgoing)
     }
 
     fn seal(&self, store: &Store, change: &Outgoing) -> Result<Option<SealedChangeDto>, Fault> {
