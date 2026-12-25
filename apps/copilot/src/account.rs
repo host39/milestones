@@ -2,7 +2,7 @@ use copilot_plugin::{read, read_secret, write, write_secret};
 use milestones_client::{Engine, Fault, Me, Memory, Seen, unlock_slots};
 use rsauth::base64url::{decode, encode};
 use rsauth::opaque::Login;
-use rsauth::vault::{Access, Header, Keys, RecoveryKey, Secret, SlotKind, VaultError};
+use rsauth::vault::{Header, Keys, RecoveryKey, Secret, SlotKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -127,9 +127,6 @@ impl Session {
         };
         let device = if let Some(typed) = typed {
             let header = header(origin, &profile.token).await?;
-            if header.access() != Access::OnlyMyDevices {
-                return Err(VaultError::Unproven.into());
-            }
             let epoch = seen.as_ref().and_then(|seen| seen.memory.seen());
             let keys = RecoveryKey::parse(&typed)
                 .and_then(|recovery| {
