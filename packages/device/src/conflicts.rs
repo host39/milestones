@@ -1,16 +1,19 @@
-//! Rules for independent links that two devices can create without touching a common record.
-//! Work from the owner's complete graph. Guests may see only one end of a dependency.
+//! Repairs for crossed edits in separate records using the owner's complete planning graph.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use milestones_core::{DependencyId, DomainResult, Edit, LabelAssignment, Record};
+use milestones_core::{
+    DependencyId, DomainResult, Edit, FieldType, FieldValue, LabelAssignment, Record, WipLane,
+    stale,
+};
 use uuid::Uuid;
 
-use crate::store::{Data, Store};
+use crate::rows::{ViewRow, WorkRow};
+use crate::store::{Data, Store, advance, is_live};
+use crate::work::with_record;
 
-/// Link removals have no separate history entry. Reuse the link timestamp so two devices
-/// that see the same conflict produce the same tombstone, including its revision and time.
-fn removal(record: &Record) -> Edit {
+/// Keep the edit time repeatable across devices that see the same record.
+fn observed_edit(record: &Record) -> Edit {
     Edit {
         id: record.id(),
         owner: record.owner(),
@@ -57,7 +60,7 @@ impl Data {
             if remove || scope != link.scope() {
                 let mut next = LabelAssignment::new(*link.record(), scope, link.label_id());
                 if remove {
-                    next.delete(removal(link.record()))?;
+                    next.delete(observed_edit(link.record()))?;
                 }
                 changes.push(next);
             }
@@ -110,10 +113,174 @@ fn crossed_dependencies(
     remove
 }
 
+/// Live choice references the owner saw on this device before receiving a newer field.
+#[derive(Default)]
+pub struct ObservedOptions(BTreeMap<(Uuid, Uuid, Uuid), i64>);
+
+impl Data {
+    fn observe_option(
+        &self,
+        observed: &mut ObservedOptions,
+        owner: Uuid,
+        project: Uuid,
+        field: Uuid,
+        option: Uuid,
+    ) {
+        if let Some(row) = self.live_field(owner, project, field)
+            && row.field.id() == field
+            && row.field.field_type() == FieldType::SingleSelect
+            && row.has_option(option)
+        {
+            observed
+                .0
+                .insert((project, field, option), row.record().revision());
+        }
+    }
+
+    fn option_retired(
+        &self,
+        observed: &ObservedOptions,
+        owner: Uuid,
+        project: Uuid,
+        field: Uuid,
+        option: Uuid,
+    ) -> bool {
+        self.live_field(owner, project, field).is_some_and(|row| {
+            row.field.id() == field
+                && row.field.field_type() == FieldType::SingleSelect
+                && !row.has_option(option)
+                && (observed
+                    .0
+                    .get(&(project, field, option))
+                    .is_some_and(|revision| row.record().revision() > *revision)
+                    || row.retired.iter().any(|retired| retired.id == option))
+        })
+    }
+
+    fn crossed_task_options(
+        &self,
+        owner: Uuid,
+        observed: &ObservedOptions,
+    ) -> DomainResult<Vec<WorkRow>> {
+        let mut changes = Vec::new();
+        for (id, task) in self.work.iter() {
+            if task.id() != id || !task.is_task() || !repairable(task.record(), owner) {
+                continue;
+            }
+            let project = task.parent.project_id();
+            let retired: Vec<_> = task
+                .values
+                .iter()
+                .filter_map(|(&field, value)| {
+                    let FieldValue::SingleSelect(option) = value else {
+                        return None;
+                    };
+                    self.option_retired(observed, owner, project, field, *option)
+                        .then_some(field)
+                })
+                .collect();
+            if !retired.is_empty() {
+                let mut next = task.clone();
+                let record = advance(task.record(), task.record().updated_at())?;
+                next.item = with_record(&task.item, record)?;
+                for field in retired {
+                    next.values.remove(&field);
+                }
+                changes.push(next);
+            }
+        }
+        Ok(changes)
+    }
+
+    fn crossed_limit_options(
+        &self,
+        owner: Uuid,
+        observed: &ObservedOptions,
+    ) -> DomainResult<Vec<ViewRow>> {
+        let mut changes = Vec::new();
+        for (id, row) in self.views.iter() {
+            if row.view.id() != id || !repairable(row.record(), owner) {
+                continue;
+            }
+            let Some(field) = row.view.board_column_field_id() else {
+                continue;
+            };
+            let project = row.view.project_id();
+            let limits: Vec<_> = row
+                .limits
+                .iter()
+                .copied()
+                .filter(|limit| {
+                    !matches!(limit.lane, WipLane::SingleSelect(option)
+                    if self.option_retired(observed, owner, project, field, option))
+                })
+                .collect();
+            if limits.len() != row.limits.len() {
+                let mut view = row.view.clone();
+                view.advance_revision(observed_edit(row.record()))?;
+                changes.push(ViewRow { view, limits });
+            }
+        }
+        Ok(changes)
+    }
+}
+
+fn repairable(record: &Record, owner: Uuid) -> bool {
+    is_live(record, owner) && record.revision() < i64::MAX
+}
+
 impl Store {
-    /// Stage only changes to this account's own links. The caller either persists them together
-    /// or reverts the entire repair on rejection and reads the new versions.
-    pub fn reconcile_links(&self, owner: Uuid) -> DomainResult<bool> {
+    /// Evidence stays in memory on the device. Only choices referenced by live work or limits
+    /// are needed, and a fresh device starts without these observations.
+    pub fn observed_options(&self, owner: Uuid) -> ObservedOptions {
+        self.read(|data| {
+            let mut observed = ObservedOptions::default();
+            for work in data
+                .work
+                .values()
+                .filter(|work| work.is_task() && is_live(work.record(), owner))
+            {
+                for (&field, value) in &work.values {
+                    if let FieldValue::SingleSelect(option) = value {
+                        data.observe_option(
+                            &mut observed,
+                            owner,
+                            work.parent.project_id(),
+                            field,
+                            *option,
+                        );
+                    }
+                }
+            }
+            for row in data
+                .views
+                .values()
+                .filter(|row| is_live(row.record(), owner))
+            {
+                if let Some(field) = row.view.board_column_field_id() {
+                    for limit in &row.limits {
+                        if let WipLane::SingleSelect(option) = limit.lane {
+                            data.observe_option(
+                                &mut observed,
+                                owner,
+                                row.view.project_id(),
+                                field,
+                                option,
+                            );
+                        }
+                    }
+                }
+            }
+            observed
+        })
+    }
+
+    /// The caller persists these owner-scoped changes together or reverts them on rejection.
+    pub fn reconcile_crossed_edits(
+        &self,
+        owner: Uuid,
+        observed: &ObservedOptions,
+    ) -> DomainResult<bool> {
         self.write(|data| {
             let assignments = data.crossed_assignments(owner)?;
             let edges = data
@@ -124,14 +291,26 @@ impl Store {
                 })
                 .map(|edge| (edge.id(), edge.blocker(), edge.blocked()));
             let removed = crossed_dependencies(edges);
-            let changed = !assignments.is_empty() || !removed.is_empty();
+            let work = data.crossed_task_options(owner, observed)?;
+            let views = data.crossed_limit_options(owner, observed)?;
+            let changed = !assignments.is_empty()
+                || !removed.is_empty()
+                || !work.is_empty()
+                || !views.is_empty();
             for link in assignments {
                 data.assignments.set(link.id(), link);
             }
             for id in removed {
                 if let Some(edge) = data.dependencies.edit(id) {
-                    edge.delete(removal(edge.record()))?;
+                    edge.delete(observed_edit(edge.record()))?;
                 }
+            }
+            for task in work {
+                data.log(task.record(), owner, &["customFields"]);
+                data.work.set(task.id(), task);
+            }
+            for view in views {
+                data.views.set(view.view.id(), view);
             }
             Ok(changed)
         })

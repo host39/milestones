@@ -42,6 +42,7 @@ use milestones_planning::Planning;
 use milestones_planning::attachments::Attachments;
 
 pub use crate::backup::{Backup, NewFile};
+pub use crate::conflicts::ObservedOptions;
 use crate::outside::{NoTaskies, ServerRemoves};
 pub use crate::store::{Change, Store};
 
