@@ -80,15 +80,14 @@ pub struct SpaceInvitationDto {
     pub target: SpaceTargetDto,
     pub owner: PersonDto,
     pub role: RoleDto,
-    /// The goal or project itself, once the owner's device gave the account the key.
-    pub record: Option<SealedRecordDto>,
+    /// Only the title, when available. The recipient can decline without opening it.
+    pub title: Option<EnvelopeDto>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SpacesDto {
     pub spaces: Vec<SpaceDto>,
-    pub invitations: Vec<SpaceInvitationDto>,
 }
 
 /// Ciphertext in base64url and the ID of the key that opens it.
@@ -150,6 +149,8 @@ pub struct InviteToSpaceRequest {
     pub role: RoleDto,
     /// What the owner typed.
     pub invited_as: String,
+    /// Separately sealed title, at most 960 base64url bytes.
+    pub title: Option<EnvelopeDto>,
 }
 
 /// Authors of comments and changes who are not in the goal or project any more.

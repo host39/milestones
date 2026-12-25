@@ -1056,6 +1056,101 @@ async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: Db
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
+    let (router, user, root) = sessions(pool.clone()).await;
+    let third = register(&router, "observer", None).await;
+    let owner = Device::new(&router, &user).await;
+    let member = Device::new(&router, &root).await;
+    let other = Device::new(&router, &third).await;
+    owner.turn_on().await;
+    member.turn_on().await;
+    other.turn_on().await;
+    let owner_id = Uuid::parse_str(&owner.account).expect("owner");
+    let recipient = Uuid::parse_str(&member.account).expect("recipient");
+    // Opaque large rows. Reading an invitation must never touch these records.
+    let spaces: Vec<Uuid> = sqlx::query_scalar(
+        "WITH added AS (
+           INSERT INTO sealed_spaces (id, owner_id, kind, record_id, seq)
+           SELECT uuidv7(), $1, 'project', uuidv7(), 1 FROM generate_series(1,30)
+           RETURNING id, record_id
+         )
+         INSERT INTO sealed_records (space_id, kind, id, version, seq, kid, sealed)
+         SELECT id, 'project', record_id, 1, 1, repeat('A',22), repeat('B',2097152) FROM added
+         RETURNING space_id",
+    )
+    .bind(owner_id)
+    .fetch_all(&pool)
+    .await
+    .expect("large projects");
+    let mut offer = json!({
+        "accountId":recipient,"role":"viewer","invitedAs":"root",
+        "title":{"kid":"A".repeat(22),"sealed":"C".repeat(960)}
+    });
+    for (index, space) in spaces.iter().enumerate() {
+        let path = format!("{SEALED}/spaces/{space}/members");
+        let reply = owner.client.write("POST", &path, None, offer.clone()).await;
+        if index < 20 {
+            done(&reply);
+        } else {
+            failure(&reply, StatusCode::TOO_MANY_REQUESTS, "INVITE_RATE_LIMITED");
+        }
+    }
+    let path = format!("{SEALED}/invitations");
+    let received = member.client.get(&path).await;
+    assert_eq!(received.body["total"], 20);
+    assert!(serde_json::to_vec(&received.body).expect("json").len() < 100 * 1024);
+    assert!(member.spaces().await.get("invitations").is_none());
+    // Older accounts may have more invitations than the limit. Serve the oldest
+    // first so answering one makes room to see the next.
+    sqlx::query(
+        "WITH old AS (
+           INSERT INTO sealed_spaces (owner_id, id, kind, record_id)
+           SELECT $1, uuidv7(), 'goal', uuidv7() FROM generate_series(1,13) RETURNING id
+         )
+         INSERT INTO sealed_members(space_id,account_id,role,invited_as)
+         SELECT id, $2, 'viewer', 'root' FROM old",
+    )
+    .bind(owner_id)
+    .bind(recipient)
+    .execute(&pool)
+    .await
+    .expect("legacy invitations");
+    let space: Uuid = sqlx::query_scalar(
+        "INSERT INTO sealed_spaces(owner_id,id,kind,record_id)
+         VALUES ($1,uuidv7(),'goal',uuidv7()) RETURNING id",
+    )
+    .bind(Uuid::parse_str(&other.account).expect("sender"))
+    .fetch_one(&pool)
+    .await
+    .expect("space");
+    let send = format!("{SEALED}/spaces/{space}/members");
+    let full = other.client.write("POST", &send, None, offer.clone()).await;
+    failure(
+        &full,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "TOO_MANY_INVITATIONS",
+    );
+    for _ in 0..2 {
+        let list = member.client.get(&path).await.body;
+        assert_eq!(list["total"], 32);
+        let legacy = &list["items"][31];
+        assert!(legacy["title"].is_null());
+        let decline = format!("{SEALED}/spaces/{}/invitation", text(&legacy["spaceId"]));
+        done(
+            &member
+                .client
+                .write("DELETE", &decline, None, Value::Null)
+                .await,
+        );
+    }
+    done(&other.client.write("POST", &send, None, offer.clone()).await);
+    offer["title"]["sealed"] = json!("C".repeat(961));
+    let rejected = other.client.write("POST", &send, None, offer).await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let (folder, storage) = storage(&pool).await;
     let (router, user, root) = sessions_with_storage(pool.clone(), Some((storage, 75_000))).await;
@@ -1108,7 +1203,15 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let members = format!("{path}/members");
     let invitation =
         |account: &str, role: &str| json!({"accountId":account,"role":role,"invitedAs":"root"});
-    let body = invitation(&member.account, "viewer");
+    let mut body = invitation(&member.account, "viewer");
+    body["title"] = seal(
+        group.keys(),
+        &space,
+        "invitation",
+        &project,
+        1,
+        &json!(SECRET),
+    );
     failure(
         &owner
             .client
@@ -1138,14 +1241,16 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     assert_eq!(pending_names.body["items"][0]["id"], member.account);
 
     // Until the invitation is accepted, only the title is there.
-    let open_invitation = member.spaces().await["invitations"][0].clone();
+    assert!(member.spaces().await.get("invitations").is_none());
+    let invitations = member.client.get(&format!("{SEALED}/invitations")).await;
+    let open_invitation = &invitations.body["items"][0];
+    assert!(open_invitation.get("record").is_none());
     assert_eq!(open_invitation["owner"]["name"], "gardener");
     assert_eq!(open_invitation["spaceId"], json!(space));
     let key = member.group(&space, &owner).await;
-    assert_eq!(
-        open(key.keys(), &space, &open_invitation["record"]),
-        Some(title.clone())
-    );
+    let preview =
+        json!({"kind":"invitation","id":project,"version":1,"content":open_invitation["title"]});
+    assert_eq!(open(key.keys(), &space, &preview), Some(json!(SECRET)));
     let records = format!("{path}/records");
     failure(
         &member.client.get(&records).await,

@@ -32,6 +32,7 @@ pub(crate) struct State {
     /// Who is in which space without having been let in, as far as this device knows.
     pub strangers: HashSet<(Uuid, Uuid)>,
     pub invitations: Vec<Invitation>,
+    pub invitation_problems: Vec<Problem>,
     /// Authors who left what they wrote in, and `None` for those who are gone.
     pub authors: HashMap<Uuid, Option<Person>>,
     pub inviters: HashMap<Uuid, PersonDto>,
@@ -68,6 +69,7 @@ impl State {
             invited: HashSet::new(),
             strangers: HashSet::new(),
             invitations: Vec::new(),
+            invitation_problems: Vec::new(),
             authors: HashMap::new(),
             inviters: HashMap::new(),
             unapplied: Vec::new(),

@@ -5,6 +5,7 @@ use milestones_core::domains::sealed::{
     Sealed, SealedChange, SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation,
     SpaceMember, SpaceScope,
 };
+use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -12,6 +13,7 @@ use uuid::Uuid;
 use crate::repositories::attachments::{exceeded, release};
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::reserved;
+use crate::repositories::sharing::reserve_invitation;
 
 mod convert;
 mod quota;
@@ -44,14 +46,10 @@ const VISIBLE_NAMES: &str = "SELECT DISTINCT candidate.id FROM unnest($2::uuid[]
        WHERE mine.account_id = $1 AND other.account_id = candidate.id
      )";
 
-const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_id, s.kind, m.role
+const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_id, s.kind, m.role,
+       m.title_kid, m.sealed_title
      FROM sealed_members m JOIN sealed_spaces s ON s.id = m.space_id
-     WHERE m.account_id = $1 AND m.accepted_at IS NULL ORDER BY m.created_at, s.id";
-
-const TITLES: &str = "SELECT r.space_id, r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed
-     FROM sealed_records r JOIN sealed_spaces s ON s.id = r.space_id
-     WHERE r.space_id = ANY($1) AND r.kind = s.kind AND r.id = s.record_id
-       AND r.sealed IS NOT NULL";
+     WHERE m.account_id = $1 AND m.accepted_at IS NULL ORDER BY m.created_at, s.id LIMIT $2";
 
 // Bound the page before selecting large text values. PostgreSQL can read
 // octet_length from the TOAST pointer without materializing the payload.
@@ -127,15 +125,18 @@ const DELETE_SPACE: &str = "DELETE FROM sealed_spaces s WHERE s.id = $1 AND s.ow
      AND s.kind <> 'account' AND NOT EXISTS (
        SELECT FROM sealed_records r WHERE r.space_id = s.id AND r.sealed IS NOT NULL)";
 
-const INVITE: &str = "INSERT INTO sealed_members (space_id, account_id, role, invited_as)
-     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING";
+const INVITE: &str =
+    "INSERT INTO sealed_members (space_id, account_id, role, invited_as, title_kid, sealed_title)
+     SELECT id, $2, $3, $4, $5, $6 FROM sealed_spaces
+     WHERE id = $1 AND owner_id = $7 AND kind <> 'account'
+     ON CONFLICT DO NOTHING";
 
 const SET_ROLE: &str =
     "UPDATE sealed_members SET role = $3 WHERE space_id = $1 AND account_id = $2";
 
 const REMOVE: &str = "DELETE FROM sealed_members WHERE space_id = $1 AND account_id = $2";
 
-const ACCEPT: &str = "UPDATE sealed_members m SET accepted_at = now() FROM sealed_spaces s
+const ACCEPT: &str = "UPDATE sealed_members m SET accepted_at = now(), title_kid = NULL, sealed_title = NULL FROM sealed_spaces s
      WHERE m.space_id = $1 AND m.account_id = $2 AND m.accepted_at IS NULL AND s.id = m.space_id
      RETURNING s.owner_id";
 
@@ -188,6 +189,14 @@ struct SpaceRow {
     goal_id: Option<Uuid>,
     kind: String,
     role: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct InvitationRow {
+    #[sqlx(flatten)]
+    space: SpaceRow,
+    title_kid: Option<String>,
+    sealed_title: Option<String>,
 }
 
 impl TryFrom<SpaceRow> for Space {
@@ -460,29 +469,22 @@ impl SealedRepository for PgSealedRepository {
     }
 
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>> {
-        let spaces = sqlx::query_as::<_, SpaceRow>(INVITATIONS)
+        sqlx::query_as::<_, InvitationRow>(INVITATIONS)
             .bind(account)
+            .bind(MAX_PENDING)
             .fetch_all(&self.pool)
             .await
             .map_err(failed)?
             .into_iter()
-            .map(Space::try_from)
-            .collect::<DomainResult<Vec<_>>>()?;
-        let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
-        let mut titles = sqlx::query_as::<_, RecordRow>(TITLES)
-            .bind(&ids)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-        spaces
-            .into_iter()
-            .map(|space| {
-                let record = titles
-                    .iter()
-                    .position(|row| row.space_id == space.id)
-                    .map(|index| titles.swap_remove(index).try_into())
-                    .transpose()?;
-                Ok(SpaceInvitation { space, record })
+            .map(|row| {
+                let title = row
+                    .title_kid
+                    .zip(row.sealed_title)
+                    .and_then(|(kid, data)| Sealed::new(kid, data).ok());
+                Ok(SpaceInvitation {
+                    space: row.space.try_into()?,
+                    title,
+                })
             })
             .collect()
     }
@@ -592,14 +594,32 @@ impl SealedRepository for PgSealedRepository {
         Ok(true)
     }
 
-    async fn invite(&self, space: &Space, member: &NewMember) -> DomainResult<bool> {
-        self.change_member(
-            space,
-            INVITE,
-            member.account,
-            &[member.role.as_str(), &member.invited_as],
-        )
-        .await
+    async fn invite(
+        &self,
+        space: &Space,
+        member: &NewMember,
+        title: Option<&Sealed>,
+    ) -> DomainResult<bool> {
+        let mut tx = self.pool.begin_session_write().await?;
+        reserve_invitation(&mut tx, member.account).await?;
+        let changed = sqlx::query(INVITE)
+            .bind(space.id)
+            .bind(member.account)
+            .bind(member.role.as_str())
+            .bind(&member.invited_as)
+            .bind(title.map(|title| &title.kid))
+            .bind(title.map(|title| &title.data))
+            .bind(space.owner)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?
+            .rows_affected();
+        if changed == 0 {
+            return Ok(false);
+        }
+        notify(&mut tx, space.owner).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
     }
 
     async fn set_role(&self, space: &Space, account: Uuid, role: Role) -> DomainResult<bool> {

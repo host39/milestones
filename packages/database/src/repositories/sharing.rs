@@ -2,6 +2,7 @@
 //! `SharingService`; each statement here is limited to one owner's target or one account.
 
 use async_trait::async_trait;
+use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::{
     DomainError, DomainResult, Invitation, Member, NewMember, Role, ShareRepository, Shared,
     SharedItem,
@@ -86,7 +87,41 @@ const INVITATIONS: &str =
      LEFT JOIN projects p ON p.owner_id = m.owner_id AND p.id = m.record_id
      LEFT JOIN goals g ON g.owner_id = m.owner_id AND g.id = m.record_id
      WHERE m.account_id = $1 AND m.accepted_at IS NULL AND r.deleted_at IS NULL
-     ORDER BY m.created_at, m.id";
+     ORDER BY m.created_at, m.id LIMIT $2";
+
+/// Serialize admissions for one recipient. The count must use a fresh statement
+/// snapshot after waiting for any earlier invitation to commit.
+pub(super) async fn reserve_invitation(
+    tx: &mut Transaction<'_, Postgres>,
+    recipient: Uuid,
+) -> DomainResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+        .bind(i32::from_be_bytes(*b"minv"))
+        .bind(recipient)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (
+            SELECT 1 FROM members WHERE account_id = $1 AND accepted_at IS NULL
+            UNION ALL
+            SELECT 1 FROM sealed_members WHERE account_id = $1 AND accepted_at IS NULL
+            LIMIT $2
+         ) pending",
+    )
+    .bind(recipient)
+    .bind(MAX_PENDING)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(failed)?;
+    if pending >= MAX_PENDING {
+        return Err(DomainError::business_rule(
+            "This person has too many open invitations.",
+            "TOO_MANY_INVITATIONS",
+        ));
+    }
+    Ok(())
+}
 
 const INVITATION_OWNER: &str =
     "SELECT owner_id FROM members WHERE account_id = $1 AND id = $2 AND accepted_at IS NULL";
@@ -285,6 +320,7 @@ impl ShareRepository for PgShareRepository {
                 "MEMBER_ENCRYPTED",
             ));
         }
+        reserve_invitation(&mut tx, member.account).await?;
         let result = sqlx::query(INVITE)
             .bind(owner)
             .bind(target.id())
@@ -343,6 +379,7 @@ impl ShareRepository for PgShareRepository {
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<Invitation>> {
         sqlx::query_as::<_, InvitationRow>(INVITATIONS)
             .bind(account)
+            .bind(MAX_PENDING)
             .fetch_all(&self.pool)
             .await
             .map_err(failed)?

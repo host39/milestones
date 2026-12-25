@@ -283,6 +283,10 @@ impl<S: Server> Engine<S> {
 
     async fn answer(&self, call: &Call) -> Result<Reply, Fault> {
         if matches!(call.method.as_str(), "GET" | "HEAD") {
+            if call.path.split('?').next() == Some("/api/v1/invitations") {
+                let mut state = self.lock().await;
+                state.read_invitations(&self.api(), &self.store).await?;
+            }
             return self.local(call).await;
         }
         let action = Action::read(call)?;
@@ -369,6 +373,7 @@ impl<S: Server> Engine<S> {
             ))
             .chain(state.went_back.then(Problem::went_back))
             .chain(state.closed.iter().cloned())
+            .chain(state.invitation_problems.iter().cloned())
             .chain(state.waiting.iter().cloned())
             .collect()
     }
@@ -387,6 +392,9 @@ impl<S: Server> Engine<S> {
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
+        state
+            .invitation_problems
+            .retain(|problem| problem.account != Some(account));
         self.update(&mut state).await
     }
 

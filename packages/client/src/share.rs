@@ -5,24 +5,25 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::Timestamp;
 use milestones_contracts::sealed::{
-    FindPersonRequest, IdDto, InviteToSpaceRequest, PersonDto, SaveSpaceRequest, SpaceDto,
-    SpaceTargetDto,
+    EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, PersonDto, SaveSpaceRequest,
+    SpaceDto, SpaceInvitationDto, SpaceTargetDto,
 };
 use milestones_contracts::{
     DetailsResponse, InviteMemberRequest, MemberRoleRequest, RoleDto, SharedKindDto,
 };
+use milestones_core::domains::sealed::MAX_INVITATION_TITLE;
 use milestones_core::{DomainError, Role, Shared, SharingService};
 use milestones_device::Store;
 use rsauth::vault::{Familiarity, Group, Seat};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{GROUPS, KeyCheck};
+use crate::keys::{GROUPS, KeyCheck, seal};
 use crate::problem::Problem;
 use crate::random;
 use crate::server::{Api, Call, Payload, Server};
 use crate::state::State;
-use crate::sync::{Held, SEALED, Upload, read_title, shared};
+use crate::sync::{Held, INVITATION, SEALED, Upload, read_title, shared};
 
 /// A change to who is in something.
 pub(crate) enum Action {
@@ -476,10 +477,13 @@ impl State {
             }
             Action::Remove(target, account) => self.remove(api, sharing, *target, *account).await,
             Action::Accept(id) => {
-                let owner = self
-                    .inviters
-                    .get(id)
-                    .map(|owner| owner.id)
+                // This device may not be the one that displayed the invitation.
+                let owner = api
+                    .list::<SpaceInvitationDto>(format!("{SEALED}/invitations"))
+                    .await?
+                    .into_iter()
+                    .find(|offer| offer.space_id == *id)
+                    .map(|offer| offer.owner.id)
                     .ok_or_else(|| DomainError::not_found("Invitation", id.to_string()))?;
                 self.require_accepted(api, owner).await?;
                 api.act("POST", format!("{SEALED}/spaces/{id}/invitation"))
@@ -543,15 +547,42 @@ impl State {
                 id
             }
         };
+        let title = self.invitation_title(store, space, target)?;
         self.invited.insert((space, account));
         let request = InviteToSpaceRequest {
             account_id: account,
             role: input.role,
             invited_as: handle.to_owned(),
+            title,
         };
         api.send("POST", format!("{SEALED}/spaces/{space}/members"), &request)
             .await
             .map(drop)
+    }
+
+    fn invitation_title(
+        &self,
+        store: &Store,
+        space: Uuid,
+        target: Shared,
+    ) -> Result<Option<EnvelopeDto>, Fault> {
+        let Some(group) = self.spaces.get(&space).and_then(|held| held.group.as_ref()) else {
+            return Ok(None);
+        };
+        let Some(name) = title(store, target_dto(target, None))? else {
+            return Ok(None);
+        };
+        if name.trim().is_empty() || name.chars().count() > 160 {
+            return Ok(None);
+        }
+        let json = serde_json::to_string(&name)?;
+        let title = seal(group.keys(), space, INVITATION, target.id(), 1, &json)?;
+        Ok(
+            (title.sealed.len() <= MAX_INVITATION_TITLE).then_some(EnvelopeDto {
+                kid: title.kid,
+                sealed: title.sealed,
+            }),
+        )
     }
 
     async fn remove<S: Server>(
