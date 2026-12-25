@@ -86,3 +86,7 @@ Every text token in `colors/tokens.css` is 4.5:1 or more on its canvas and surfa
 - Headings: Outfit SemiBold (600).
 - Body and interface: Inter, 400 and 500.
 - The wordmark is outlined, so it needs no font installed.
+
+## Trademark
+
+The Milestones™ name and logo are trademarks of this project. The repository's license does not cover them or the image files in this folder, and nobody may use them for another project. See [TRADEMARKS.md](../../TRADEMARKS.md).
