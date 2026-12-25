@@ -184,7 +184,9 @@ impl<S: Server> Engine<S> {
         let mut rows = backup.rows;
         let attachments = rows.remove("attachments").unwrap_or_default();
         let mut writer = Writer::new(Cursor::new(Vec::with_capacity(size as usize)));
-        for (kind, id) in state.backup_omissions() {
+        let mut omissions = backup.omissions;
+        omissions.extend(state.backup_omissions());
+        for (kind, id) in omissions {
             writer.omit(kind, id);
         }
         for (item, row) in backup.files.iter().zip(attachments) {

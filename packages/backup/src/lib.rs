@@ -138,6 +138,17 @@ impl Manifest {
             return None;
         }
         let summaries = self.omissions.iter().map(|item| {
+            if item.kind == RecordKind::Work.as_str() {
+                let work = if item.count == 1 {
+                    "work item"
+                } else {
+                    "work items"
+                };
+                return format!(
+                    "{} {work} with missing data, first ID {}",
+                    item.count, item.first_id
+                );
+            }
             let kind = item.kind.replace('_', " ");
             format!(
                 "{} missing ({kind}), first ID {}",

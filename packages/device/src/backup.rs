@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupTombstone, DependencyId,
-    DomainError, DomainResult, FieldValue, Goal, IterationSchedule, MergePlan, Presentation,
-    ProjectFields, ProjectHeader, ProjectStatus, Record, Schedule, TaskDetails, TaskSort,
-    TaskStatus, WipLimit, WorkFields, WorkHeader, WorkParent,
+    DomainError, DomainResult, FieldType, FieldValue, Goal, IterationSchedule, MergePlan,
+    Presentation, ProjectFields, ProjectHeader, ProjectStatus, Record, Schedule, TaskDetails,
+    TaskSort, TaskStatus, WipLimit, WorkFields, WorkHeader, WorkParent,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -51,6 +52,8 @@ pub struct Backup {
     pub rows: BTreeMap<&'static str, Vec<String>>,
     /// The attachments, in the order of their rows.
     pub files: Vec<Attachment>,
+    /// Records that the archive could only keep in part.
+    pub omissions: BTreeSet<(RecordKind, Uuid)>,
 }
 
 /// Where the sealed file of a restored attachment is, and its key.
@@ -101,6 +104,7 @@ struct Reader<'a> {
     history: HashMap<Uuid, Vec<&'a Event>>,
     rows: BTreeMap<&'static str, Vec<String>>,
     files: Vec<Attachment>,
+    omissions: BTreeSet<(RecordKind, Uuid)>,
 }
 
 impl<'a> Reader<'a> {
@@ -250,10 +254,26 @@ impl<'a> Reader<'a> {
                 self.push("workLinks", &row);
             }
             for (field, value) in &work.values {
-                let is_kept = self.data.fields.get(*field);
-                if is_kept.is_some_and(|row| is_live(row.record(), self.owner)) {
-                    self.push_value(project, id, *field, value)?;
+                let Some(definition) = self
+                    .data
+                    .fields
+                    .get(*field)
+                    .filter(|row| is_live(row.record(), self.owner))
+                else {
+                    continue;
+                };
+                // A formerly blank task may receive its first text value after
+                // another device converted the field. Keep the original value
+                // on the device and mark the task's archive entry as partial.
+                if work.is_task()
+                    && definition.field.project_id() == project
+                    && definition.field.field_type() == FieldType::SingleSelect
+                    && matches!(value, FieldValue::Text(_))
+                {
+                    self.omissions.insert((RecordKind::Work, id));
+                    continue;
                 }
+                self.push_value(project, id, *field, value)?;
             }
             for (view, rank) in &work.ranks {
                 let is_kept = self.data.views.get(*view);
@@ -835,18 +855,24 @@ impl Store {
                 history,
                 rows: BTreeMap::new(),
                 files: Vec::new(),
+                omissions: BTreeSet::new(),
             };
             reader.read_all()?;
             let Reader {
                 mut rows,
                 mut files,
+                omissions,
                 ..
             } = reader;
             if !include_attachments {
                 rows.remove("attachments");
                 files.clear();
             }
-            Ok(Backup { rows, files })
+            Ok(Backup {
+                rows,
+                files,
+                omissions,
+            })
         })
     }
 
