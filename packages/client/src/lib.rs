@@ -32,7 +32,7 @@ pub use crate::folder::Folder;
 pub use crate::keys::{KeyCheck, Seen};
 pub use crate::problem::Problem;
 pub use crate::server::{Call, Payload, Reply, Server};
-pub use crate::ways::{Unlock, Way};
+pub use crate::ways::{Unlock, Way, unlock_slots};
 pub use rsauth::vault::{Access, Memory};
 
 /// Fills `bytes` from the platform's secure generator.
