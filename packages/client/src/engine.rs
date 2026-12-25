@@ -7,7 +7,6 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, Method, Request, Uri};
 use futures_util::lock::{Mutex, MutexGuard};
-use jiff::Timestamp;
 use milestones_contracts::SharedKindDto;
 use milestones_device::{ObservedOptions, Store, planning};
 use milestones_middleware::{Caller, People};
@@ -158,7 +157,8 @@ impl<S: Server> Engine<S> {
         Api(&self.server)
     }
 
-    pub(crate) fn account(&self) -> Uuid {
+    /// The signed-in account that owns this engine.
+    pub fn account(&self) -> Uuid {
         self.account
     }
 
@@ -209,7 +209,7 @@ impl<S: Server> Engine<S> {
                 .collect();
             Ok(self
                 .store
-                .catch_up(self.account, Timestamp::now(), &paused)?)
+                .catch_up(self.account, milestones_core::clock::now(), &paused)?)
         })
         .await
         .map(drop)

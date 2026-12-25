@@ -5,7 +5,6 @@ use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
-use jiff::Timestamp;
 use milestones_contracts::{
     CopyProjectRequest, CreateProjectRequest, DetailsResponse, ErrorResponse, ListResponse,
     PatchProjectRequest, ProgressDto, ProjectDto, ProjectProgressSampleDto, ProjectStatusDto,
@@ -134,7 +133,7 @@ async fn list(
     )?;
     let filter = ProjectFilter::parse_at(
         filters.filter.as_deref().unwrap_or_default(),
-        Timestamp::now(),
+        milestones_core::clock::now(),
     )
     .map_err(DomainError::from)?;
     let page = state
@@ -186,7 +185,7 @@ async fn create(
         .create_with_layout(
             caller.user_id,
             None,
-            Timestamp::now(),
+            milestones_core::clock::now(),
             goal_id,
             fields,
             first,

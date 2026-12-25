@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn preserves_client_ids_and_rejects_invalid_records() -> DomainResult<()> {
-        let id = Uuid::now_v7();
+        let id = crate::clock::identifier();
         let owner = Uuid::from_u128(7);
         let created = Timestamp::UNIX_EPOCH;
         let later = Timestamp::from_second(1).expect("valid second");

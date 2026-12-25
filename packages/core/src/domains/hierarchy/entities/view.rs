@@ -729,7 +729,7 @@ mod tests {
     fn visible_fields_are_a_set_and_follow_the_effective_layout() -> DomainResult<()> {
         let project = project()?;
         let [mut view, ..] = ProjectView::defaults(&project, ViewLayout::Table)?;
-        let mut ids = [Uuid::now_v7(), Uuid::now_v7()];
+        let mut ids = [crate::clock::identifier(), crate::clock::identifier()];
         ids.sort();
         let patch = |visible_field_ids, layout| {
             ViewChange::update(ViewPatch {

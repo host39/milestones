@@ -3,7 +3,6 @@ use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
-use jiff::Timestamp;
 use milestones_contracts::{
     DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,
     DependencyScheduleWarningDto, DetailsResponse, ErrorResponse, ListResponse,
@@ -227,7 +226,7 @@ async fn create(
             scope("blocker", input.blocker)?,
             scope("blocked", input.blocked)?,
             None,
-            Timestamp::now(),
+            milestones_core::clock::now(),
         )
         .await?;
     let location = format!("/api/v1/dependencies/{}", edge.id());

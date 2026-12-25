@@ -5,6 +5,7 @@
 //!
 //! This crate must not depend on HTTP, database, or logging implementations.
 
+pub mod clock;
 pub mod domains;
 pub mod ports;
 pub mod shared;

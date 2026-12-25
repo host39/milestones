@@ -3,7 +3,6 @@ use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
-use jiff::Timestamp;
 use milestones_contracts::{
     AssignLabelRequest, DetailsResponse, ErrorResponse, LabelAssignmentDto, ListResponse,
 };
@@ -76,7 +75,7 @@ async fn assign(
             scope,
             label_id.into_uuid(),
             None,
-            Timestamp::now(),
+            milestones_core::clock::now(),
         )
         .await?;
     let data = dto(&link);

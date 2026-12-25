@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jiff::Timestamp;
 use milestones_contracts::sealed::{
     PersonDto, SaveSpaceRequest, SavedSpaceDto, SpaceDto, SpaceTargetDto,
 };
@@ -221,7 +220,9 @@ impl State {
             self.seat_apart(api, store, id, !placed).await?;
         }
         self.circle.save(api, &self.ring).await?;
-        for (project, count) in store.unassign_departed(self.account, Timestamp::now())? {
+        for (project, count) in
+            store.unassign_departed(self.account, milestones_core::clock::now())?
+        {
             let target = target_dto(Shared::Project(project), None);
             self.waiting
                 .push(Problem::assignments(target, title(store, target)?, count));
@@ -340,7 +341,7 @@ impl State {
         target: Shared,
         goal: Option<Uuid>,
     ) -> Result<Uuid, Fault> {
-        let id = Uuid::now_v7();
+        let id = milestones_core::clock::identifier();
         // Every device of the owner knows what the group is for before the server does.
         self.save_decision(api, store, |store, owner| {
             store.begin_share(owner, id, target)

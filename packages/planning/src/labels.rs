@@ -3,7 +3,6 @@ use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
-use jiff::Timestamp;
 use milestones_contracts::{
     CreateLabelRequest, DetailsResponse, ErrorResponse, LabelDto, ListResponse, PatchLabelRequest,
 };
@@ -173,7 +172,7 @@ async fn create(
             caller.user_id,
             scope(input.project_id)?,
             None,
-            Timestamp::now(),
+            milestones_core::clock::now(),
             fields,
         )
         .await?;

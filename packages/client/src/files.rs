@@ -152,7 +152,7 @@ impl<S: Server> Engine<S> {
             .await?;
         let mut state = self.lock().await;
         state.require_current_key(&self.api()).await?;
-        let id = Uuid::now_v7();
+        let id = milestones_core::clock::identifier();
         let (key, sealed) = seal_file(id, bytes)?;
         let space = state
             .spaces
@@ -172,7 +172,7 @@ impl<S: Server> Engine<S> {
             byte_size: bytes.len() as u64,
         };
         self.commit(&mut state, async || {
-            let now = Timestamp::now();
+            let now = milestones_core::clock::now();
             let at = Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now);
             let record = Record::new(access.owner, Some(id), at)?;
             let item = Attachment::restore_stored(record, scope.target(), fields.clone(), file)?;
@@ -265,7 +265,7 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         let owner = self.account();
-        let now = Timestamp::now();
+        let now = milestones_core::clock::now();
         let at = Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now);
         self.commit_in(&mut state, Upload::Action, async |state| {
             if state.account_history()? != history {
