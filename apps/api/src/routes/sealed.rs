@@ -85,7 +85,7 @@ async fn encryption(
     caller: Caller,
 ) -> Result<Json<DetailsResponse<EncryptionDto>>, HttpError> {
     Ok(details(EncryptionDto {
-        available: state.encryption.is_available(),
+        available: true,
         encrypted: state
             .encryption
             .service
@@ -179,8 +179,8 @@ async fn spaces(
     State(state): State<AppState>,
     caller: Caller,
 ) -> Result<Json<DetailsResponse<SpacesDto>>, HttpError> {
+    state.encryption.initialize_account(caller.user_id).await?;
     let service = &state.encryption.service;
-    service.require_encrypted(caller.user_id).await?;
     let spaces = service.spaces(caller.user_id).await?;
     let members = service.members(&spaces).await?;
     let people = state
