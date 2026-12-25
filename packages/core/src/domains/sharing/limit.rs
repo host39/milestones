@@ -10,6 +10,8 @@ use uuid::Uuid;
 use crate::{DomainError, DomainResult};
 
 pub const INVITE_LIMITED: &str = "INVITE_RATE_LIMITED";
+/// Pending offers across both kinds of membership. Accepted shares do not count.
+pub const MAX_PENDING: i64 = 32;
 const LOOKUPS: u32 = 20;
 const WINDOW: SignedDuration = SignedDuration::from_mins(10);
 

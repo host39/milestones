@@ -131,14 +131,7 @@ async fn run(session: Session, me: Me, mut questions: mpsc::UnboundedReceiver<Qu
     while let Some((call, answer)) = questions.recv().await {
         let device = turn.next().expect("devices");
         let synced = device.sync().await;
-        // Whoever invites the account for the first time.
-        for problem in device.problems().await {
-            if let ("KEY_NEW", Some(account)) = (problem.code, problem.account) {
-                let key = device.key_of(account).await.expect("key").expect("key");
-                let accepted = device.accept_key(account, &key.code, true).await;
-                accepted.expect("the key is accepted");
-            }
-        }
+        trust_new_people(device).await;
         let reply = match synced {
             Ok(()) => trusting(device, call).await,
             Err(fault) => fault.into_reply().await,
@@ -150,9 +143,27 @@ async fn run(session: Session, me: Me, mut questions: mpsc::UnboundedReceiver<Qu
     }
 }
 
+async fn trust_new_people(device: &Engine<Session>) -> bool {
+    let mut changed = false;
+    for problem in device.problems().await {
+        if let ("KEY_NEW", Some(account)) = (problem.code, problem.account) {
+            let key = device.key_of(account).await.expect("key").expect("key");
+            let accepted = device.accept_key(account, &key.code, true).await;
+            accepted.expect("the key is accepted");
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Accepts the key of whoever a request meets for the first time.
 async fn trusting(device: &Engine<Session>, call: Call) -> Reply {
     let reply = device.request(call.clone()).await;
+    // Only the invitation list opens pending titles.
+    if call.method == "GET" && call.path == "/api/v1/invitations" && trust_new_people(device).await
+    {
+        return device.request(call).await;
+    }
     if reply.code() != Some("KEY_NEW") {
         return reply;
     }

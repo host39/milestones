@@ -7,7 +7,9 @@ use milestones_contracts::sealed::{
     SpaceDto, SpaceInvitationDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{ListResponse, RoleDto, SharedKindDto};
-use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
+use milestones_core::domains::sealed::{
+    MAX_CHANGES, MAX_INVITATION_TITLE, MAX_SEALED_BODY, RecordKind,
+};
 use milestones_core::{Invitation, Member, Shared};
 use milestones_device::Store;
 use milestones_device::spaces::{Placed, Space};
@@ -23,6 +25,7 @@ use crate::server::{Api, Server};
 use crate::state::State;
 
 pub(crate) const SEALED: &str = "/api/v1/sealed";
+pub(crate) const INVITATION: &str = "invitation";
 const PAGE: usize = 1000;
 /// A larger request takes the slower route, with the budget for a whole backup.
 const MAX_UPLOAD: usize = 8 * 1024 * 1024;
@@ -202,10 +205,7 @@ impl State {
         self.behind = true;
         self.ending.clear();
         self.closed.clear();
-        let SpacesDto {
-            mut spaces,
-            invitations,
-        } = api.get(format!("{SEALED}/spaces")).await?;
+        let SpacesDto { mut spaces } = api.get(format!("{SEALED}/spaces")).await?;
         self.check_spaces(&spaces)?;
         // The account's own records come first: nothing from elsewhere takes their place.
         spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
@@ -223,7 +223,6 @@ impl State {
             self.read_space(api, info).await?;
         }
         self.check_targets();
-        self.invitations = self.read_invitations(api, invitations).await?;
         self.show_spaces(store);
         self.apply(store);
         self.name_authors(api, store).await?;
@@ -361,17 +360,24 @@ impl State {
         store.set_spaces(spaces, self.invitations.clone());
     }
 
-    async fn read_invitations<S: Server>(
+    /// Fetch pending offers only when requested. A failed inbox must not block opening
+    /// or synchronizing the account's own records.
+    pub(crate) async fn read_invitations<S: Server>(
         &mut self,
         api: &Api<'_, S>,
-        invitations: Vec<SpaceInvitationDto>,
-    ) -> Result<Vec<Invitation>, Fault> {
+        store: &Store,
+    ) -> Result<(), Fault> {
+        let invitations: Vec<SpaceInvitationDto> =
+            api.list(format!("{SEALED}/invitations")).await?;
         let mut shown = Vec::new();
+        self.invitation_problems.clear();
         self.inviters.clear();
         for invitation in invitations {
-            let title = match &invitation.record {
-                Some(record) => self.title(api, &invitation, record).await?,
-                None => None,
+            let title = match &invitation.title {
+                Some(title) if title.sealed.len() <= MAX_INVITATION_TITLE => {
+                    self.title(api, &invitation, title).await
+                }
+                _ => None,
             };
             shown.push(Invitation {
                 id: invitation.space_id,
@@ -386,7 +392,13 @@ impl State {
             self.inviters
                 .insert(invitation.space_id, invitation.owner.clone());
         }
-        Ok(shown)
+        self.invitations = shown;
+        self.show_spaces(store);
+        if let Err(fault) = self.circle.save(api, &self.ring).await {
+            self.stale = true;
+            tracing::warn!(code = fault.code(), "client.invitation.unfinished");
+        }
+        Ok(())
     }
 
     /// Readable once the person accepted the key of the owner.
@@ -394,35 +406,41 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         invitation: &SpaceInvitationDto,
-        record: &SealedRecordDto,
-    ) -> Result<Option<String>, Fault> {
+        title: &EnvelopeDto,
+    ) -> Option<String> {
         let group = self
             .circle
             .open_group(api, invitation.space_id, invitation.owner.id)
             .await;
         let group = match group {
             Ok(group) => group,
-            Err(Fault::Offline) => return Err(Fault::Offline),
             Err(Fault::Vault(error)) => {
-                self.closed.push(Problem::closed(
+                self.invitation_problems.push(Problem::closed(
                     Some(invitation.target),
                     &invitation.owner,
                     &error,
                 ));
-                return Ok(None);
+                return None;
             }
-            Err(_) => return Ok(None),
+            Err(_) => return None,
         };
-        let Some(content) = &record.content else {
-            return Ok(None);
+        let key = group.key(&title.kid).ok()?;
+        let envelope = Envelope {
+            kid: title.kid.clone(),
+            sealed: title.sealed.clone(),
         };
-        let content = group
-            .key(&content.kid)
-            .and_then(|keys| open_record(&keys, invitation.space_id, record));
-        let title = content
+        let json = open(
+            &key,
+            invitation.space_id,
+            INVITATION,
+            invitation.target.id,
+            1,
+            &envelope,
+        )
+        .ok()?;
+        serde_json::from_str::<String>(&json)
             .ok()
-            .and_then(|content| read_title(content.as_bytes()));
-        Ok(title)
+            .filter(|name| !name.trim().is_empty() && name.chars().count() <= 160)
     }
 
     /// Opens what is new in one space.

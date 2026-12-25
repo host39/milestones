@@ -44,6 +44,8 @@ pub const MAX_CHANGES: usize = 1000;
 pub const MAX_SEALED_BODY: usize = 128 * 1024 * 1024;
 /// Longest sealed record, in characters of base64url.
 pub const MAX_SEALED: usize = 2 * 1024 * 1024;
+/// Enough for a 160-character title in UTF-8, sealed and encoded as base64url.
+pub const MAX_INVITATION_TITLE: usize = 960;
 /// Characters of a key ID: 16 bytes in base64url.
 const KID: usize = 22;
 
@@ -174,11 +176,11 @@ pub struct SpaceMember {
     pub inherited: bool,
 }
 
-/// An open invitation. The record has the title, for a device that has the key.
+/// A pending invitation has at most a separately sealed title.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpaceInvitation {
     pub space: Space,
-    pub record: Option<SealedRecord>,
+    pub title: Option<Sealed>,
 }
 
 /// Ciphertext and the ID of the key that opens it.
@@ -289,7 +291,12 @@ pub trait SealedRepository: Send + Sync {
     async fn delete_space(&self, owner: Uuid, id: Uuid) -> DomainResult<bool>;
 
     /// `false` when the account is in the space already.
-    async fn invite(&self, space: &Space, member: &NewMember) -> DomainResult<bool>;
+    async fn invite(
+        &self,
+        space: &Space,
+        member: &NewMember,
+        title: Option<&Sealed>,
+    ) -> DomainResult<bool>;
 
     async fn set_role(&self, space: &Space, account: Uuid, role: Role) -> DomainResult<bool>;
 
@@ -309,6 +316,7 @@ pub trait SealedRepository: Send + Sync {
 pub struct SealedService {
     repository: Arc<dyn SealedRepository>,
     lookups: InviteLimit,
+    sends: InviteLimit,
 }
 
 fn missing(space: Uuid) -> DomainError {
@@ -327,6 +335,7 @@ impl SealedService {
         Self {
             repository,
             lookups: InviteLimit::default(),
+            sends: InviteLimit::default(),
         }
     }
 
@@ -506,8 +515,24 @@ impl SealedService {
         self.lookups.count(account, Timestamp::now())
     }
 
-    /// Call it after [`SealedService::count_lookup`].
-    pub async fn invite(&self, owner: Uuid, space: Uuid, member: NewMember) -> DomainResult<()> {
+    /// Count direct sends even when the caller already knows the account ID. A normal
+    /// lookup and send use separate counters so they consume one invitation each.
+    pub async fn invite(
+        &self,
+        owner: Uuid,
+        space: Uuid,
+        member: NewMember,
+        title: Option<Sealed>,
+    ) -> DomainResult<()> {
+        self.sends.count(owner, Timestamp::now())?;
+        if title
+            .as_ref()
+            .is_some_and(|title| title.data.len() > MAX_INVITATION_TITLE)
+        {
+            return Err(
+                DomainError::validation("The encrypted title is too long.").with_field("title")
+            );
+        }
         let space = self.space(owner, space, Role::Owner).await?;
         grantable(member.role)?;
         let length = member.invited_as.chars().count();
@@ -536,7 +561,11 @@ impl SealedService {
                 "MEMBER_NOT_ENCRYPTED",
             ));
         }
-        if !self.repository.invite(&space, &member).await? {
+        if !self
+            .repository
+            .invite(&space, &member, title.as_ref())
+            .await?
+        {
             return Err(DomainError::business_rule(
                 "This person is a member or invited already.",
                 "ALREADY_MEMBER",

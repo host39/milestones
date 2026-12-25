@@ -44,7 +44,8 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 - `GET /api/v1/goals/{goalId}/members` and `GET /api/v1/projects/{projectId}/members` list the owner and everyone who joined. Only the owner also sees the open invitations.
 - `POST` on the same path invites an account by username or by its verified email address. An unknown account answers `422` with `ACCOUNT_NOT_FOUND`. An account can send 20 invitations in 10 minutes (`429`, `INVITE_RATE_LIMITED`), so nobody can try out usernames. A goal or project holds up to 50 people.
 - `PATCH .../members/{accountId}` changes a role and `DELETE` removes a person. Members can only delete their own membership.
-- `GET /api/v1/invitations` lists the invitations waiting for the signed-in account. An invitation gives no access until it is accepted.
+- `GET /api/v1/invitations` lists pending invitations, oldest first. An account can receive up to 32 at a time (`422`, `TOO_MANY_INVITATIONS`). Older accounts above the limit can answer the first 32 to see the rest.
+- Encrypted devices read `GET /api/v1/sealed/invitations` separately from `GET /api/v1/sealed/spaces`. Each invitation can include a separately encrypted title of at most 960 base64url bytes. A missing or unreadable title uses a generic label and the invitation can still be declined. Direct encrypted invitations have the same limit of 20 in 10 minutes as account lookups. The server withholds planning records until acceptance.
 - `GET /api/v1/shared` lists the goals and projects shared with the account, with the owner and the role.
 - Without access, every route answers `404`, as if the goal or project did not exist.
 

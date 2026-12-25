@@ -234,7 +234,9 @@ async function sealedRecords(page: Page, server: { encrypted: boolean }) {
         server.encrypted = true;
         return route.fulfill({ status: 204 });
       case "spaces":
-        return route.fulfill({ json: { data: { spaces: [space], invitations: [] } } });
+        return route.fulfill({ json: { data: { spaces: [space] } } });
+      case "invitations":
+        return route.fulfill({ json: { items: [], total: 0 } });
       case `spaces/${account}/records`: {
         const after = Number(new URL(request.url()).searchParams.get("after"));
         const items = [...records.values()].filter((record) => record.seq > after);

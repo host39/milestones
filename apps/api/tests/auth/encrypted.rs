@@ -535,6 +535,83 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_failed_invitation_list_does_not_block_own_encrypted_work(pool: DbPool) {
+    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let connection = line(&router, &user, false);
+    let (engine, keys) = start(&connection, &user).await;
+    create(&engine, PROJECTS, json!({"title":"Diary"})).await;
+    let reads = Rc::new(Cell::new(0));
+    let count = reads.clone();
+    connection.lie.replace(Some(Rc::new(move |path, body| {
+        if path == "/api/v1/sealed/invitations" {
+            count.set(count.get() + 1);
+            *body = json!({"items": "unavailable"});
+        }
+    })));
+    let opened = Engine::open(connection.clone(), me(&user), keys, None)
+        .await
+        .expect("opens");
+    opened.sync().await.expect("ordinary synchronization");
+    assert_eq!(reads.get(), 0);
+    let inbox = "/api/v1/invitations";
+    assert!(
+        !try_ask(&opened, "GET", inbox, "", Value::Null)
+            .await
+            .is_success()
+    );
+    assert_eq!(reads.get(), 1);
+    assert_eq!(titles(&opened, PROJECTS).await, ["Diary"]);
+    connection.lie.replace(None);
+    assert_eq!(get(&opened, inbox).await["total"], 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (recipient, _) = start(&line(&router, &root, false), &root).await;
+    let id = create(&owner, PROJECTS, json!({"title":"Beds"})).await;
+    let them = me(&root).id;
+    let key = owner.key_of(them).await.expect("key").expect("key");
+    owner
+        .accept_key(them, &key.code, true)
+        .await
+        .expect("accepted");
+    let send = format!("{PROJECTS}/{id}/members");
+    ask(
+        &owner,
+        "POST",
+        &send,
+        "",
+        json!({"account":"root","role":"editor"}),
+    )
+    .await;
+    sqlx::query(
+        "UPDATE sealed_members SET title_kid = NULL, sealed_title = NULL WHERE account_id = $1",
+    )
+    .bind(them)
+    .execute(&pool)
+    .await
+    .expect("legacy invitation");
+    let inbox = "/api/v1/invitations";
+    let list = get(&recipient, inbox).await;
+    assert_eq!(list["items"][0]["title"], "An encrypted project");
+    let id = list["items"][0]["id"].as_str().expect("invitation");
+    ask(
+        &recipient,
+        "DELETE",
+        &format!("{inbox}/{id}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(get(&recipient, inbox).await["total"], 0);
+    assert!(titles(&recipient, PROJECTS).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
     let (router, user, root) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
@@ -708,8 +785,8 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     let invite = json!({"account":"root","role":"editor"});
     let members = format!("{PROJECTS}/{project}/members");
     ask(&owner, "POST", &members, "", invite).await;
-    let spaces = editor.client.get("/api/v1/sealed/spaces").await.body;
-    let space = spaces["data"]["invitations"][0]["spaceId"]
+    let invitations = editor.client.get("/api/v1/sealed/invitations").await.body;
+    let space = invitations["items"][0]["spaceId"]
         .as_str()
         .expect("space")
         .to_owned();

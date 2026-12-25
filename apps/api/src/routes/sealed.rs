@@ -46,6 +46,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(encryption))
         .routes(routes!(spaces))
+        .routes(routes!(invitations))
         .routes(routes!(save_space, delete_space))
         .routes(routes!(find_person))
         .routes(routes!(names))
@@ -154,7 +155,7 @@ fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
     })
 }
 
-/// The spaces the account can open, who is in them, and its open invitations.
+/// The spaces the account can open and who is in them.
 #[utoipa::path(
     get, path = "/api/v1/sealed/spaces", tag = "encryption", operation_id = "listSpaces",
     security(("bearerAuth" = [])),
@@ -173,7 +174,6 @@ async fn spaces(
     service.require_encrypted(caller.user_id).await?;
     let spaces = service.spaces(caller.user_id).await?;
     let members = service.members(&spaces).await?;
-    let invitations = service.invitations(caller.user_id).await?;
     let people = state
         .planning
         .people
@@ -181,8 +181,7 @@ async fn spaces(
             spaces
                 .iter()
                 .map(|space| space.owner)
-                .chain(members.iter().map(|member| member.account))
-                .chain(invitations.iter().map(|invitation| invitation.space.owner)),
+                .chain(members.iter().map(|member| member.account)),
         )
         .await?;
     let mut data = SpacesDto {
@@ -195,18 +194,6 @@ async fn spaces(
                 role: role_dto(space.role),
                 seq: space.seq,
                 members: Vec::new(),
-            })
-            .collect(),
-        invitations: invitations
-            .into_iter()
-            .filter_map(|invitation| {
-                Some(SpaceInvitationDto {
-                    space_id: invitation.space.id,
-                    target: target(invitation.space.scope)?,
-                    owner: person(&people, invitation.space.owner),
-                    role: role_dto(invitation.space.role),
-                    record: invitation.record.map(record),
-                })
             })
             .collect(),
     };
@@ -234,6 +221,50 @@ async fn spaces(
         });
     }
     Ok(details(data))
+}
+
+/// Pending invitations, oldest first. Never includes a planning record.
+#[utoipa::path(
+    get, path = "/api/v1/sealed/invitations", tag = "encryption", operation_id = "listSpaceInvitations",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, body = ListResponse<SpaceInvitationDto>),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn invitations(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<Json<ListResponse<SpaceInvitationDto>>, HttpError> {
+    let service = &state.encryption.service;
+    service.require_encrypted(caller.user_id).await?;
+    let invitations = service.invitations(caller.user_id).await?;
+    let people = state
+        .planning
+        .people
+        .known(invitations.iter().map(|invitation| invitation.space.owner))
+        .await?;
+    let items: Vec<_> = invitations
+        .into_iter()
+        .filter_map(|invitation| {
+            Some(SpaceInvitationDto {
+                space_id: invitation.space.id,
+                target: target(invitation.space.scope)?,
+                owner: person(&people, invitation.space.owner),
+                role: role_dto(invitation.space.role),
+                title: invitation.title.map(|title| EnvelopeDto {
+                    kid: title.kid,
+                    sealed: title.data,
+                }),
+            })
+        })
+        .collect();
+    Ok(Json(ListResponse {
+        total: items.len() as u64,
+        items,
+    }))
 }
 
 /// Tells that a goal or project has a key of its own, the one of an RSAuth group that the caller
@@ -484,7 +515,8 @@ async fn names(
         (status = 403, description = "The caller is not the owner", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 422, description = "MEMBER_NOT_ENCRYPTED, ALREADY_MEMBER or TOO_MANY_MEMBERS", body = ErrorResponse)
+        (status = 422, description = "MEMBER_NOT_ENCRYPTED, ALREADY_MEMBER, TOO_MANY_MEMBERS or TOO_MANY_INVITATIONS", body = ErrorResponse),
+        (status = 429, description = "INVITE_RATE_LIMITED", body = ErrorResponse)
     )
 )]
 async fn invite(
@@ -501,7 +533,12 @@ async fn invite(
     state
         .encryption
         .service
-        .invite(caller.user_id, id, member)
+        .invite(
+            caller.user_id,
+            id,
+            member,
+            input.title.map(envelope).transpose()?,
+        )
         .await?;
     tracing::info!(user_id = %caller.user_id, member_id = %input.account_id, space_id = %id, "api.sealed.member.invited");
     Ok(StatusCode::NO_CONTENT)
