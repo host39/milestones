@@ -1,0 +1,225 @@
+//! Exercise an installation restore on a separate PostgreSQL database, including RSAuth tables.
+
+use std::panic::{AssertUnwindSafe, resume_unwind};
+
+use futures_util::FutureExt;
+use milestones_core::BoxError;
+use milestones_database::operations::migrate;
+use rsauth::vault::VaultError;
+use rsauth::{AuthConfig, EncryptionConfig, RsAuth};
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{Connection, Executor};
+use uuid::Uuid;
+
+use super::*;
+use crate::{PASSWORD, app, login, register};
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn whole_database_restore_reopens_default_vault_without_a_key_prompt(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    restored_installation(pool, false).await
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn whole_database_restore_reopens_private_vault_after_explicit_review(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    restored_installation(pool, true).await
+}
+
+const SETUP: &str = "whole-database-restore-test";
+
+fn settings() -> AuthConfig {
+    AuthConfig::builder()
+        .public_url(crate::SERVER)
+        .setup_token(SETUP)
+        .opaque_setup(rsauth::opaque::generate_setup())
+        .encryption(
+            EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY).expect("fixture key"),
+        )
+        .registration(rsauth::Signups::Open)
+        .build()
+        .expect("test authentication")
+}
+
+async fn server(pool: DbPool, config: AuthConfig) -> axum::Router {
+    let auth = RsAuth::builder()
+        .pool(pool.clone())
+        .config(config)
+        .build()
+        .await
+        .expect("test auth");
+    app(pool, &auth)
+}
+
+async fn create_snapshot(
+    source: DbPool,
+    options: &PgConnectOptions,
+    admin: &mut PgConnection,
+) -> Result<String, BoxError> {
+    let name = options.get_database().expect("disposable test database");
+    assert!(name.starts_with("_sqlx_test_"));
+    assert!(
+        name.as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+    );
+    let snapshot = format!("_sqlx_test_401_restore_{}", Uuid::now_v7().simple());
+    // PostgreSQL templates copy every schema and table, including the vault, sessions and shares.
+    // The test will continue writing to the original database, independently of this snapshot.
+    source.close().await;
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{snapshot}\" TEMPLATE \"{name}\""
+        )))
+        .await?;
+    Ok(snapshot)
+}
+
+async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxError> {
+    migrate::prepare(&source, true).await?;
+    let settings = settings();
+    let live = server(source.clone(), settings.clone()).await;
+    let member = register(&live, "root", Some(SETUP)).await;
+    let owner = register(&live, "gardener", None).await;
+    let wires = [line(&live, &owner, false), line(&live, &member, false)];
+    let [(first, _), (second, _)] = lies::friends([&wires[0], &wires[1]], [&owner, &member]).await;
+    if private {
+        let (keys, slots) = new_vault();
+        first
+            .only_my_devices(keys, slots)
+            .await
+            .expect("private vault before the backup");
+    }
+    let old_keys = first.keys().await;
+    let old_vault = first.vault().await.expect("backed-up vault");
+    let (garden, tasks) = lies::project(&first, "Garden", "Before backup").await;
+    let (other, shared_tasks) = lies::project(&first, "Plans", "Original plan").await;
+    lies::project(&second, "Personal", "Before the share").await;
+
+    let options = source.connect_options().as_ref().clone();
+    let mut admin = PgConnection::connect_with(&options.clone().database("postgres")).await?;
+    let snapshot = create_snapshot(source, &options, &mut admin).await?;
+    let result = AssertUnwindSafe(async {
+        let current = DbPool::connect_with(options.clone()).await?;
+        let live = server(current.clone(), settings.clone()).await;
+
+        let latest_owner = Engine::open(resume(&wires[0], &live, &owner), me(&owner), old_keys.clone(), None)
+            .await.expect("live vault opens");
+        let later_member = Engine::connect(resume(&wires[1], &live, &member), me(&member), None, None)
+            .await.expect("member opens");
+        let (new_keys, slots) = new_vault();
+        latest_owner.replace_key(new_keys.clone(), slots).await.expect("key changed after backup");
+        for (engine, peer) in [(&latest_owner, me(&member).id), (&later_member, me(&owner).id)] {
+            let contact = engine.key_of(peer).await.expect("lookup").expect("contact");
+            engine.accept_key(peer, &contact.code, true).await.expect("verified contact");
+        }
+        let later_title = "Later private edit";
+        rename(&latest_owner, garden, later_title).await;
+        lies::share(&latest_owner, other, "root", &later_member).await;
+        latest_owner.sync().await.expect("share sent");
+        later_member.sync().await.expect("new share received");
+        let shared = lies::space_of(&current, other).await;
+        append(&later_member, other, &shared_tasks, "Later shared edit").await;
+        later_member.sync().await.expect("shared edit cached");
+        latest_owner.sync().await.expect("shared edit read by owner");
+        let owner_private = wires[0].kept(me(&owner).id).await;
+        let member_shared = wires[1].kept(shared).await;
+        assert!(!owner_private.is_empty() && !member_shared.is_empty());
+        let next_seen = latest_owner.seen().await;
+        let member_seen = later_member.seen().await;
+        let member_keys = later_member.keys().await;
+        assert_ne!(old_vault.kid, latest_owner.vault().await.expect("renewed vault").kid);
+
+        let recovered = DbPool::connect_with(options.database(&snapshot)).await?;
+        // Match the installer: discard session credentials and mark each restored history.
+        sqlx::raw_sql(
+            "BEGIN; DELETE FROM auth.sessions; DELETE FROM auth.access_tokens;
+             UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq;
+             COMMIT;",
+        ).execute(&recovered).await?;
+        let restored = server(recovered.clone(), settings).await;
+        let owner = login(&restored, "gardener", PASSWORD).await;
+        let member = login(&restored, "root", PASSWORD).await;
+        let active = if private {
+            Engine::open(line(&restored, &owner, false), me(&owner), old_keys.clone(), None).await
+        } else {
+            Engine::connect(line(&restored, &owner, false), me(&owner), None, None).await
+        }.expect("a device with no later memory opens the snapshot");
+        assert_eq!(active.vault().await.expect("restored header"), old_vault);
+        assert!(active.seen().await.sharing.is_some());
+        rename(&active, garden, "Current server version").await;
+        append(&active, garden, &tasks, "New task after restore").await;
+        let wire = resume(&wires[0], &restored, &owner);
+        let reopened = Engine::connect(wire.clone(), me(&owner), Some(new_keys), Some(next_seen.clone())).await;
+        let reopened = if private {
+            assert!(matches!(reopened, Err(Fault::Vault(VaultError::Rollback))));
+            Engine::review_private_restore(wire, me(&owner), old_keys, next_seen, &old_vault)
+                .await.expect("owner confirmed the older private vault")
+        } else {
+            reopened.expect("default access opens again without a key prompt")
+        };
+
+        let member_wire = resume(&wires[1], &restored, &member);
+        let viewer = Engine::connect(member_wire, me(&member), Some(member_keys), Some(member_seen))
+            .await.expect("the newer member device opens after the restore");
+        assert_eq!(data(&get(&reopened, &format!("{PROJECTS}/{garden}")).await, "title"), "Current server version");
+        assert_eq!(titles(&reopened, &tasks).await, titles(&active, &tasks).await);
+        assert_eq!(titles(&active, &tasks).await, ["Before backup", "New task after restore"]);
+        assert_eq!(wires[0].kept(me(&owner).id).await, owner_private);
+        assert!(reopened.problems().await.iter().any(|issue| issue.code == "WENT_BACK"));
+        let (earlier, _) = reopened.previous_backup().await.expect("older private copy remains");
+        assert!(earlier.windows(later_title.len()).any(|part| part == later_title.as_bytes()));
+
+        assert_eq!(try_ask(&viewer, "GET", &shared_tasks, "", Value::Null).await.status, 404);
+        assert_eq!(wires[1].kept(shared).await, member_shared);
+        assert!(viewer.problems().await.iter().any(|issue| issue.code == "WENT_BACK"));
+        assert_eq!(titles(&active, &shared_tasks).await, ["Original plan"]);
+        assert!(!lies::has_key(&recovered, shared, me(&member).id).await);
+        assert!(lies::sealed_in(&recovered, shared).await.is_empty());
+        Ok::<(), BoxError>(())
+    }).catch_unwind().await;
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE \"{snapshot}\" WITH (FORCE)"
+        )))
+        .await?;
+    match result {
+        Ok(result) => result,
+        Err(panic) => resume_unwind(panic),
+    }
+}
+
+fn resume(old: &Line, router: &axum::Router, session: &Value) -> Line {
+    let mut resumed = line(router, session, false);
+    resumed.copies = Rc::clone(&old.copies);
+    resumed
+}
+
+async fn rename(device: &Engine<Line>, project: Uuid, title: &str) {
+    let path = format!("{PROJECTS}/{project}");
+    let saved = get(device, &path).await;
+    ask(
+        device,
+        "PATCH",
+        &path,
+        data(&saved, "revision"),
+        json!({"title":title}),
+    )
+    .await;
+}
+
+async fn append(device: &Engine<Line>, project: Uuid, tasks: &str, title: &str) {
+    let saved = get(device, &format!("{PROJECTS}/{project}")).await;
+    ask(
+        device,
+        "POST",
+        tasks,
+        data(&saved, "revision"),
+        json!({"title":title}),
+    )
+    .await;
+}
