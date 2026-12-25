@@ -105,56 +105,44 @@ Enable this mode when Authelia already authenticates visitors through your rever
 WEB_ORIGIN=https://milestones.example.com
 AUTH_METHODS=password,forward
 AUTH_FORWARD_PROVIDER=authelia
-AUTH_FORWARD_PROXIES=172.30.0.2
+AUTH_FORWARD_PROXIES=172.30.1.2
 AUTH_FORWARD_NEW_ACCOUNTS=pending
 ```
 
 Use the proxy’s actual socket address as seen by Milestones. Put the API and proxy on a private network and remove the API’s published port for this deployment. Only the proxy should be able to connect from an address in `AUTH_FORWARD_PROXIES`. If a gateway rewrites the addresses of multiple services to one shared address, give the proxy a dedicated connection to the API. `AUTH_TRUSTED_PROXIES` controls client-IP reporting separately and does not authorize identity assertions.
 
-This Caddy example assumes the proxy has the dedicated address above, the API is reachable as `milestones:3000`, and the [Authelia authorization endpoint](https://www.authelia.com/integration/proxies/caddy/) is configured for the site.
-
-```caddyfile
-milestones.example.com {
-    route {
-        request_header -Remote-User
-        request_header -Remote-Name
-        request_header -Remote-Email
-        request_header -Remote-Groups
-
-        @exchange {
-            method POST
-            path /web/api/auth/forward/session
-        }
-        handle @exchange {
-            forward_auth authelia:9091 {
-                uri /api/authz/forward-auth
-                copy_headers Remote-User Remote-Name
-            }
-            reverse_proxy milestones:3000
-        }
-
-        @clients path /api/* /mcp /.well-known/oauth-* /oauth/register /oauth/token /web/api/* /health /health/* /auth/android/callback
-        handle @clients {
-            reverse_proxy milestones:3000 {
-                flush_interval -1
-            }
-        }
-
-        handle {
-            forward_auth authelia:9091 {
-                uri /api/authz/forward-auth
-            }
-            reverse_proxy milestones:3000
-        }
-    }
-}
-```
+The [Caddyfile](../deploy/Caddyfile) sends the portal to `authelia:9091` and Milestones to `api:3000`. It copies `Remote-User` and `Remote-Name` from Authelia only for `POST /web/api/auth/forward/session`.
 
 For Traefik or nginx, use the same route order. Strip the identity headers from every incoming request, then set the user and name only from the successful Authelia response on the exchange route. Preserve the request path and `Origin` header. Keep the native API, MCP and OAuth client paths, the Android callback, and the browser live-update stream outside the portal redirect. API and stream requests use Milestones credentials. Android and MCP clients use their own supported sign-in or tokens. The consent page at `/oauth/authorize` stays behind the portal, because a person opens it in the browser.
 
 After Authelia signs you in, select **Sign In with Reverse Proxy** in Milestones. On first setup, review the displayed account and enter the server’s setup token to create the first administrator. Later new accounts wait for approval by default. RSAuth uses `Remote-User` and optional `Remote-Name`. Apply group restrictions in Authelia, and manage roles and approvals in Milestones. RSAuth does not use `Remote-Email` or `Remote-Groups`. A proxy identity creates its own account, so choose either OIDC or forward auth for the same people when you want a single identity.
 
 Signing out in Milestones revokes its session cookie. Ending the Authelia session alone does not revoke a Milestones session. Disable the account in Milestones when you need to revoke access there.
+
+### Run Caddy and Authelia With Compose
+
+Use the [optional overlay](../deploy/compose.authelia.yml) with Docker Compose v2.24.4 or newer. It removes the API’s host port. Caddy terminates TLS on the two HTTPS origins and publishes ports 80 and 443. Point both names at this host, allow certificate issuance and apply the [public proxy limits](#first-start). If you already run these services, adapt the Caddyfile to your existing network instead.
+
+Add the forward-auth settings above and these values to the private Compose environment file. Use your own domains and an absolute directory outside the checkout.
+
+```dotenv
+AUTHELIA_ORIGIN=https://auth.example.com
+AUTHELIA_CONFIG_DIR=/srv/authelia
+```
+
+Mount your existing Authelia directory as `/config`. It must contain `configuration.yml` and any local user, secret and storage files it references. Configure the [forward-auth endpoint](https://www.authelia.com/integration/proxies/caddy/), session cookie domain, portal URL and access policy for Milestones. Keep Authelia’s data and Caddy’s certificate storage in separate backups.
+
+The overlay sets both proxy lists to Caddy’s dedicated address `172.30.1.2` and fixes the identity headers to match the Caddyfile. Caddy connects to the two private upstreams directly, including on hosts that configure an outbound proxy for containers. Check that `172.30.1.0/29` is free. If it overlaps another network, adjust the proxy subnet, both static addresses and the environment file together.
+
+Use both files for subsequent Compose updates. Check the merged settings before starting the services. The readiness check now goes through Caddy.
+
+```bash
+compose=(docker compose --env-file "$HOME/.config/milestones/.env"
+  -f deploy/compose.yml -f deploy/compose.authelia.yml)
+"${compose[@]}" config --quiet
+"${compose[@]}" up -d
+curl -fsS --retry 30 --retry-delay 2 --retry-all-errors https://milestones.example.com/health/ready
+```
 
 ## Startup and Migrations
 

@@ -1,0 +1,57 @@
+# Use with compose.yml. Only Caddy publishes ports.
+services:
+  api:
+    ports: !reset []
+    environment:
+      AUTH_METHODS: ${AUTH_METHODS:?Include forward in AUTH_METHODS}
+      AUTH_FORWARD_PROVIDER: ${AUTH_FORWARD_PROVIDER:-authelia}
+      AUTH_FORWARD_USER_HEADER: Remote-User
+      AUTH_FORWARD_NAME_HEADER: Remote-Name
+      AUTH_FORWARD_PROXIES: &caddy_ip 172.30.1.2
+      AUTH_TRUSTED_PROXIES: *caddy_ip
+    networks:
+      default:
+      proxy:
+        ipv4_address: 172.30.1.3
+
+  authelia:
+    image: authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
+    networks: [portal]
+    volumes:
+      - type: bind
+        source: ${AUTHELIA_CONFIG_DIR:?Set the absolute path of the Authelia configuration directory}
+        target: /config
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      WEB_ORIGIN: ${WEB_ORIGIN:?Set the HTTPS origin for Milestones}
+      AUTHELIA_ORIGIN: ${AUTHELIA_ORIGIN:?Set the HTTPS origin for Authelia}
+      NO_PROXY: &private_upstreams api,authelia,localhost,127.0.0.1
+      no_proxy: *private_upstreams
+    networks:
+      portal:
+      proxy:
+        ipv4_address: *caddy_ip
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+networks:
+  portal:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.30.1.0/29
+
+volumes:
+  caddy_data:
+  caddy_config:
