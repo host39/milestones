@@ -19,7 +19,7 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::{BrowserRequest, Encryption};
+use crate::{AppState, BrowserRequest, Encryption};
 
 const PROVIDER_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -30,7 +30,7 @@ const PASSWORD_FINISH: &str = "/api/auth/opaque/password/finish";
 struct DevicePassword;
 
 /// The installed app requires these paths so an older deployment fails before a password changes.
-pub(crate) fn device_passwords(provider: Router) -> Router {
+pub(crate) fn device_passwords(provider: Router) -> Router<AppState> {
     let finish = provider.clone();
     Router::new()
         .route(

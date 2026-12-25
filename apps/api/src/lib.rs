@@ -220,7 +220,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
                 browser_session,
             ))
     });
-    let device_passwords = account::device_passwords(router.clone());
+    let device_passwords = account::device_passwords(router.clone().with_state(state.clone()));
     let mut app = logged(
         router
             .merge(device_passwords)
