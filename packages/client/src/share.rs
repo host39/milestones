@@ -226,10 +226,14 @@ impl State {
         }
         for id in ended {
             api.act("DELETE", format!("{SEALED}/spaces/{id}")).await?;
-            self.spaces.remove(&id);
+            let held = self.spaces.remove(&id);
             self.ending.remove(&id);
             self.circle.trust.forget(&id.to_string());
-            api.0.drop_kept(id).await;
+            // These are spaces we own. Ending a share moves its current records,
+            // but cannot acknowledge an earlier history on this device.
+            if !held.is_some_and(|held| held.has_preserved_copy()) {
+                api.0.drop_kept(id).await;
+            }
         }
         if changed {
             self.circle.save(api, &self.ring).await?;

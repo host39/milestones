@@ -161,11 +161,19 @@ impl Held {
         self.info.target.is_some()
     }
 
+    pub fn has_preserved_copy(&self) -> bool {
+        self.copy == Copy::Preserved
+    }
+
     fn start_again(&mut self) {
         self.seq = 0;
         self.settled = None;
         self.again = Some(HashSet::new());
-        self.copy = Copy::Outdated;
+        // A second restore can rewind the current view while the original fork
+        // is still on disk. Acknowledging this replay must not erase that fork.
+        if !self.has_preserved_copy() {
+            self.copy = Copy::Outdated;
+        }
     }
 
     fn space(&self, account: Uuid) -> Space {
@@ -241,7 +249,8 @@ impl State {
         let gone: Vec<Uuid> = self.spaces.keys().copied().filter(gone).collect();
         for id in gone {
             if let Some(held) = self.spaces.remove(&id) {
-                let keep = restored && held.info.owner.id == self.account;
+                let keep =
+                    held.info.owner.id == self.account && (restored || held.has_preserved_copy());
                 self.forget(held);
                 if !keep {
                     api.0.drop_kept(id).await;
