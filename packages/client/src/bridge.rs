@@ -12,6 +12,9 @@ use crate::server::{Call, Payload, Reply, Server};
 use crate::vault::locked;
 use crate::ways::Unlock;
 
+#[cfg(target_os = "android")]
+mod archive;
+
 /// What the app asks for, as `{ "name": …, "args": … }`.
 #[derive(Deserialize)]
 #[serde(
@@ -43,6 +46,27 @@ enum Ask {
     Chat {
         path: String,
         body: String,
+    },
+    #[cfg(target_os = "android")]
+    WriteBackup {
+        owner: Uuid,
+        file: i32,
+        selection: milestones_contracts::ExportRequest,
+        password: Option<String>,
+    },
+    #[cfg(target_os = "android")]
+    PreviewBackup {
+        owner: Uuid,
+        file: i32,
+        password: Option<String>,
+    },
+    #[cfg(target_os = "android")]
+    RestoreBackup {
+        owner: Uuid,
+        file: i32,
+        password: Option<String>,
+        replacement: Option<String>,
+        transfer: Option<String>,
     },
     Problems,
     KeyOf {
@@ -159,6 +183,53 @@ impl<S: Server> Bridge<S> {
                 };
                 Ok(json!({ "path": call.path, "body": body }))
             }
+            #[cfg(target_os = "android")]
+            Ask::WriteBackup {
+                owner,
+                file,
+                selection,
+                password,
+            } => {
+                let engine = self.backup_engine(owner)?;
+                let output = archive::output(file)?;
+                let archive = engine
+                    .back_up(&archive::choice(selection)?, password)
+                    .await?;
+                archive::write(output, &archive)?;
+                Ok(Value::Null)
+            }
+            #[cfg(target_os = "android")]
+            Ask::PreviewBackup {
+                owner,
+                file,
+                password,
+            } => {
+                let engine = self.backup_engine(owner)?;
+                Ok(json!(
+                    engine
+                        .preview_backup(archive::read(file)?, password)
+                        .await?
+                ))
+            }
+            #[cfg(target_os = "android")]
+            Ask::RestoreBackup {
+                owner,
+                file,
+                password,
+                replacement,
+                transfer,
+            } => {
+                let engine = self.backup_engine(owner)?;
+                let archive = archive::read(file)?;
+                let preview = if let Some(token) = transfer {
+                    engine.transfer_backup(archive, password, token).await?
+                } else {
+                    engine
+                        .restore_backup(archive, password, replacement)
+                        .await?
+                };
+                Ok(json!(preview))
+            }
             Ask::Problems => Ok(json!(self.engine()?.problems().await)),
             Ask::KeyOf { account } => Ok(json!(self.engine()?.key_of(account).await?)),
             Ask::AcceptKey {
@@ -175,5 +246,14 @@ impl<S: Server> Bridge<S> {
                 Ok(Value::Null)
             }
         }
+    }
+
+    #[cfg(target_os = "android")]
+    fn backup_engine(&self, owner: Uuid) -> Result<&Engine<S>, Fault> {
+        let engine = self.engine()?;
+        if engine.account() != owner {
+            return Err(locked());
+        }
+        Ok(engine)
     }
 }
