@@ -1764,6 +1764,18 @@ impl State {
             .collect()
     }
 
+    /// A record that opened in the signed-in account's own private space.
+    pub(crate) fn has_usable_private_record(&self, kind: RecordKind, id: Uuid) -> bool {
+        self.spaces.get(&self.account).is_some_and(|held| {
+            held.info.id == self.account
+                && held.info.owner.id == self.account
+                && !held.is_shared()
+                && held
+                    .live(&(kind.as_str(), id))
+                    .is_some_and(|kept| kept.usable)
+        })
+    }
+
     /// How many records of a space cannot be shown.
     pub fn unreadable(&self) -> impl Iterator<Item = (&SpaceDto, usize)> {
         self.spaces.values().filter_map(|held| {

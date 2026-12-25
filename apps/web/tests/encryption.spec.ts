@@ -484,6 +484,22 @@ test("Replace Key explains what stays shared before creating a new key", async (
   expect(ended).toBe(1);
 });
 
+test("Encryption settings shows when no files from deleted goals are available", async ({
+  page,
+}) => {
+  test.slow();
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  const { dialog } = await turnOn(page);
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  await openSettings(page);
+  await dialog.getByRole("button", { name: "Files From Deleted Goals" }).click();
+  await expect(dialog).toContainText("No files from deleted goals are available.");
+  await expect(dialog.getByRole("button", { name: "Download a Copy" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Files From Deleted Goals" })).toBeVisible();
+});
+
 test("an unavailable invitation inbox does not block encrypted planning", async ({ page }) => {
   test.slow();
   const server = await encryption(page);

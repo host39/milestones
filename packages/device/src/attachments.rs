@@ -120,6 +120,32 @@ impl Store {
         })
     }
 
+    /// Locally readable attachments whose goal has a recorded deletion.
+    pub fn retained_goal_attachments(&self, owner: Uuid) -> Vec<Attachment> {
+        self.read(|data| {
+            data.attachments
+                .iter()
+                .filter(|(id, row)| {
+                    row.item.id() == *id
+                        && row.key.is_some()
+                        && data.retained_goal_attachment(owner, &row.item)
+                })
+                .map(|(_, row)| row.item.clone())
+                .collect()
+        })
+    }
+
+    /// Rechecks a single attachment in the current local records.
+    pub fn retained_goal_attachment(&self, owner: Uuid, id: Uuid) -> Option<Attachment> {
+        self.read(|data| {
+            let row = data.attachments.get(id)?;
+            (row.item.id() == id
+                && row.key.is_some()
+                && data.retained_goal_attachment(owner, &row.item))
+            .then(|| row.item.clone())
+        })
+    }
+
     /// Identify a lost attachment after an installation restore, without logging its name.
     pub fn attachment_name(&self, id: Uuid) -> Option<String> {
         self.read(|data| {

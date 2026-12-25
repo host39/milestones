@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use js_sys::{Array, Error, Uint8Array};
 use milestones_client::{
-    BackupChoice, Call, Engine, Fault, Me, Seen, Unlock, Way, check_backup_size, vault_code,
+    BackupChoice, Call, Download, Engine, Fault, Me, Seen, Unlock, Way, check_backup_size,
+    vault_code,
 };
 use rsauth::vault::prf::{Setup, Target, request_options};
 use rsauth::vault::{Header, Keys, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
@@ -24,6 +25,14 @@ use crate::host::{Host, answer, body, payload};
 pub(crate) fn random(bytes: &mut [u8]) {
     // Without a generator nothing can be encrypted at all.
     getrandom::fill(bytes).expect("the browser has a secure random generator");
+}
+
+fn downloaded(file: Download) -> Array {
+    Array::of3(
+        &file.file_name.into(),
+        &file.media_type.into(),
+        &Uint8Array::from(&file.bytes[..]).into(),
+    )
 }
 
 fn thrown(code: &str, message: &str) -> JsValue {
@@ -221,12 +230,27 @@ impl Device {
 
     /// `[name, type, bytes]`.
     pub async fn download(&self, path: String) -> Result<Array, JsValue> {
-        let file = done(self.engine.download(&path).await).await?;
-        Ok(Array::of3(
-            &file.file_name.into(),
-            &file.media_type.into(),
-            &Uint8Array::from(&file.bytes[..]).into(),
-        ))
+        Ok(downloaded(done(self.engine.download(&path).await).await?))
+    }
+
+    #[wasm_bindgen(js_name = retainedGoalAttachments)]
+    pub async fn retained_goal_attachments(&self) -> Result<String, JsValue> {
+        write(&done(self.engine.retained_goal_attachments().await).await?)
+    }
+
+    #[wasm_bindgen(js_name = downloadRetainedGoalAttachment)]
+    pub async fn download_retained_goal_attachment(
+        &self,
+        attachment: String,
+    ) -> Result<Array, JsValue> {
+        let attachment = id(&attachment)?;
+        let file = done(
+            self.engine
+                .download_retained_goal_attachment(attachment)
+                .await,
+        )
+        .await?;
+        Ok(downloaded(file))
     }
 
     /// Writes a backup, as an encrypted age file if there is a `password`.

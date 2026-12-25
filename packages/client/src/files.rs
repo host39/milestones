@@ -3,18 +3,21 @@
 
 use axum::response::IntoResponse;
 use jiff::Timestamp;
+use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, DomainError, Record, Role,
-    Shared, WorkParent, WorkScope,
+    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, AttachmentTarget,
+    DomainError, Record, Role, Shared, WorkParent, WorkScope,
 };
 use milestones_planning::attachments::{created, validate_name};
 use rsauth::vault::Keys;
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::fault::Fault;
 use crate::random;
 use crate::server::{Reply, Server};
+use crate::state::State;
 use crate::sync::{SEALED, shared};
 
 const FILE: &str = "milestones/file/v1";
@@ -25,6 +28,22 @@ pub struct Download {
     pub file_name: String,
     pub media_type: String,
     pub bytes: Vec<u8>,
+}
+
+/// The local name and ID of a private goal attachment available to download.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedGoalAttachment {
+    pub id: Uuid,
+    pub file_name: String,
+}
+
+fn private_goal_file(state: &State, item: &Attachment) -> bool {
+    let AttachmentTarget::Goal(goal) = item.target() else {
+        return false;
+    };
+    state.has_usable_private_record(RecordKind::Goal, goal)
+        && state.has_usable_private_record(RecordKind::Attachment, item.id())
 }
 
 /// The key of the file, and the file sealed with it.
@@ -195,6 +214,38 @@ impl<S: Server> Engine<S> {
             file_name: item.file_name().to_owned(),
             media_type: item.media_type().to_owned(),
             bytes: self.read_file(id, item.file_id()).await?,
+        })
+    }
+
+    /// Lists locally readable files left behind by a confirmed private goal deletion.
+    pub async fn retained_goal_attachments(&self) -> Result<Vec<RetainedGoalAttachment>, Fault> {
+        let mut state = self.lock().await;
+        self.update(&mut state).await?;
+        Ok(self
+            .store
+            .retained_goal_attachments(self.account())
+            .into_iter()
+            .filter(|item| private_goal_file(&state, item))
+            .map(|item| RetainedGoalAttachment {
+                id: item.id(),
+                file_name: item.file_name().to_owned(),
+            })
+            .collect())
+    }
+
+    /// Downloads a copy from the private space without changing the attachment or its goal.
+    pub async fn download_retained_goal_attachment(&self, id: Uuid) -> Result<Download, Fault> {
+        let mut state = self.lock().await;
+        self.update(&mut state).await?;
+        let item = self
+            .store
+            .retained_goal_attachment(self.account(), id)
+            .filter(|item| private_goal_file(&state, item))
+            .ok_or_else(|| DomainError::not_found("Attachment", id.to_string()))?;
+        Ok(Download {
+            file_name: item.file_name().to_owned(),
+            media_type: item.media_type().to_owned(),
+            bytes: self.read_attachment(&item).await?,
         })
     }
 

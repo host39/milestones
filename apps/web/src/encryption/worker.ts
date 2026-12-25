@@ -112,6 +112,8 @@ const calls = {
     return device().upload(path, file.name, type, await read(file));
   },
   download: (path: string) => device().download(path),
+  retainedGoalAttachments: () => device().retainedGoalAttachments(),
+  downloadRetainedGoalAttachment: (id: string) => device().downloadRetainedGoalAttachment(id),
   backUp: (choice: BackupChoice, password?: string) => device().backUp(choice, password),
   async previewBackup(file: File, password?: string) {
     return device().previewBackup(await readBackup(file), password);
