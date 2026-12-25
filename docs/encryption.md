@@ -28,6 +28,8 @@ The server reserves each planning record’s ID, kind and owner across encryptio
 
 If two encrypted accounts already used the same ID before reservations were added, both copies can still sync. Neither can turn encryption off while the ID is ambiguous. If one copy was already in an unencrypted account, that account keeps its reservation.
 
+Conversion failure logs retain stable error codes. PostgreSQL validation failures log SQLSTATE. These entries omit record contents and database error messages.
+
 ## What Doesn’t Work
 
 | Feature | Why |

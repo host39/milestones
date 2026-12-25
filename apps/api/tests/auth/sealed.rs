@@ -20,6 +20,7 @@ use rsauth::vault::{
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 use crate::resources::{Client, failure, sessions, sessions_with_storage};
@@ -660,6 +661,57 @@ async fn conversion_workers_do_not_wait_for_bodies_without_attachment_storage(po
     tokio::time::timeout(deadline, owner.turn_on())
         .await
         .expect("cancellation releases the first caller's staging turn");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn conversion_rejects_bad_rows_without_logging_record_content(pool: DbPool) {
+    const TITLE: &str = "Sensitive goal title for conversion log test";
+    let (router, user, _) = sessions(pool.clone()).await;
+    let device = Device::new(&router, &user).await;
+    let (_, path) = create(&device.client, "/api/v1/goals", json!({"title": TITLE})).await;
+    device.turn_on().await;
+
+    // Let PostgreSQL put a record value in the error message, as some validation failures do.
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_conversion_goal() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Rejected title: ' || NEW.title;
+         END; $$;
+         CREATE TRIGGER reject_conversion_goal BEFORE INSERT ON goals
+         FOR EACH ROW EXECUTE FUNCTION reject_conversion_goal();",
+    )
+    .execute(&pool)
+    .await
+    .expect("install fixture rejection");
+
+    let logs = tempfile::NamedTempFile::new().expect("temporary log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(logs.reopen().expect("log writer"))
+        .finish();
+    let rejected = device.turn_off().with_subscriber(subscriber).await;
+    failure(&rejected, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    assert_eq!(rejected.body["field"], "records");
+    assert!(!rejected.body.to_string().contains(TITLE));
+    let logs = std::fs::read_to_string(logs.path()).expect("read temporary log");
+    assert!(
+        logs.lines().any(|line| {
+            line.contains("database.sealed.plain.refused") && line.contains("23514")
+        })
+    );
+    assert!(!logs.contains(TITLE));
+
+    assert_eq!(
+        device.client.get(SEALED).await.body["data"]["encrypted"],
+        true
+    );
+    sqlx::query("DROP TRIGGER reject_conversion_goal ON goals")
+        .execute(&pool)
+        .await
+        .expect("remove fixture rejection");
+    done(&device.turn_off().await);
+    assert_eq!(device.client.get(&path).await.body["data"]["title"], TITLE);
 }
 
 #[sqlx::test(migrations = false)]
