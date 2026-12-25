@@ -169,7 +169,7 @@ What stays possible:
 - A browser that never saw the account trusts the server about it. With a sign-in through an identity provider or a reverse proxy, the server alone says which account that is. The same holds for a phone that never saw it.
 - After a restart, a device takes records under a former key of a shared space again, until it has read the space once.
 - A server that hides one shared project can offer another space of the same owner in its place, when somebody in that space made a copy of the project. To the device it looks like a project that was shared again.
-- A record that another device wrote after a restore, with the version number that this device knows, is not noticed.
+- The installation restore procedure assigns new history IDs. A device that detects diverged histories pulls the restored copy from the beginning, including records whose versions match the cached copy. Restoring PostgreSQL without resetting the histories can leave devices unaware of the restore.
 - A new device cannot tell that the server withheld a later private sharing decision. It refuses to use an empty removal in place of the private `inbox`. Older removals without markers still need review ([#292](https://github.com/host39/milestones/issues/292)).
 
 ### Measurements
