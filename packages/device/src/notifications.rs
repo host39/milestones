@@ -26,12 +26,12 @@ struct Occurrence<'a> {
 
 /// Records keep microseconds.
 fn now() -> Timestamp {
-    let now = Timestamp::now();
+    let now = milestones_core::clock::now();
     Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now)
 }
 
 fn oldest() -> Timestamp {
-    Timestamp::now() - SignedDuration::from_hours(24 * NOTIFICATION_DAYS)
+    milestones_core::clock::now() - SignedDuration::from_hours(24 * NOTIFICATION_DAYS)
 }
 
 fn is_expired(id: Uuid, oldest: Timestamp) -> bool {

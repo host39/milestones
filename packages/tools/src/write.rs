@@ -170,7 +170,7 @@ impl Toolbox<'_> {
             record::project_details(&project),
             "delete_project",
             "projectId",
-            Timestamp::now(),
+            milestones_core::clock::now(),
         ))
     }
 

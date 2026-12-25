@@ -331,7 +331,9 @@ pub(crate) fn page<T, U>(
 }
 
 pub(crate) fn today() -> Date {
-    Offset::UTC.to_datetime(Timestamp::now()).date()
+    Offset::UTC
+        .to_datetime(milestones_core::clock::now())
+        .date()
 }
 
 /// The names whose flag is set.

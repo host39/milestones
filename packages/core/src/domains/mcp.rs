@@ -236,12 +236,12 @@ impl McpService {
         record_id: Option<Uuid>,
     ) -> DomainResult<Uuid> {
         let action = McpAction {
-            id: Uuid::now_v7(),
+            id: crate::clock::identifier(),
             token_id,
             record_id,
             tool: tool.to_owned(),
             outcome: McpOutcome::Started,
-            occurred_at: Timestamp::now(),
+            occurred_at: crate::clock::now(),
             can_undo: false,
             undone_at: None,
         };
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn a_selection_names_distinct_projects_and_never_means_all() {
-        let id = Uuid::now_v7();
+        let id = crate::clock::identifier();
         for ids in [vec![], vec![id, id], vec![Uuid::nil()], vec![id; 101]] {
             assert!(McpSettings::new(true, false, Some(ids)).is_err());
         }

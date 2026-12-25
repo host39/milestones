@@ -132,7 +132,7 @@ impl StatusUpdateService {
         at: Timestamp,
     ) -> DomainResult<StatusUpdate> {
         let update = StatusUpdate {
-            id: Uuid::now_v7(),
+            id: crate::clock::identifier(),
             target,
             author: access.actor,
             fields: checked(fields)?,

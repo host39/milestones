@@ -851,7 +851,9 @@ impl Writer<'_> {
             fields,
             concerned: Concerned::default(),
         };
-        self.data.events.set(Uuid::now_v7(), row);
+        self.data
+            .events
+            .set(milestones_core::clock::identifier(), row);
     }
 }
 

@@ -48,7 +48,7 @@ impl Data {
         concerned: Concerned,
     ) {
         self.events.set(
-            Uuid::now_v7(),
+            milestones_core::clock::identifier(),
             Event {
                 record: record.id(),
                 revision: record.revision(),

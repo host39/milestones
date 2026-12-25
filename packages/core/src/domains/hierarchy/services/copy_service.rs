@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
@@ -58,7 +57,7 @@ impl ProjectService {
             archived: false,
             ..source.fields().clone()
         };
-        let record = Record::new(owner, None, instant(Timestamp::now())?)?;
+        let record = Record::new(owner, None, instant(crate::clock::now())?)?;
         let plan = CopyPlan {
             source: input.source,
             revision: source.record().revision(),

@@ -5,7 +5,7 @@ mod wip;
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::IntoResponse;
-use jiff::{Timestamp, tz::Offset};
+use jiff::tz::Offset;
 use milestones_contracts::{
     BoardColumnValueDto, BoardSourceDto, BoardTaskDto, BoardTasksDto, DetailsResponse,
     ErrorResponse, ListResponse, MoveBoardTaskRequest, MoveTaskRequest, RoadmapDatesDto,
@@ -139,7 +139,9 @@ async fn field_values(
     let Query(input) =
         query.map_err(|_| DomainError::validation("Enter task IDs and an optional filter."))?;
     let tasks = selectors("taskIds", Some(&input.task_ids))?;
-    let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+    let today = Offset::UTC
+        .to_datetime(milestones_core::clock::now())
+        .date();
     let filter = ViewFilter::parse(input.filter.as_deref(), today, access.actor)?;
     let (revision, values) = state
         .views

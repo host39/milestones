@@ -203,7 +203,7 @@ impl IterationBatch {
                 .ok_or_else(|| DomainError::validation("The iteration number is too large."))?;
             let last_date = next_date(first_date, self.duration_days - 1)?;
             result.push(Iteration {
-                id: Uuid::now_v7(),
+                id: crate::clock::identifier(),
                 ordinal,
                 first_date,
                 last_date,

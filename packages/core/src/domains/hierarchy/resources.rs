@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn label_edits_keep_scope_and_link_lifecycle_independent() -> DomainResult<()> {
         let record = Record::sample();
-        let project = Uuid::now_v7();
+        let project = crate::clock::identifier();
         let scope = LabelScope::Project(project);
         let fields = LabelFields {
             name: "Health".into(),
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(label.record().revision(), 2);
         let target = WorkScope {
             parent: WorkParent::Project(project),
-            item_id: Uuid::now_v7(),
+            item_id: crate::clock::identifier(),
         };
         let mut link = LabelAssignment::new(Record::sample(), target, label.id());
         link.delete(link.record().edit())?;
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn attachment_edits_preserve_target_and_validate_all_metadata() -> DomainResult<()> {
-        let target = AttachmentTarget::Task(Uuid::now_v7());
+        let target = AttachmentTarget::Task(crate::clock::identifier());
         let record = Record::sample();
         let fields = AttachmentFields {
             file_name: "notes.txt".into(),

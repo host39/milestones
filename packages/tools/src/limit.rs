@@ -33,7 +33,10 @@ mod tests {
     #[test]
     fn a_connection_waits_for_its_own_window() {
         let limiter = Limiter::default();
-        let (busy, other) = (Uuid::now_v7(), Uuid::now_v7());
+        let (busy, other) = (
+            milestones_core::clock::identifier(),
+            milestones_core::clock::identifier(),
+        );
         let start = Instant::now();
         for _ in 0..MAX_REQUESTS {
             limiter.admit(busy, start).expect("within the limit");

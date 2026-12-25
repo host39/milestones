@@ -363,7 +363,7 @@ impl WorkService {
                 DomainError::validation("Enter a comment of 1–2,000 characters.").with_field("body")
             })?;
         let comment = TaskComment {
-            id: Uuid::now_v7(),
+            id: crate::clock::identifier(),
             author,
             body,
             created_at: instant(at)?,
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn batches_require_distinct_versioned_tasks_and_changes() {
-        let id = Uuid::now_v7();
+        let id = crate::clock::identifier();
         for targets in [
             vec![],
             vec![(id, 1), (id, 2)],

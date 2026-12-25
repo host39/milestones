@@ -2,7 +2,7 @@ use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::header::IF_MATCH;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
-use jiff::{Timestamp, civil::Date};
+use jiff::civil::Date;
 use milestones_contracts::TaskTargetDto;
 use milestones_core::{
     DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions, Shared, TaskFilter,
@@ -86,14 +86,18 @@ impl Filters {
 
     pub fn siblings(self, account: Uuid) -> DomainResult<(TaskFilter, PaginationOptions)> {
         let page = self.page()?;
-        let filter =
-            TaskFilter::parse_at(self.filter.as_deref().unwrap_or_default(), Timestamp::now())?;
+        let filter = TaskFilter::parse_at(
+            self.filter.as_deref().unwrap_or_default(),
+            milestones_core::clock::now(),
+        )?;
         Ok((filter.seen_by(account), page))
     }
 
     pub fn resolve(self, account: Uuid) -> DomainResult<(ViewFilter, PaginationOptions)> {
         let page = self.page()?;
-        let today = jiff::tz::Offset::UTC.to_datetime(Timestamp::now()).date();
+        let today = jiff::tz::Offset::UTC
+            .to_datetime(milestones_core::clock::now())
+            .date();
         Ok((
             ViewFilter::parse(self.filter.as_deref(), today, account)?,
             page,
@@ -468,7 +472,7 @@ impl IfMatch {
             actor: owner,
             id,
             expected_revision: self.0,
-            at: Timestamp::now(),
+            at: milestones_core::clock::now(),
         }
     }
 }
