@@ -640,7 +640,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let bytes = owner.download(&kept_file).await.expect("file").bytes;
     assert_eq!(bytes, b"North");
     let current = revision(&get(&owner, &kept).await);
-    let back = json!({"projectId":inside});
+    let back = json!({"projectId":inside,"confirmSharing":true});
     ask(&owner, "POST", &format!("{kept}/move"), &current, back).await;
     member.sync().await.expect("sync");
     assert_eq!(member.problems().await, []);
