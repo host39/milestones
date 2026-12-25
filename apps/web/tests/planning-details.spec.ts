@@ -247,10 +247,7 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
     if (route.request().method() === "PUT") settings = route.request().postDataJSON();
     return route.fulfill({ json: { data: settings } });
   });
-  const invalid = { ...actions[0], recordId: "unknown", outcome: "failed", canUndo: false };
-  await page.route("**/web/api/v1/mcp/actions?*", (route) =>
-    route.fulfill(list([invalid, ...actions]))
-  );
+  await page.route("**/web/api/v1/mcp/actions?*", (route) => route.fulfill(list(actions)));
   await page.route("**/web/api/v1/mcp/actions/*/undo", (route) => {
     expect(route.request().method()).toBe("POST");
     expect(route.request().headers()["x-milestones-csrf"]).toBe("1");
@@ -274,13 +271,12 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
   await button(page, "Settings").click();
   await button(page, "Connected AI Apps").click();
   const dialog = page.getByRole("dialog", { name: "Connected AI Apps" });
-  await expect(dialog.getByText("Couldn’t display 1 change on this page.")).toBeVisible();
   await dialog.getByLabel("Let AI Apps Connect").check();
   await dialog.getByLabel("Projects").selectOption("chosen");
   await expect(dialog.getByRole("button", { name: "Save Access" })).toBeDisabled();
   await dialog.getByLabel(project.title).check();
   await dialog.getByRole("button", { name: "Save Access" }).click();
-  await expect(dialog.getByText("http://127.0.0.1:4000/mcp")).toBeVisible();
+  await expect(dialog.getByText(new URL("/mcp", page.url()).href)).toBeVisible();
   expect(settings).toEqual({ enabled: true, allowDestructive: false, projectIds: [project.id] });
   await dialog.getByRole("button", { name: /^Undo create_task/ }).click();
   await expect(dialog.getByRole("alert")).toContainText("changed again since");
@@ -294,4 +290,74 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
   await expect(dialog.getByText("Access is paused. Existing connections are saved.")).toBeVisible();
   await dialog.getByRole("button", { name: "Disconnect Planner (MCP)" }).click();
   await expect(dialog.getByText("No connected apps")).toBeVisible();
+});
+
+test("keeps recent changes visible and undoable when one activity row is unreadable", async ({
+  page,
+}) => {
+  await setup(page);
+  const action: McpActionDto = {
+    id: "01994860-38b2-7123-8316-78234be12251",
+    tokenId: crypto.randomUUID(),
+    recordId: task.id,
+    tool: "create_task",
+    outcome: "succeeded",
+    occurredAt: date,
+    canUndo: true,
+    undoneAt: null,
+  };
+  const unreadable = {
+    ...action,
+    id: "01994860-38b2-7123-8316-78234be12252",
+    tool: "unreadable_fixture",
+    occurredAt: null,
+  };
+  const other: McpActionDto = {
+    ...action,
+    id: "01994860-38b2-7123-8316-78234be12253",
+    tool: "update_tasks",
+    outcome: "failed",
+    canUndo: false,
+  };
+  const undoRequests: string[] = [];
+  const actionsPath = "/web/api/v1/mcp/actions";
+  const undoPath = `${actionsPath}/${action.id}/undo`;
+  await page.route("**/web/api/v1/mcp/settings", (route) =>
+    route.fulfill({ json: { data: { enabled: true, allowDestructive: false, projectIds: null } } })
+  );
+  await page.route("**/web/api/v1/mcp/connections", (route) => route.fulfill(list([])));
+  await page.route(`**${actionsPath}?*`, (route) => {
+    const newest = undoRequests.length ? { ...action, canUndo: false, undoneAt: date } : action;
+    return route.fulfill(list([newest, unreadable, other]));
+  });
+  await page.route(`**${actionsPath}/*/undo`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    undoRequests.push(new URL(request.url()).pathname);
+    return route.fulfill({ json: { data: { skipped: 0 } } });
+  });
+
+  await page.goto("/");
+  await button(page, "Casey Chen menu").click();
+  await button(page, "Settings").click();
+  await button(page, "Connected AI Apps").click();
+  const dialog = page.getByRole("dialog", { name: "Connected AI Apps" });
+  const history = dialog.getByRole("list", { name: "Recent changes" });
+  const undoable = history.getByRole("listitem").filter({ hasText: "create_task" });
+  const unaffected = history.getByRole("listitem").filter({ hasText: "update_tasks" });
+  const omission = dialog
+    .getByRole("status")
+    .filter({ hasText: "Couldn’t display 1 change on this page." });
+  await expect(omission).toBeVisible();
+  await expect(history.getByRole("listitem")).toHaveCount(2);
+  await expect(history.getByText("unreadable_fixture")).toHaveCount(0);
+  await expect(undoable.getByText("Done", { exact: true })).toBeVisible();
+  await expect(unaffected.getByText("Failed", { exact: true })).toBeVisible();
+  await undoable.getByRole("button", { name: /^Undo create_task/ }).click();
+  await expect(undoable.getByText("Undone", { exact: true })).toBeVisible();
+  await expect(undoable.getByRole("button", { name: /^Undo/ })).toHaveCount(0);
+  await expect(unaffected.getByText("Failed", { exact: true })).toBeVisible();
+  await expect(omission).toBeVisible();
+  expect(undoRequests).toEqual([undoPath]);
 });
