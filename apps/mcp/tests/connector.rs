@@ -13,7 +13,7 @@ use milestones_database::{DbPool, Env};
 use milestones_mcp::commands::{Commands, Terminal};
 use milestones_mcp::{Access, Bridge, Changes, Error, Http, Location, Profile};
 use rsauth::ports::{RandomTokens, TokenIssuer};
-use rsauth::vault::{Keys, OsRandom, RecoveryKey, new_id};
+use rsauth::vault::{Access as VaultAccess, Keys, OsRandom, RecoveryKey, VaultError, new_id};
 use rsauth::{AuthConfig, EncryptionConfig, RsAuth, base64url, opaque};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -77,10 +77,6 @@ impl World {
             .expect("port");
         let url = format!("http://{}", listener.local_addr().expect("address"));
         let config = AuthConfig::builder()
-            .encryption(
-                rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
-                    .expect("test encryption key"),
-            )
             .setup_token(setup.expose())
             .opaque_setup(opaque::generate_setup())
             .public_url(&url)
@@ -135,8 +131,26 @@ impl World {
         Http::new(&self.url, token).expect("server")
     }
 
-    /// Another device that turns encryption on.
-    async fn encrypt(&self) -> Engine<Http> {
+    fn owner(&self) -> Uuid {
+        self.session["data"]["user"]["id"]
+            .as_str()
+            .expect("account ID")
+            .parse()
+            .expect("UUID")
+    }
+
+    async fn device(&self) -> Engine<Http> {
+        let me = Me {
+            id: self.owner(),
+            name: "Gardener".to_owned(),
+            username: NAME.to_owned(),
+        };
+        Engine::connect(self.http(), me, None, None)
+            .await
+            .expect("opens automatically")
+    }
+
+    async fn private(&self, engine: &Engine<Http>) {
         let random = &mut OsRandom;
         let keys = Keys::generate(random);
         let (first, second) = (new_id(random), new_id(random));
@@ -147,14 +161,16 @@ impl World {
             keys.passphrase(random, &second, "Passphrase", PASSPHRASE)
                 .expect("passphrase"),
         ];
-        let user = &self.session["data"]["user"];
-        let me = Me {
-            id: user["id"].as_str().expect("ID").parse().expect("ID"),
-            name: "Gardener".to_owned(),
-            username: NAME.to_owned(),
-        };
-        let engine = Engine::start(self.http(), me, keys, slots).await;
-        engine.expect("encryption starts")
+        engine
+            .only_my_devices(keys, slots)
+            .await
+            .expect("makes vault private");
+    }
+
+    async fn private_device(&self) -> Engine<Http> {
+        let engine = self.device().await;
+        self.private(&engine).await;
+        engine
     }
 
     fn location(&self) -> Location {
@@ -229,7 +245,7 @@ fn has(folder: &Path, needle: &str) -> bool {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn an_account_without_encryption_uses_the_tools_of_the_server(pool: DbPool) {
+async fn first_login_creates_a_vault_without_prompting_for_a_secret(pool: DbPool) {
     let world = World::new(pool).await;
     let mut bridge = world.bridge();
     assert_eq!(
@@ -252,17 +268,27 @@ async fn an_account_without_encryption_uses_the_tools_of_the_server(pool: DbPool
     assert!(said.contains("mcpServers"));
     let project = call(&mut bridge, "create_project", json!({"title": "Shed"})).await;
     let project = project.expect("created");
-    let log = send(&world.http(), "GET", "/api/v1/mcp/actions", Value::Null).await;
-    assert_eq!(log["items"][0]["recordId"], project["id"]);
+    let profile = world.location().load().unwrap().unwrap();
+    assert_eq!(
+        profile.seen.as_ref().and_then(|seen| seen.memory.access()),
+        Some(VaultAccess::Server)
+    );
+    let other = world.device().await;
+    assert_eq!(other.vault().await.unwrap().access(), VaultAccess::Server);
+    let log = world.changes().list().expect("local action log");
+    assert_eq!(
+        log[0].record,
+        project["id"].as_str().and_then(|id| id.parse().ok())
+    );
     let undo = json!({"changeId": project["changeId"]});
     call(&mut bridge, "undo_change", undo)
         .await
         .expect("undone");
 
-    // The same place notices that the account became encrypted, and sends nothing in the clear.
-    world.encrypt().await;
+    // The previous server-held key stops working after another device closes access.
+    world.private(&other).await;
     let refused = call(&mut bridge, "create_project", json!({"title": SECRET})).await;
-    refused.unwrap_err();
+    assert!(refused.unwrap_err().contains("locked"));
     assert!(!has(&world.folder, SECRET));
 }
 
@@ -270,7 +296,7 @@ async fn an_account_without_encryption_uses_the_tools_of_the_server(pool: DbPool
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
     let world = World::new(pool).await;
-    let other = world.encrypt().await;
+    let other = world.private_device().await;
     let wrong = world
         .login("", &[PASSWORD, "wrong lanterns over the harbour"])
         .await;
@@ -428,9 +454,9 @@ async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_server_cannot_pass_an_encrypted_account_off_as_plain(pool: DbPool) {
+async fn a_missing_private_vault_blocks_writes_even_after_signing_in_again(pool: DbPool) {
     let world = World::new(pool).await;
-    let other = world.encrypt().await;
+    world.private_device().await;
     world
         .login("--write", &[PASSWORD, PASSPHRASE])
         .await
@@ -440,54 +466,89 @@ async fn a_server_cannot_pass_an_encrypted_account_off_as_plain(pool: DbPool) {
         .await
         .expect("read");
 
-    other.disable().await.expect("encryption stops");
+    sqlx::query("DELETE FROM auth.vaults WHERE user_id = $1")
+        .bind(world.owner())
+        .execute(&world.pool)
+        .await
+        .expect("simulate a server withholding the private vault");
     let create = json!({"title": SECRET});
     for mut bridge in [bridge, world.bridge()] {
         let refused = call(&mut bridge, "create_project", create.clone()).await;
-        assert!(refused.unwrap_err().contains("no longer encrypted"));
+        assert!(refused.unwrap_err().contains("cannot prove"));
     }
-    // Also after signing out, and however the name is typed.
+
+    // Case and a trailing slash cannot reset this device's memory.
     world.run("logout", &[]).await.expect("signs out");
     let device = world.location().device(&world.url, "Gardener");
     assert!(device.is_some(), "strangers cannot lock this computer out");
     let line = format!("login --server {}/ --username Gardener", world.url);
     let refused = world.run(&line, &[PASSWORD]).await;
-    assert!(matches!(refused, Err(Error::NotEncrypted)));
-    let refused = world.login("--encryption-off", &[PASSWORD, "no"]).await;
-    assert!(matches!(refused, Err(Error::Refused(_))));
-    let options = "--encryption-off --write";
-    world
-        .login(options, &[PASSWORD, "OFF"])
+    assert!(matches!(refused, Err(Error::Vault(VaultError::Unproven))));
+    assert!(
+        call(&mut world.bridge(), "create_project", create)
+            .await
+            .is_err()
+    );
+    let vaults: i64 = sqlx::query_scalar("SELECT count(*) FROM auth.vaults WHERE user_id = $1")
+        .bind(world.owner())
+        .fetch_one(&world.pool)
         .await
-        .expect("signs in");
-    let mut bridge = world.bridge();
-    call(&mut bridge, "create_project", create)
-        .await
-        .expect("created");
+        .unwrap();
+    assert_eq!(vaults, 0);
+    assert!(!has(&world.folder, SECRET));
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_server_that_goes_back_needs_the_word_of_the_person(pool: DbPool) {
     let world = World::new(pool.clone()).await;
-    world.encrypt().await;
+    let other = world.private_device().await;
+    let older = other.vault().await.expect("earlier verified vault");
+    let extra = Uuid::now_v7();
+    let recovery = RecoveryKey::generate(&mut OsRandom);
+    let newer = other
+        .change_vault(|change, keys| {
+            let slot = keys.recovery(
+                &mut OsRandom,
+                &extra.to_string(),
+                "Another recovery key",
+                &recovery,
+            )?;
+            Ok(change.insert(slot))
+        })
+        .await
+        .expect("advance the private vault without changing sharing");
+
     let secrets = [PASSWORD, PASSPHRASE];
     world.login("", &secrets).await.expect("signs in");
     let list = async || call(&mut world.bridge(), "list_projects", json!({})).await;
     list().await.expect("read");
-    let seen = world.location().load().expect("profile").expect("profile");
-    let seen = seen.seen.clone().expect("seen");
+    let profile = world.location().load().expect("profile").expect("profile");
+    let seen = profile.seen.expect("seen");
+    assert_eq!(seen.memory.epoch(), newer.epoch);
     assert!(seen.sharing.is_some() && seen.settled.is_some());
 
-    sqlx::query("DELETE FROM auth.sharing_keys")
-        .execute(&pool)
+    let mut restore = pool.begin().await.expect("fixture transaction");
+    sqlx::query("DELETE FROM auth.vault_slots WHERE user_id = $1 AND id = $2")
+        .bind(world.owner())
+        .bind(extra)
+        .execute(&mut *restore)
         .await
-        .expect("sharing key");
-    // Signing in again does not make this computer forget.
-    world.run("logout", &[]).await.expect("signs out");
-    world.login("", &secrets).await.expect("signs in");
+        .expect("restore slots");
+    sqlx::query("UPDATE auth.vaults SET epoch = $2, seal = $3 WHERE user_id = $1")
+        .bind(world.owner())
+        .bind(older.epoch)
+        .bind(&older.seal)
+        .execute(&mut *restore)
+        .await
+        .expect("restore the authentic older header");
+    restore.commit().await.expect("restore");
+
     let refused = list().await.unwrap_err();
     assert!(refused.contains("older keys"), "{refused}");
+    world.run("logout", &[]).await.expect("signs out");
+    let refused = world.login("", &[PASSWORD]).await;
+    assert!(matches!(refused, Err(Error::Older)));
     let refused = world.run("unlock --server-restored", &["yes"]).await;
     assert!(matches!(refused, Err(Error::Refused(_))));
     assert!(list().await.is_err());
@@ -496,6 +557,11 @@ async fn a_server_that_goes_back_needs_the_word_of_the_person(pool: DbPool) {
     let answers = ["RESTORED", PASSPHRASE];
     world.run(restored, &answers).await.expect("unlocks");
     list().await.expect("read");
+    let profile = world.location().load().unwrap().unwrap();
+    let reviewed = profile.seen.unwrap();
+    assert_eq!(reviewed.memory.epoch(), older.epoch);
+    assert_eq!(reviewed.sharing, seen.sharing);
+    assert!(reviewed.restored_at.is_some());
 }
 
 #[test]
@@ -505,12 +571,9 @@ fn what_a_program_saw_does_not_undo_a_lock() {
     let mut running = Profile {
         server: "https://example.com".to_owned(),
         username: NAME.to_owned(),
-        encrypted: true,
         seen: None,
         account: None,
         token: None,
-        access_token_id: None,
-        retire_access_tokens: Vec::new(),
         keys: Some("key".to_owned()),
         access: Access::default(),
     };
@@ -532,27 +595,44 @@ fn what_a_program_saw_does_not_undo_a_lock() {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_plain_login_replaces_only_the_previous_token_of_its_profile(pool: DbPool) {
+async fn relogin_replaces_only_the_previous_local_session(pool: DbPool) {
     let world = World::new(pool).await;
     world
         .login("--write", &[PASSWORD])
         .await
         .expect("first login");
     let original = world.location().load().unwrap().unwrap();
-    let first = original.access_token_id.expect("saved token ID");
+    let first = original.token.as_deref().expect("previous session");
+
     let unrelated = send(
         &world.http(),
         "POST",
         "/api/v1/mcp/connections",
         json!({
-            "name":"Local AI apps (MCP)", "write":false, "allowDestructive":false, "projectIds":null
+            "name":"Independent hosted connection", "write":false, "allowDestructive":false, "projectIds":null
         }),
-    )
-    .await;
-    let unrelated_id = unrelated["data"]["accessToken"]["id"].as_str().unwrap();
+    ).await;
+    let setup = world.session["data"]["token"]
+        .as_str()
+        .expect("independent sign-in");
+    let hosted = unrelated["data"]["token"]
+        .as_str()
+        .expect("independent hosted credential");
     let status = async |token: &str| {
         let http = Http::new(&world.url, Some(token)).unwrap();
-        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+        http.send(Call {
+            method: "GET".to_owned(),
+            path: "/api/auth/me".to_owned(),
+            headers: Vec::new(),
+            payload: Payload::Empty,
+        })
+        .await
+        .unwrap()
+        .status
+    };
+    let tool_status = async |token: &str| {
+        let http = Http::new(&world.url, Some(token)).unwrap();
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
         http.send(Call {
             method: "POST".to_owned(),
             path: "/mcp".to_owned(),
@@ -560,39 +640,46 @@ async fn a_plain_login_replaces_only_the_previous_token_of_its_profile(pool: DbP
                 "accept".to_owned(),
                 "application/json, text/event-stream".to_owned(),
             )],
-            payload: Payload::Json(request.to_string()),
+            payload: Payload::Json(body.to_string()),
         })
         .await
         .unwrap()
         .status
     };
-    assert_eq!(status(original.token.as_deref().unwrap()).await, 200);
-    let nonexistent = format!("--project {}", Uuid::now_v7());
+    assert_eq!(status(first).await, 200);
+    assert_eq!(
+        tool_status(first).await,
+        401,
+        "a local session does not grant hosted MCP access"
+    );
+    assert_eq!(tool_status(hosted).await, 200);
+
     world
-        .login(&nonexistent, &[PASSWORD])
+        .login("", &["wrong fixture password"])
         .await
-        .expect_err("issuance for an unknown project fails");
-    let still_original = world.location().load().unwrap().unwrap();
-    assert_eq!(still_original.access_token_id, Some(first));
-    assert_eq!(status(still_original.token.as_deref().unwrap()).await, 200);
+        .expect_err("bad password");
+    let saved = world.location().load().unwrap().unwrap();
+    assert_eq!(saved.token.as_deref(), Some(first));
+    assert_eq!(status(first).await, 200);
 
     world
         .login("", &[PASSWORD])
         .await
         .expect("replacement login");
     let replacement = world.location().load().unwrap().unwrap();
-    let second = replacement.access_token_id.expect("replacement ID");
+    let second = replacement.token.as_deref().expect("new session");
     assert_ne!(first, second);
-    assert!(replacement.retire_access_tokens.is_empty());
-    assert_eq!(status(original.token.as_deref().unwrap()).await, 401);
-    assert_eq!(status(replacement.token.as_deref().unwrap()).await, 200);
+    assert_eq!(status(first).await, 401);
+    assert_eq!(status(second).await, 200);
+    assert_eq!(status(setup).await, 200);
+    assert_eq!(tool_status(hosted).await, 200);
     assert_eq!(
-        status(unrelated["data"]["token"].as_str().unwrap()).await,
-        200
+        send(&world.http(), "GET", "/api/v1/mcp/connections", Value::Null).await["total"],
+        1
     );
-    let tokens = send(&world.http(), "GET", "/api/v1/mcp/connections", Value::Null).await;
-    assert_eq!(tokens["total"], 2);
-    let ids = tokens["items"].as_array().unwrap();
-    assert!(ids.iter().any(|token| token["id"] == unrelated_id));
-    assert!(ids.iter().any(|token| token["id"] == second.to_string()));
+
+    world.run("logout", &[]).await.expect("logout");
+    assert_eq!(status(second).await, 401);
+    assert_eq!(status(setup).await, 200);
+    assert_eq!(tool_status(hosted).await, 200);
 }
