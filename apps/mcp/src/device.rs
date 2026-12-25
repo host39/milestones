@@ -139,11 +139,6 @@ impl<S: Server> Device<S> {
             Ok(engine) => engine,
             Err(fault) => return Err(refused(fault).await),
         };
-        match engine.is_encrypted().await {
-            Ok(true) => {}
-            Ok(false) => return Err(Error::NotEncrypted),
-            Err(fault) => return Err(refused(fault).await),
-        }
         let (sender, jobs) = mpsc::unbounded_channel();
         let planning = engine.services();
         let services = Services {

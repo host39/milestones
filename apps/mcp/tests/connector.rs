@@ -82,7 +82,6 @@ impl World {
             .public_url(&url)
             .encryption(EncryptionConfig::new(key.expose()).expect("key"))
             .access_tokens(true)
-            .vault(true)
             .build()
             .expect("configuration");
         let auth = RsAuth::builder().pool(pool.clone()).config(config);
@@ -515,7 +514,7 @@ fn what_a_program_saw_does_not_undo_a_lock() {
     locked.keys = None;
     location.save(&locked).expect("saved");
     let seen = Seen {
-        epoch: 2,
+        settled: Some("checked".to_owned()),
         ..Seen::default()
     };
     location

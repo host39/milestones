@@ -6,7 +6,6 @@ pub(crate) mod plain;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
 use milestones_core::domains::sealed::{
@@ -26,8 +25,9 @@ const CONVERSIONS: usize = 2;
 
 pub struct Encryption {
     pub service: SealedService,
+    records: Arc<PgSealedRepository>,
     pub conversion: PgConversionRepository,
-    keys: Option<Keys>,
+    keys: Keys,
     pub(crate) conversions: Queue,
 }
 
@@ -43,41 +43,36 @@ impl Encryption {
         owner_max_bytes: Option<u64>,
         sealed_max_bytes: u64,
     ) -> Self {
-        let keys = auth
-            .vault()
-            .zip(auth.sharing())
-            .map(|(vault, sharing)| Keys {
-                vault: Arc::clone(vault),
-                sharing: Arc::clone(sharing),
-            });
+        let keys = Keys {
+            vault: Arc::clone(auth.vault()),
+            sharing: Arc::clone(auth.sharing()),
+        };
+        let records = Arc::new(PgSealedRepository::new(
+            db.clone(),
+            owner_max_bytes,
+            sealed_max_bytes,
+        ));
         Self {
-            service: SealedService::new(Arc::new(PgSealedRepository::new(
-                db.clone(),
-                owner_max_bytes,
-                sealed_max_bytes,
-            ))),
+            service: SealedService::new(records.clone()),
+            records,
             conversion: PgConversionRepository::new(db.clone(), sealed_max_bytes),
             keys,
             conversions: Queue::uploads(CONVERSIONS, "ENCRYPTION_BUSY"),
         }
     }
 
-    pub fn is_available(&self) -> bool {
-        self.keys.is_some()
+    pub(crate) async fn initialize_account(&self, owner: Uuid) -> Result<(), HttpError> {
+        if self.records.initialize_account(owner).await? {
+            Ok(())
+        } else {
+            Err(refused(Refusal::NoVault))
+        }
     }
 
-    fn keys(&self) -> Result<&Keys, HttpError> {
-        self.keys.as_ref().ok_or(HttpError::Status {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            message: "This server does not offer encryption.",
-            code: "ENCRYPTION_UNAVAILABLE",
-        })
-    }
-
-    /// The account has a vault. While it turns encryption on, its records are still plaintext.
+    /// RSAuth must have initialized the account before Milestones accepts records.
     pub async fn require_vault(&self, account: Uuid) -> Result<VaultStatus, HttpError> {
-        let status = self.keys()?.vault.status(account.into()).await?;
-        status.ok_or_else(|| refused(Refusal::Off))
+        let status = self.keys.vault.status(account.into()).await?;
+        status.ok_or_else(|| rsauth::AuthError::VaultMissing.into())
     }
 
     /// Every record is sealed with the current key of its space.
@@ -87,7 +82,7 @@ impl Encryption {
         spaces: &[Space],
         changes: &[SealedChange],
     ) -> Result<(), HttpError> {
-        let keys = self.keys()?;
+        let keys = &self.keys;
         for space in spaces {
             let status = match space.scope {
                 SpaceScope::Account => keys.vault.status(account.into()).await?,
@@ -111,7 +106,7 @@ impl Encryption {
     /// Only a manager of an RSAuth group decides what it is for.
     pub async fn require_manager(&self, account: Uuid, group: Uuid) -> Result<(), HttpError> {
         let place = self
-            .keys()?
+            .keys
             .sharing
             .membership(group.into(), account.into())
             .await?;
@@ -122,7 +117,7 @@ impl Encryption {
     }
 
     pub async fn remove_group(&self, group: Uuid) -> Result<(), HttpError> {
-        self.keys()?.sharing.remove(group.into()).await?;
+        self.keys.sharing.remove(group.into()).await?;
         Ok(())
     }
 

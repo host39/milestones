@@ -177,7 +177,6 @@ pub async fn sessions_with_config(
         .opaque_setup(generate_setup())
         .encryption(EncryptionConfig::new(encryption_key.expose()).expect("encryption key"))
         .registration(Signups::Open)
-        .vault(true)
         .build()
         .expect("provider configuration");
     migrate::prepare(&pool, true)
