@@ -16,7 +16,12 @@ import init, {
 export { checkBackupSize, newRecoveryKey };
 
 export type Account = { id: string; name: string; username: string };
-export type RetainedGoalAttachment = { id: string; fileName: string };
+export type RetainedGoalAttachment = {
+  id: string;
+  fileName: string;
+  revision: string;
+  history: string;
+};
 type Download = [string, string, Uint8Array<ArrayBuffer>];
 
 /** `[status, headers, body]`. */
@@ -214,6 +219,10 @@ export class Device {
 
   downloadRetainedGoalAttachment(id: string) {
     return this.#engine.downloadRetainedGoalAttachment(id) as Promise<unknown> as Promise<Download>;
+  }
+
+  removeRetainedGoalAttachment(file: RetainedGoalAttachment) {
+    return this.#engine.removeRetainedGoalAttachment(file.id, file.revision, file.history);
   }
 
   /** An archive, encrypted if there is a password. */

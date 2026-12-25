@@ -21,6 +21,15 @@ impl Data {
             })
     }
 
+    fn readable_retained_goal_attachment(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        row: &AttachmentRow,
+    ) -> bool {
+        row.item.id() == id && row.key.is_some() && self.retained_goal_attachment(owner, &row.item)
+    }
+
     fn require_target(&self, owner: Uuid, scope: AttachmentScope) -> DomainResult<()> {
         match scope {
             AttachmentScope::Goal(id) => self
@@ -125,11 +134,7 @@ impl Store {
         self.read(|data| {
             data.attachments
                 .iter()
-                .filter(|(id, row)| {
-                    row.item.id() == *id
-                        && row.key.is_some()
-                        && data.retained_goal_attachment(owner, &row.item)
-                })
+                .filter(|(id, row)| data.readable_retained_goal_attachment(owner, *id, row))
                 .map(|(_, row)| row.item.clone())
                 .collect()
         })
@@ -139,10 +144,28 @@ impl Store {
     pub fn retained_goal_attachment(&self, owner: Uuid, id: Uuid) -> Option<Attachment> {
         self.read(|data| {
             let row = data.attachments.get(id)?;
-            (row.item.id() == id
-                && row.key.is_some()
-                && data.retained_goal_attachment(owner, &row.item))
-            .then(|| row.item.clone())
+            data.readable_retained_goal_attachment(owner, id, row)
+                .then(|| row.item.clone())
+        })
+    }
+
+    /// Retires a live attachment of the owner's deleted goal in the current write.
+    pub fn remove_retained_goal_attachment(&self, edit: Edit) -> DomainResult<()> {
+        self.write(|data| {
+            let current = data
+                .attachments
+                .get(edit.id)
+                .filter(|row| data.readable_retained_goal_attachment(edit.owner, edit.id, row))
+                .filter(|_| edit.actor == edit.owner)
+                .ok_or_else(|| DomainError::not_found("Attachment", edit.id.to_string()))?;
+            let edit = edit.following(current.record());
+            let mut item = current.item.clone();
+            item.delete(edit)?;
+            validate_save(edit, item.record(), "attachment")?;
+            require_current(current.record(), edit, item.record())?;
+            let row = data.attachments.edit(edit.id).ok_or_else(stale)?;
+            row.item = item;
+            Ok(())
         })
     }
 

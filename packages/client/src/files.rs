@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, AttachmentTarget,
-    DomainError, Record, Role, Shared, WorkParent, WorkScope,
+    DomainError, Edit, Record, Role, Shared, WorkParent, WorkScope, stale,
 };
 use milestones_planning::attachments::{created, validate_name};
 use rsauth::vault::Keys;
@@ -18,7 +18,7 @@ use crate::fault::Fault;
 use crate::random;
 use crate::server::{Reply, Server};
 use crate::state::State;
-use crate::sync::{SEALED, shared};
+use crate::sync::{SEALED, Upload, shared};
 
 const FILE: &str = "milestones/file/v1";
 
@@ -36,6 +36,8 @@ pub struct Download {
 pub struct RetainedGoalAttachment {
     pub id: Uuid,
     pub file_name: String,
+    pub revision: String,
+    pub history: Uuid,
 }
 
 fn private_goal_file(state: &State, item: &Attachment) -> bool {
@@ -221,6 +223,7 @@ impl<S: Server> Engine<S> {
     pub async fn retained_goal_attachments(&self) -> Result<Vec<RetainedGoalAttachment>, Fault> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
+        let history = state.account_history()?;
         Ok(self
             .store
             .retained_goal_attachments(self.account())
@@ -229,6 +232,8 @@ impl<S: Server> Engine<S> {
             .map(|item| RetainedGoalAttachment {
                 id: item.id(),
                 file_name: item.file_name().to_owned(),
+                revision: item.record().revision().to_string(),
+                history,
             })
             .collect())
     }
@@ -247,6 +252,38 @@ impl<S: Server> Engine<S> {
             media_type: item.media_type().to_owned(),
             bytes: self.read_attachment(&item).await?,
         })
+    }
+
+    /// Removes the retained file whose revision and history the owner confirmed.
+    pub async fn remove_retained_goal_attachment(
+        &self,
+        id: Uuid,
+        expected_revision: i64,
+        history: Uuid,
+    ) -> Result<(), Fault> {
+        let mut state = self.lock().await;
+        self.update(&mut state).await?;
+        let owner = self.account();
+        let now = Timestamp::now();
+        let at = Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now);
+        self.commit_in(&mut state, Upload::Action, async |state| {
+            if state.account_history()? != history {
+                return Err(stale().into());
+            }
+            self.store
+                .retained_goal_attachment(owner, id)
+                .filter(|item| private_goal_file(state, item))
+                .ok_or_else(|| DomainError::not_found("Attachment", id.to_string()))?;
+            self.store.remove_retained_goal_attachment(Edit {
+                owner,
+                actor: owner,
+                id,
+                expected_revision,
+                at,
+            })?;
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn read_file(&self, attachment: Uuid, file: Uuid) -> Result<Vec<u8>, Fault> {

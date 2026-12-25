@@ -514,6 +514,10 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1024))).await;
     let owner = me(&user).id;
     let (first, _) = start(&line(&router, &user, false), &user).await;
+    let earlier_history: Uuid = sqlx::query_scalar("SELECT history FROM sealed_spaces WHERE id=$1")
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
     let deleted = create(&first, GOALS, json!({"title":"Spring"})).await;
     let kept = create(&first, GOALS, json!({"title":"Summer"})).await;
     let original = first
@@ -721,6 +725,75 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     downloaded(
         &destination,
         &format!("{files}/{file}"),
+        IMAGE,
+        FIRST,
+        "photo%2Epng",
+    )
+    .await;
+    let revision = available[0].revision.parse::<i64>()?;
+    let history = available[0].history;
+    let active = fresh
+        .remove_retained_goal_attachment(original.parse()?, revision, history)
+        .await
+        .expect_err("recovery removal only acts on retained goal files");
+    assert_eq!(active.code(), "ENTITY_NOT_FOUND");
+    let stale = fresh
+        .remove_retained_goal_attachment(saved.id(), revision + 1, history)
+        .await
+        .expect_err("removal requires the confirmed revision");
+    assert_eq!(stale.code(), "STALE_REVISION");
+    assert_ne!(earlier_history, history);
+    let stale = fresh
+        .remove_retained_goal_attachment(saved.id(), revision, earlier_history)
+        .await
+        .expect_err("removal requires the confirmed account history");
+    assert_eq!(stale.code(), "STALE_REVISION");
+    fresh
+        .remove_retained_goal_attachment(saved.id(), revision, history)
+        .await
+        .expect("owner confirms removal of the retained copy");
+
+    assert!(
+        fresh
+            .retained_goal_attachments()
+            .await
+            .expect("refreshed file list")
+            .is_empty()
+    );
+    let removed: bool = sqlx::query_scalar(
+        "SELECT removed AND file_id IS NULL FROM sealed_records
+         WHERE space_id=$1 AND kind='attachment' AND id=$2",
+    )
+    .bind(owner)
+    .bind(saved.id())
+    .fetch_one(&pool)
+    .await?;
+    assert!(removed);
+    assert!(
+        fresh
+            .download_retained_goal_attachment(saved.id())
+            .await
+            .is_err()
+    );
+    assert!(fresh.read_attachment(&saved).await.is_err());
+    let retained = fresh
+        .download(&format!("{GOALS}/{kept}/attachments/{original}"))
+        .await
+        .expect("unrelated sealed file is unaffected");
+    assert!(retained.bytes == IMAGE);
+    let complete = fresh
+        .preview_backup(written(&fresh).await, None)
+        .await
+        .expect("complete backup after removing the retained file");
+    assert!(complete.omissions.is_none());
+    assert!(complete.replacement_token.is_some());
+    fresh
+        .disable()
+        .await
+        .expect("confirmed removal clears the conversion guard");
+    downloaded(
+        &plain,
+        &format!("{GOALS}/{kept}/attachments/{original}"),
         IMAGE,
         FIRST,
         "photo%2Epng",

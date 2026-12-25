@@ -10,6 +10,7 @@ import {
   type Input,
   load,
   newRecoveryKey,
+  type RetainedGoalAttachment,
   type Secret,
   unlockOptions,
   type Vault,
@@ -114,6 +115,8 @@ const calls = {
   download: (path: string) => device().download(path),
   retainedGoalAttachments: () => device().retainedGoalAttachments(),
   downloadRetainedGoalAttachment: (id: string) => device().downloadRetainedGoalAttachment(id),
+  removeRetainedGoalAttachment: (file: RetainedGoalAttachment) =>
+    device().removeRetainedGoalAttachment(file),
   backUp: (choice: BackupChoice, password?: string) => device().backUp(choice, password),
   async previewBackup(file: File, password?: string) {
     return device().previewBackup(await readBackup(file), password);

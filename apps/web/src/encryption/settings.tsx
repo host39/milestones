@@ -303,7 +303,6 @@ function Manage({
   expire: () => void;
 }) {
   const [step, setStep] = useState<"replace" | "sessions" | "off" | "retained" | Adding>();
-  const [files, setFiles] = useState<RetainedGoalAttachment[]>();
   const { busy, error, run } = useWork();
   const back = () => setStep(undefined);
   const alert = error && <p role="alert">{error}</p>;
@@ -360,37 +359,7 @@ function Manage({
         </button>
       </Step>
     );
-  if (step === "retained")
-    return (
-      <Step back={back}>
-        {files &&
-          (files.length ? (
-            <>
-              <p>Downloaded copies are readable without encryption.</p>
-              <ul className="people-list" aria-label="Files From Deleted Goals">
-                {files.map((file) => (
-                  <li key={file.id}>
-                    <span dir="auto">{file.fileName}</span>
-                    <button
-                      type="button"
-                      className="control"
-                      aria-label={`Download a Copy of ${file.fileName}`}
-                      disabled={busy}
-                      onClick={() => run(() => saveRetainedGoalAttachment(file.id))}
-                    >
-                      Download a Copy
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p>No files from deleted goals are available.</p>
-          ))}
-        {busy && <p role="status">{files ? "Preparing your download…" : "Looking for files…"}</p>}
-        {alert}
-      </Step>
-    );
+  if (step === "retained") return <RetainedFiles back={back} />;
   if (step)
     return (
       <Step back={back}>
@@ -466,11 +435,7 @@ function Manage({
           type="button"
           className="control"
           disabled={busy}
-          onClick={() => {
-            setFiles(undefined);
-            setStep("retained");
-            run(async () => setFiles(await call("retainedGoalAttachments")));
-          }}
+          onClick={() => setStep("retained")}
         >
           Files From Deleted Goals
         </button>
@@ -482,6 +447,100 @@ function Manage({
         </button>
       </div>
     </>
+  );
+}
+
+function RetainedFiles({ back }: { back: () => void }) {
+  const [result, setResult] = useState<RetainedGoalAttachment[] | { error: string }>();
+  const [removing, setRemoving] = useState<RetainedGoalAttachment>();
+  const { busy, error, run } = useWork();
+  const alert = error && <p role="alert">{error}</p>;
+
+  useEffect(() => {
+    let current = true;
+    void call("retainedGoalAttachments").then(
+      (files) => {
+        if (current) setResult(files);
+      },
+      (failure: unknown) => {
+        if (current) setResult({ error: explain(failure) });
+      }
+    );
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  if (!Array.isArray(result))
+    return (
+      <Step back={back}>
+        {result ? <p role="alert">{result.error}</p> : <p role="status">Looking for files…</p>}
+      </Step>
+    );
+
+  if (removing)
+    return (
+      <Step back={() => setRemoving(undefined)}>
+        <p>
+          This removes the retained copy of <strong dir="auto">{removing.fileName}</strong> from
+          this account. Download a copy first if you still need the file.
+        </p>
+        {alert}
+        {busy && <p role="status">Removing the retained copy…</p>}
+        <button
+          type="button"
+          className="primary"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              await call("removeRetainedGoalAttachment", removing);
+              setResult(result.filter((file) => file.id !== removing.id));
+              setRemoving(undefined);
+            })
+          }
+        >
+          Remove Retained Copy
+        </button>
+      </Step>
+    );
+
+  return (
+    <Step back={back}>
+      {result.length ? (
+        <>
+          <p>Downloaded copies are readable without encryption.</p>
+          <ul className="people-list" aria-label="Files From Deleted Goals">
+            {result.map((file) => (
+              <li key={file.id}>
+                <span dir="auto">{file.fileName}</span>
+                <button
+                  type="button"
+                  className="control"
+                  aria-label={`Download a Copy of ${file.fileName}`}
+                  disabled={busy}
+                  onClick={() => run(() => saveRetainedGoalAttachment(file.id))}
+                >
+                  Download a Copy
+                </button>
+                <button
+                  type="button"
+                  className="control"
+                  aria-label={`Remove Retained Copy of ${file.fileName}`}
+                  disabled={busy}
+                  onClick={() => setRemoving(file)}
+                >
+                  Remove Retained Copy
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p>No files from deleted goals are available.</p>
+      )}
+      {busy && <p role="status">Preparing your download…</p>}
+      {alert}
+    </Step>
   );
 }
 

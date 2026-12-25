@@ -1770,6 +1770,7 @@ impl State {
             held.info.id == self.account
                 && held.info.owner.id == self.account
                 && !held.is_shared()
+                && held.info.role == RoleDto::Owner
                 && held
                     .live(&(kind.as_str(), id))
                     .is_some_and(|kept| kept.usable)
