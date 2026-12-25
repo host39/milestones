@@ -1,12 +1,13 @@
 //! Reading the changes of other devices, and sending those of this one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use milestones_contracts::sealed::{SealedRecordDto, SpaceDto, SpaceTargetDto, SpacesDto};
 use milestones_contracts::{RoleDto, SharedKindDto};
 use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{Member, Shared};
 use milestones_device::Store;
+use milestones_device::rows::{Inbox, Share};
 use milestones_device::spaces::Space;
 use milestones_planning::sharing::role;
 use rsauth::vault::{Group, Keys, VaultError};
@@ -15,6 +16,7 @@ use uuid::Uuid;
 use crate::fault::Fault;
 use crate::problem::Problem;
 use crate::server::{Api, Server};
+use crate::share::target_dto;
 use crate::state::State;
 
 mod apply;
@@ -125,18 +127,17 @@ impl Held {
         self.records.values().any(|kept| !kept.removed)
     }
 
+    /// Whether somebody else has the key.
+    fn is_open_to_others(&self) -> bool {
+        let group = self.group.as_ref();
+        group.is_some_and(|group| group.header().members.len() > 1)
+    }
+
     /// Projects may move between goals, but a group never changes owner or target.
     fn continues_as(&self, next: &SpaceDto) -> bool {
         self.info.id == next.id
             && self.info.owner.id == next.owner.id
             && self.info.target.map(shared) == next.target.map(shared)
-    }
-
-    /// Direct invitations follow the first upload. Before that upload a device may still
-    /// have to finish creating an empty space for a project inherited from a shared goal.
-    fn ready_to_invite(&self, key: &RecordKey, elsewhere: bool) -> bool {
-        self.info.members.iter().all(|member| member.inherited)
-            || (!elsewhere && self.live(key).is_some_and(|kept| kept.usable))
     }
 
     pub fn has_preserved_copy(&self) -> bool {
@@ -325,7 +326,7 @@ impl State {
                 api.0.drop_kept(id).await;
             }
         }
-        self.check_targets();
+        self.check_targets(store);
         self.show_spaces(store);
         self.apply(store);
         self.name_authors(api, store).await?;
@@ -380,9 +381,21 @@ impl State {
         Ok(())
     }
 
+    /// What this account made each of its groups for, as its own space says now.
+    fn shares(&self, store: &Store) -> BTreeMap<Uuid, Share> {
+        let key = (RecordKind::Inbox.as_str(), self.account);
+        let read = self.unapplied.iter().rfind(|item| item.key == key);
+        read.and_then(|item| serde_json::from_str::<Inbox>(item.content.as_deref()?).ok())
+            .map_or_else(|| store.shares(self.account), |inbox| inbox.shares)
+    }
+
     /// The server says which goal or project a space is for, and everything in that one is sealed
-    /// for the people of the space. The records say whether it is true.
-    fn check_targets(&mut self) {
+    /// for the people of the space. For its own spaces the account wrote down whether it is true.
+    /// For those of others, the records say it.
+    fn check_targets(&mut self, store: &Store) {
+        let shares = self.shares(store);
+        // Without the decisions nothing is sealed for anybody else.
+        let decided = !self.inbox_unreadable();
         let mut closed = Vec::new();
         for (id, held) in &self.spaces {
             let Some(target) = held.info.target else {
@@ -401,33 +414,40 @@ impl State {
                     && (!is_own || held.info.owner.id == self.account)
                     && held.live(&key).is_some_and(|kept| kept.usable)
             });
+            let share = shares.get(id);
             if !is_own {
                 // A new group can be empty, and a moved target leaves a removal.
                 // Do not remember a proposed binding based on unrelated rows alone.
-                if is_elsewhere || (!held.records.contains_key(&key) && held.has_live_records()) {
+                if share.is_some()
+                    || is_elsewhere
+                    || (!held.records.contains_key(&key) && held.has_live_records())
+                {
                     closed.push(*id);
                 }
-            } else if held
-                .group
-                .as_ref()
-                .is_some_and(|group| group.header().members.len() > 1)
+                continue;
+            }
+            let is_target = share.is_some_and(|share| share.target == shared(target));
+            let ended = share.is_some_and(|share| share.ended);
+            let found = held.live(&key);
+            if (decided && (!is_target || (ended && held.has_live_records())))
+                || found.is_some_and(|kept| !kept.usable)
             {
-                let found = held.live(&key);
-                if found.is_some_and(|kept| !kept.usable) {
-                    closed.push(*id);
-                } else if found.is_none() || is_elsewhere {
-                    // Also an end that was interrupted.
-                    self.ending.insert(*id);
-                }
-            } else if !held.ready_to_invite(&key, is_elsewhere) {
                 closed.push(*id);
+            } else if ended || (held.is_open_to_others() && (found.is_none() || is_elsewhere)) {
+                // Its end was interrupted.
+                self.ending.insert(*id);
             }
         }
         for id in closed {
             if let Some(held) = self.spaces.remove(&id) {
                 let SpaceDto { target, owner, .. } = &held.info;
-                self.closed
-                    .push(Problem::closed(*target, owner, &VaultError::Seal));
+                // Name what the person shared, whatever the server says.
+                let made_for = shares.get(&id).map(|share| target_dto(share.target, None));
+                self.closed.push(Problem::closed(
+                    made_for.or(*target),
+                    owner,
+                    &VaultError::Seal,
+                ));
                 self.forget(held);
             }
         }

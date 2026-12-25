@@ -14,7 +14,7 @@ async fn run(pool: &DbPool, statement: &str) {
 }
 
 /// Two people with encryption who accepted each other's keys.
-async fn friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>, Keys); 2] {
+pub async fn friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>, Keys); 2] {
     let first = start(lines[0], sessions[0]).await;
     let second = start(lines[1], sessions[1]).await;
     for (engine, other) in [(&first.0, sessions[1]), (&second.0, sessions[0])] {
@@ -34,7 +34,7 @@ pub async fn project(engine: &Engine<Line>, title: &str, task: &str) -> (Uuid, S
     (id.parse().expect("ID"), tasks)
 }
 
-async fn share(owner: &Engine<Line>, project: Uuid, name: &str, member: &Engine<Line>) {
+pub async fn share(owner: &Engine<Line>, project: Uuid, name: &str, member: &Engine<Line>) {
     let members = format!("{PROJECTS}/{project}/members");
     let invite = json!({"account":name,"role":"editor"});
     ask(owner, "POST", &members, "", invite).await;
@@ -45,7 +45,7 @@ async fn share(owner: &Engine<Line>, project: Uuid, name: &str, member: &Engine<
     ask(member, "POST", &accept, "", Value::Null).await;
 }
 
-async fn space_of(pool: &DbPool, project: Uuid) -> Uuid {
+pub async fn space_of(pool: &DbPool, project: Uuid) -> Uuid {
     sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE record_id=$1")
         .bind(project)
         .fetch_one(pool)
@@ -54,7 +54,7 @@ async fn space_of(pool: &DbPool, project: Uuid) -> Uuid {
 }
 
 /// Everything that is sealed for the people of a space.
-async fn sealed_in(pool: &DbPool, space: Uuid) -> Vec<Uuid> {
+pub async fn sealed_in(pool: &DbPool, space: Uuid) -> Vec<Uuid> {
     sqlx::query_scalar("SELECT id FROM sealed_records WHERE space_id=$1 AND NOT removed")
         .bind(space)
         .fetch_all(pool)
@@ -62,7 +62,7 @@ async fn sealed_in(pool: &DbPool, space: Uuid) -> Vec<Uuid> {
         .expect("sealed records")
 }
 
-async fn has_key(pool: &DbPool, space: Uuid, account: Uuid) -> bool {
+pub async fn has_key(pool: &DbPool, space: Uuid, account: Uuid) -> bool {
     let grants = "SELECT count(*) FROM auth.sharing_members WHERE group_id=$1 AND user_id=$2";
     let count: i64 = sqlx::query_scalar(grants)
         .bind(space)
@@ -74,7 +74,7 @@ async fn has_key(pool: &DbPool, space: Uuid, account: Uuid) -> bool {
 }
 
 /// Makes the space `space` of an answer be about `project`.
-fn claims(space: Uuid, project: Uuid) -> Lie {
+pub fn claims(space: Uuid, project: Uuid) -> Lie {
     Rc::new(move |path, body| {
         if path != "/api/v1/sealed/spaces" {
             return;
@@ -2047,7 +2047,7 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
     open().await.expect("opens");
 }
 
-fn reply(status: u16, body: &Value) -> Reply {
+pub fn reply(status: u16, body: &Value) -> Reply {
     Reply {
         status,
         headers: Vec::new(),

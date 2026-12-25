@@ -146,7 +146,9 @@ The server decides what a device gets to read, so a device checks each answer th
 | Somebody is in a shared goal or project | gives them the key only if a device of the owner let them in. The group is signed by the owner's devices and says who that is |
 | A name belongs to an account whose key the device already knows | shows the account name and key code again before inviting or joining. The device shows any earlier name saved for that key and waits for confirmation |
 | A pending invitation has an encrypted title | checks the group and keeps existing trust history. A first preview leaves saved trust unchanged. The device records the group after joining |
-| A shared space is for another goal or project | checks the owner and target against the open group and uses the record owner when routing changes. A direct invitation needs its target in the group before a second member gets a key |
+| A shared space of this account is for another goal or project | compares it with the private `inbox`. The owner's device writes there which goal or project a group is for before it makes the group. A space that is missing there, or names something else, is closed and gets nothing |
+| A space that ended is back | gives it nothing. The owner's device notes the end in the private `inbox` before it asks the server to delete the space |
+| A space of somebody else is for another goal or project | checks the owner and target against the open group and uses the record owner when routing changes |
 | The account's own space belongs to somebody else | stops |
 | A record under a replaced key, after everything was sealed again | refuses it |
 | Fewer or older records than before | compares the space’s history ID and position with the saved copy. When an installation is restored, each space records the previous history ID and the position in the backup, then gets a fresh ID. A device on that previous history may resend missing private work before other edits arrive. When the histories diverge it reads the restored space from the beginning and preserves the older encrypted copy for recovery. The notice asks the person to check the result |
@@ -159,7 +161,8 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 | After unlocking, a server that changed its answer to "not encrypted" got everything in plaintext | High | the first row above |
 | A server could seat a person whose key the owner accepted earlier in another project | High | the device verifies the group state and requires the owner’s decision for a new direct invitation. |
 | A server could direct an invitation for a typed name to a previously accepted key | High | the confirmation step shows the saved name and key code before sending the invitation ([#291](https://github.com/host39/milestones/issues/291)) |
-| A server could point a shared space at a private project, which was then sealed for the people of that space | High | Known spaces are checked against the open group. [Issue 290](https://github.com/host39/milestones/issues/290) remains open |
+| A server could point a shared space at a private project, which was then sealed for the people of that space | High | the owner's private list of groups, with what each one is for and whether it ended ([#290](https://github.com/host39/milestones/issues/290)) |
+| A server that kept an ended space could bring it back, and its former members read new work | High | the same list |
 | A replaced key could still make records that every device accepted | Medium | the device refuses records under a replaced account key |
 | An older list of accepted keys was taken after a restart, and a missing one started over | Medium | the second row |
 | After a key was replaced, whoever had the old one could bring a sharing key and accepted people of their own, together with the server | Medium | the sharing key is replaced together with the account key, and a sharing state under the replaced key is refused on every device ([#301](https://github.com/host39/milestones/issues/301)) |
@@ -168,7 +171,6 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 
 What stays possible:
 
-- A new device lacks a private record of which goal or project the owner chose for each group and which groups ended. The group identifies its manager. Its records alone cannot establish the owner's original choice.
 - A new device cannot tell what history was withheld. A removal always carries a sealed marker. The device reports a removal it cannot verify and keeps its earlier encrypted copy.
 - A browser that never saw the account trusts the server about it. With a sign-in through an identity provider or a reverse proxy, the server alone says which account that is. The same holds for a phone that never saw it.
 - After a restart, a device takes records under a former key of a shared space again, until it has read the space once.
