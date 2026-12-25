@@ -11,6 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, LOCATION};
+use futures_util::stream;
 use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
 use milestones_database::{DbPool, operations::migrate};
@@ -127,6 +128,12 @@ impl<'a> Device<'a> {
             .await
     }
 
+    async fn remove_vault_request(&self) -> Value {
+        let header = self.client.get("/api/auth/vault").await.body;
+        let header: Header = serde_json::from_value(header["data"].clone()).expect("header");
+        json!(self.keys.disable(&header, None).expect("disable vault"))
+    }
+
     pub async fn turn_on(&self) {
         let body = self.first(&self.plain().await).await;
         done(&self.enable(body).await);
@@ -180,7 +187,7 @@ impl<'a> Device<'a> {
         reply.body["data"].clone()
     }
 
-    pub(crate) async fn turn_off(&self) -> Reply {
+    async fn plaintext(&self) -> Value {
         let mut records = Vec::new();
         let mut seq = json!(0);
         for record in self.records(&self.account).await {
@@ -201,7 +208,11 @@ impl<'a> Device<'a> {
             }
             records.push(json!({"kind":record["kind"],"id":record["id"],"content":content}));
         }
-        let body = json!({"seq":seq,"records":records});
+        json!({"seq":seq,"records":records})
+    }
+
+    pub(crate) async fn turn_off(&self) -> Reply {
+        let body = self.plaintext().await;
         self.client
             .write("POST", &format!("{SEALED}/disable"), None, body)
             .await
@@ -731,6 +742,84 @@ async fn turning_encryption_on_and_off_keeps_everything_and_shows_nothing(pool: 
     device.turn_on().await;
     assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
     std::fs::remove_dir_all(folder).expect("clean up");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn removing_the_vault_during_upload_leaves_the_plaintext_intact(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let device = Device::new(&router, &user).await;
+    let (_, path) = create(&device.client, "/api/v1/goals", json!({"title":SECRET})).await;
+    let before = device.client.get(&path).await.body;
+    let payload = device.first(&device.plain().await).await;
+    let remove = device.remove_vault_request().await;
+
+    // The handler has already checked the vault when it first polls the body.
+    let second = router.clone();
+    let token = device.client.token.to_owned();
+    let body = Body::from_stream(stream::once(async move {
+        let client = Client {
+            router: &second,
+            token: &token,
+        };
+        done(
+            &client
+                .write("POST", "/api/auth/vault/disable", None, remove)
+                .await,
+        );
+        serde_json::to_vec(&payload)
+    }));
+    let upload = request("POST", &format!("{SEALED}/enable"))
+        .header(AUTHORIZATION, format!("Bearer {}", device.client.token))
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .expect("request");
+    conflict(&send(&router, upload).await, "ENCRYPTION_OFF");
+    assert_eq!(device.client.get(&path).await.body, before);
+    assert_eq!(
+        device.client.get(SEALED).await.body["data"]["encrypted"],
+        false
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn all_live_records_must_be_restored_before_the_vault_can_go(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let device = Device::new(&router, &user).await;
+    let (_, path) = create(&device.client, "/api/v1/goals", json!({"title":SECRET})).await;
+    let before = device.client.get(&path).await.body;
+    device.turn_on().await;
+    let remove = device.remove_vault_request().await;
+    let remove_path = "/api/auth/vault/disable";
+    let refused = device
+        .client
+        .write("POST", remove_path, None, remove.clone())
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["code"], "VAULT_IN_USE");
+
+    let sent = device.plaintext().await;
+    let mut missing = sent.clone();
+    missing["records"] = json!([]);
+    let mut renamed = sent.clone();
+    renamed["records"][0]["id"] = json!(Uuid::now_v7());
+    let mut duplicate = sent.clone();
+    duplicate["records"]
+        .as_array_mut()
+        .expect("records")
+        .push(sent["records"][0].clone());
+    for rejected in [missing, renamed, duplicate] {
+        let reply = device
+            .client
+            .write("POST", &format!("{SEALED}/disable"), None, rejected)
+            .await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        assert_eq!(device.plaintext().await, sent);
+    }
+    done(&device.turn_off().await);
+    done(&device.client.write("POST", remove_path, None, remove).await);
+    assert_eq!(device.client.get(&path).await.body, before);
 }
 
 #[sqlx::test(migrations = false)]

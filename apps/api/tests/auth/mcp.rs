@@ -711,15 +711,15 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(pool: DbPool) {
     assert_eq!(entry(&second)["canUndo"], false);
     assert!(entry(&second)["undoneAt"].is_string());
     assert_eq!(entry(&third)["canUndo"], true);
+}
 
-    // The log of an encrypted account gets no earlier content.
-    let owner: Uuid = sqlx::query_scalar(
-        "INSERT INTO sealed_accounts (owner_id) SELECT owner_id FROM records LIMIT 1
-         RETURNING owner_id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn encrypted_accounts_keep_no_undo_content(pool: DbPool) {
+    let (router, session, _) = crate::resources::sessions(pool.clone()).await;
+    let device = crate::sealed::Device::new(&router, &session).await;
+    device.turn_on().await;
+    let owner = crate::sharing::account(&session).parse().expect("account");
     let access = McpService::new(std::sync::Arc::new(PgMcpRepository::new(pool.clone())));
     let id = access
         .start_action(owner, Uuid::now_v7(), "update_task", None)

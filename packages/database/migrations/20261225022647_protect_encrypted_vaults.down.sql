@@ -1,0 +1,1 @@
+ALTER TABLE sealed_accounts DROP CONSTRAINT sealed_accounts_vault_fk;
