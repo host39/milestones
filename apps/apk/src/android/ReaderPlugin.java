@@ -713,6 +713,36 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void password_start(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            JSONObject body = new JSONObject()
+                    .put("credentialRequest", text(args, "credentialRequest", 4096))
+                    .put("registrationRequest", text(args, "registrationRequest", 4096));
+            JSONObject data = new JSONObject(server.request(Server.Route.PASSWORD_START,
+                    session, body.toString(), null, 0)).getJSONObject("data");
+            return new JSObject().put("change", session.display(text(data, "change", 128)))
+                    .put("credentialResponse", session.display(text(data, "credentialResponse", 4096)))
+                    .put("registrationResponse", session.display(text(data, "registrationResponse", 4096)))
+                    .put("expiresAt", session.display(text(data, "expiresAt", 64)));
+        });
+    }
+
+    @Command
+    public void password_finish(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            JSONObject body = new JSONObject().put("change", text(args, "change", 128))
+                    .put("credentialFinalization", text(args, "credentialFinalization", 4096))
+                    .put("registrationRecord", text(args, "registrationRecord", 4096));
+            server.request(Server.Route.PASSWORD_FINISH, session, body.toString(), null, 0);
+            return new JSObject();
+        });
+    }
+
+    @Command
     public void unlock(Invoke invoke) {
         run(invoke, args -> {
             Changes.stop(null);

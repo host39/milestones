@@ -6,6 +6,7 @@ import {
   code,
   endSessions,
   needsSession,
+  passwordTransport,
   search as searchTitles,
   stayUnlocked,
 } from "@web/android/api";
@@ -17,6 +18,7 @@ import {
   type CreationReview,
   useProvider,
 } from "@web/assistant/panel";
+import { PasswordSettings } from "@web/auth/password-settings";
 import { type SessionAccess, SessionList } from "@web/auth/sessions";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
@@ -55,10 +57,9 @@ export function Wordmark() {
 }
 
 type TaskHit = Extract<SearchHitDto, { kind: "task" }>;
+type SettingsDialog = { kind: "settings" | "sessions" | "password"; draft: AppearanceSettings };
 type Dialog =
-  | { kind: "settings" | "sessions"; draft: AppearanceSettings }
-  | { kind: "help" | "picker" | "search" }
-  | { kind: "assistant"; prompt: string };
+  SettingsDialog | { kind: "help" | "picker" | "search" } | { kind: "assistant"; prompt: string };
 
 function previewAppearance(dialog: Dialog | undefined, checking: ReactElement | null) {
   if (!checking && dialog && "draft" in dialog) return dialog.draft;
@@ -190,30 +191,21 @@ export function ReaderShell({
               close={close}
             />
           )}
-          {!mode && dialog?.kind === "settings" && (
-            <Settings
+          {!mode && dialog && "draft" in dialog && (
+            <AccountSettings
+              dialog={dialog}
               account={account}
-              appearance={dialog.draft}
-              backup={online && account.encryption.state === "none" ? setMode : undefined}
               online={online}
-              sessions={() => setDialog({ kind: "sessions", draft: dialog.draft })}
+              backup={setMode}
               stay={stay}
-              preview={(draft) => setDialog({ kind: "settings", draft })}
+              open={setDialog}
               close={close}
+              expire={verifySession}
               save={() => {
                 saveAppearance(dialog.draft);
                 setAppearance(dialog.draft);
                 close();
               }}
-            />
-          )}
-          {dialog?.kind === "sessions" && (
-            <AndroidSessionSettings
-              key={`${account.origin}/${account.owner}`}
-              account={account}
-              online={online}
-              expire={verifySession}
-              close={() => setDialog({ kind: "settings", draft: dialog.draft })}
             />
           )}
           {dialog?.kind === "help" && <Help close={close} />}
@@ -290,10 +282,98 @@ function AndroidSessionSettings({
   );
 }
 
+function explainPassword(error: unknown) {
+  switch (code(error)) {
+    case "STEP_UP_REQUIRED":
+    case "MFA_ENROLLMENT_REQUIRED":
+      return "Open Milestones on the web to change your password with your second factor.";
+    case "PASSWORD_PROVIDER_MANAGED":
+      return "Change your password with your sign-in provider.";
+    case "PASSWORD_VAULT_PRESENT":
+      return "This account has an encryption vault. Change its password after reviewing its unlock methods.";
+    case "PASSWORD_CHANGE_UNAVAILABLE":
+      return "Password changes are unavailable on this server.";
+    case "ACCOUNT_CHANGE_BUSY":
+      return "Another account change is running. Try again after it finishes.";
+    case "PASSWORD_INPUT":
+      return "Check your current password and try again.";
+    case "DENIED":
+    case "STALE":
+      return "Sign in again to change your password.";
+  }
+}
+
+function AccountSettings({
+  account,
+  dialog,
+  online,
+  backup,
+  stay,
+  open,
+  close,
+  expire,
+  save,
+}: {
+  account: Account;
+  dialog: SettingsDialog;
+  online: boolean;
+  backup: (mode: "export" | "import") => void;
+  stay: ReturnType<typeof useStay>;
+  open: (dialog: SettingsDialog) => void;
+  close: () => void;
+  expire: () => void;
+  save: () => void;
+}) {
+  const { draft } = dialog;
+  const settings = () => open({ kind: "settings", draft });
+  if (dialog.kind === "sessions") {
+    return (
+      <AndroidSessionSettings
+        key={`${account.origin}/${account.owner}`}
+        account={account}
+        online={online}
+        expire={expire}
+        close={settings}
+      />
+    );
+  }
+  if (dialog.kind === "password") {
+    return (
+      <PasswordSettings
+        key={`${account.origin}/${account.owner}`}
+        owner={account.owner}
+        username={account.username}
+        transport={passwordTransport(account)}
+        explainFailure={(failure) => {
+          if (needsSession(failure)) expire();
+          return explainPassword(failure);
+        }}
+        close={settings}
+      />
+    );
+  }
+  const ordinary = online && account.encryption.state === "none";
+  return (
+    <Settings
+      account={account}
+      appearance={draft}
+      online={online}
+      backup={ordinary ? backup : undefined}
+      password={ordinary ? () => open({ kind: "password", draft }) : undefined}
+      sessions={() => open({ kind: "sessions", draft })}
+      stay={stay}
+      preview={(draft) => open({ kind: "settings", draft })}
+      close={close}
+      save={save}
+    />
+  );
+}
+
 function Settings({
   account,
   appearance,
   backup,
+  password,
   online,
   sessions,
   stay,
@@ -304,6 +384,7 @@ function Settings({
   account: Account;
   appearance: AppearanceSettings;
   backup?: (mode: "export" | "import") => void;
+  password?: () => void;
   online: boolean;
   sessions: () => void;
   stay: ReturnType<typeof useStay>;
@@ -328,6 +409,11 @@ function Settings({
         {online && (
           <button type="button" className="control" onClick={sessions}>
             Active Sessions
+          </button>
+        )}
+        {password && (
+          <button type="button" className="control" onClick={password}>
+            Change Password
           </button>
         )}
         {stay && (

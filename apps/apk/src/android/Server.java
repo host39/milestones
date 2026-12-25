@@ -31,6 +31,8 @@ final class Server {
         SESSIONS("/auth/sessions", false, true),
         END_SESSION("/auth/sessions", true, true),
         END_OTHER_SESSIONS("/auth/sessions/revoke-others", true, true),
+        PASSWORD_START("/v1/account/password/start", true, true),
+        PASSWORD_FINISH("/v1/account/password/finish", true, true),
         SEALED("/v1/sealed", false, true),
         VAULT("/auth/vault", false, true),
         CHANGES("/v1/changes/stream", false, true),
@@ -81,8 +83,10 @@ final class Server {
         boolean planning() {
             return authenticated && this != ME && this != LOGOUT && this != SEALED && this != VAULT
                     && this != CHANGES && this != AI_PROVIDER && this != SESSIONS
-                    && this != END_SESSION && this != END_OTHER_SESSIONS;
+                    && this != END_SESSION && this != END_OTHER_SESSIONS && !password();
         }
+
+        boolean password() { return this == PASSWORD_START || this == PASSWORD_FINISH; }
     }
 
     interface Answer {
@@ -652,6 +656,7 @@ final class Server {
         try {
             configure(http, session, false);
             if (route == Route.END_SESSION) http.setRequestMethod(method);
+            if (route.password()) http.setRequestProperty("X-Milestones-Owner", session.owner);
             if (body != null) {
                 http.setRequestMethod(method);
                 if (condition != null) http.setRequestProperty("If-Match", condition);
@@ -665,10 +670,12 @@ final class Server {
 
     private Reply reply(Answer answer, Route route, Session session, String condition) throws IOException {
         int status = answer.status();
+        if (route.password() && status >= 400) passwordFailure(answer);
         if (status == 401 || status == 403)
             throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
         boolean noContent = route == Route.LOGOUT || route == Route.AI_SAVE_REPLY
-                || route == Route.AI_CLEAR_HISTORY || route == Route.END_SESSION || route == Route.END_OTHER_SESSIONS;
+                || route == Route.AI_CLEAR_HISTORY || route == Route.END_SESSION || route == Route.END_OTHER_SESSIONS
+                || route == Route.PASSWORD_FINISH;
         if (noContent && status == 204) return new Reply("", null, null);
         if (route == Route.SESSIONS && status == 404) throw new Failure("SESSIONS_UNAVAILABLE");
         if (route == Route.END_SESSION && status == 404) throw new Failure("MISSING");
@@ -694,6 +701,21 @@ final class Server {
                     : (details && !smallView) || route == Route.VAULT ? 128 * 1024 : 32768;
             return new Reply(read(input, limit), details ? answer.header(header) : null,
                     created ? answer.header("Location") : null);
+        }
+    }
+
+    private static void passwordFailure(Answer answer) throws IOException {
+        if (answer.status() == 404) throw new Failure("PASSWORD_CHANGE_UNAVAILABLE");
+        if (answer.status() == 412) throw new Failure("STALE");
+        try (InputStream input = answer.body()) {
+            if (input == null) return;
+            String error = read(input, 32768);
+            for (String code : new String[]{"STEP_UP_REQUIRED", "MFA_ENROLLMENT_REQUIRED",
+                    "PASSWORD_PROVIDER_MANAGED", "PASSWORD_VAULT_PRESENT", "PASSWORD_CHANGE_UNAVAILABLE",
+                    "ACCOUNT_CHANGE_BUSY"}) {
+                if (error.contains("\"" + code + "\"")) throw new Failure(code);
+            }
+            if (error.contains("\"VALIDATION_ERROR\"")) throw new Failure("PASSWORD_INPUT");
         }
     }
 

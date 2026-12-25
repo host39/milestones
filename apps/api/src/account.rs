@@ -2,23 +2,55 @@
 
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
-use axum::http::{Method, StatusCode};
+use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use axum::routing::post;
 use milestones_core::DomainError;
 use milestones_database::{DbPool, repositories::lock_credentials};
 use milestones_middleware::{HttpError, deadline::within};
 use milestones_planning::OWNER_HEADER;
-use rsauth::{AuthError, AuthService, RsAuth, VaultService, bearer};
+use rsauth::{AuthError, AuthMethod, AuthService, RsAuth, VaultService, bearer};
 use tokio::sync::Semaphore;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{BrowserRequest, Encryption};
 
 const PROVIDER_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+const PASSWORD_START: &str = "/api/auth/opaque/password/start";
+const PASSWORD_FINISH: &str = "/api/auth/opaque/password/finish";
+
+#[derive(Clone, Copy)]
+struct DevicePassword;
+
+/// The installed app requires these paths so an older deployment fails before a password changes.
+pub(crate) fn device_passwords(provider: Router) -> Router {
+    let finish = provider.clone();
+    Router::new()
+        .route(
+            "/api/v1/account/password/start",
+            post(move |request| device_password(provider, PASSWORD_START, request)),
+        )
+        .route(
+            "/api/v1/account/password/finish",
+            post(move |request| device_password(finish, PASSWORD_FINISH, request)),
+        )
+}
+
+async fn device_password(provider: Router, path: &'static str, mut request: Request) -> Response {
+    *request.uri_mut() = Uri::from_static(path);
+    request.extensions_mut().insert(DevicePassword);
+    provider
+        .oneshot(request)
+        .await
+        .expect("infallible auth router")
+}
 
 pub(crate) struct Changes {
     auth: Arc<AuthService>,
@@ -69,10 +101,11 @@ impl Change {
         if request.method() != Method::POST {
             return None;
         }
-        let browser = request.extensions().get::<BrowserRequest>().is_some();
+        let guarded = request.extensions().get::<BrowserRequest>().is_some()
+            || request.extensions().get::<DevicePassword>().is_some();
         match request.uri().path() {
-            "/api/auth/opaque/password/start" if browser => Some(Self::StartPassword),
-            "/api/auth/opaque/password/finish" if browser => Some(Self::FinishPassword),
+            PASSWORD_START if guarded => Some(Self::StartPassword),
+            PASSWORD_FINISH if guarded => Some(Self::FinishPassword),
             "/api/auth/vault" if changes.vault.is_some() && changes.locks.is_some() => {
                 Some(Self::CreateVault)
             }
@@ -120,6 +153,15 @@ async fn proceed(
         .ok_or(AuthError::Unauthorized)?;
     let caller = changes.auth.verify(token).await?;
     caller.require_sign_in()?;
+    if request.extensions().get::<DevicePassword>().is_some()
+        && caller.method != AuthMethod::Password
+    {
+        return Err(HttpError::Status {
+            status: StatusCode::FORBIDDEN,
+            message: "Change your password with your sign-in provider.",
+            code: "PASSWORD_PROVIDER_MANAGED",
+        });
+    }
     let owner = caller.user_id.as_uuid();
     let password = !matches!(change, Change::CreateVault);
     if password
@@ -143,7 +185,7 @@ async fn proceed(
         _ => {
             return Err(HttpError::Status {
                 status: StatusCode::SERVICE_UNAVAILABLE,
-                message: "Browser password changes require at least two database connections when vaults are enabled.",
+                message: "Password changes here require at least two database connections when vaults are enabled.",
                 code: "PASSWORD_CHANGE_UNAVAILABLE",
             });
         }

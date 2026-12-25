@@ -12,7 +12,7 @@ An account can choose that the server stores nothing it can read. It is off by d
 
 Resetting a forgotten sign-in password does not unlock the data. Unlock with another way, then add the new password.
 
-**Change Password** in browser Settings is available for accounts without an encryption vault. RSAuth checks the current password and requires a recent second factor when configured. The change keeps this browser signed in and revokes other sessions and access tokens. With vaults enabled, browser password changes require a database pool of at least two connections. Accounts with a vault need an unlock flow that can rewrap the password slot under the new password.
+**Change Password** in Settings is available for accounts without an encryption vault. On Android, sign in with a Milestones password. Use the web app when RSAuth requires a second factor, or your sign-in provider to manage a provider password. RSAuth checks the current password, keeps the current session signed in, and revokes other sessions and access tokens. With vaults enabled, password changes from Settings require a database pool of at least two connections. Accounts with a vault need an unlock flow that can rewrap the password slot under the new password.
 
 ## Replace an Account Key
 
