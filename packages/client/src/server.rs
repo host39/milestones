@@ -60,6 +60,12 @@ pub trait Server {
 
     /// Forgets a space.
     async fn drop_kept(&self, _space: Uuid) {}
+
+    /// Forget the reviewed private snapshot only when the complete copy still matches.
+    /// A client without atomic compare-and-delete must leave it alone.
+    async fn forget_reviewed(&self, _space: Uuid, _expected: &[SealedRecordDto]) -> bool {
+        false
+    }
 }
 
 impl Reply {

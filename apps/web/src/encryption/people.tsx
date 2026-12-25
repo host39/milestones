@@ -1,6 +1,8 @@
 import { isEncrypted } from "@web/api/browser";
 import { ApiError } from "@web/api/errors";
+import { savePrevious } from "@web/encryption/backups";
 import { call, type KeyCheck, type Problem } from "@web/encryption/client";
+import { EarlierCopy } from "@web/encryption/earlier-copy";
 import { explain } from "@web/encryption/ways";
 import { type SubmitEvent, useCallback, useEffect, useState } from "react";
 import { z } from "zod";
@@ -211,6 +213,19 @@ export function EncryptionNotices({
           return (
             <li key={describe(problem)}>
               <p>{describe(problem)}</p>
+              {code === "WENT_BACK" && account && keys === browserKeys && (
+                <EarlierCopy
+                  key={account}
+                  busy={busy}
+                  attempt={attempt}
+                  save={savePrevious}
+                  accept={async (receipt) => {
+                    await call("acceptServerCopy", receipt);
+                    await read();
+                    changed();
+                  }}
+                />
+              )}
               {account && name && (isNew || code === "KEY_NEW" || code === "KEY_CHANGED") && (
                 <button
                   type="button"

@@ -261,6 +261,21 @@ impl Device {
         write(&self.engine.problems().await)
     }
 
+    /// A local planning ZIP and the receipt for this exact private snapshot.
+    #[wasm_bindgen(js_name = previousBackup)]
+    pub async fn previous_backup(&self) -> Result<Array, JsValue> {
+        let (bytes, receipt) = done(self.engine.previous_backup().await).await?;
+        Ok(Array::of2(
+            &Uint8Array::from(&bytes[..]).into(),
+            &receipt.into(),
+        ))
+    }
+
+    #[wasm_bindgen(js_name = acceptServerCopy)]
+    pub async fn accept_server_copy(&self, receipt: String) -> Result<(), JsValue> {
+        done(self.engine.accept_server_copy(&receipt).await).await
+    }
+
     #[wasm_bindgen(js_name = keyOf)]
     pub async fn key_of(&self, account: String) -> Result<String, JsValue> {
         write(&done(self.engine.key_of(id(&account)?).await).await?)

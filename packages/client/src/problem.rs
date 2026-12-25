@@ -70,8 +70,11 @@ impl Problem {
         Self::plain("UNFINISHED")
     }
 
-    pub(crate) fn went_back() -> Self {
-        Self::plain("WENT_BACK")
+    pub(crate) fn went_back(private_copy: Option<Uuid>) -> Self {
+        Self {
+            account: private_copy,
+            ..Self::plain("WENT_BACK")
+        }
     }
 
     pub(crate) fn tasks(code: &'static str, count: usize) -> Option<Self> {

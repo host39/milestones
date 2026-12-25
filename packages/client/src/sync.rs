@@ -1109,6 +1109,22 @@ impl State {
         Ok(())
     }
 
+    /// Never offer the account's private recovery action for a shared space or while
+    /// an interrupted replay still needs the old copy.
+    pub fn private_fork(&self) -> Option<Uuid> {
+        let held = self.spaces.get(&self.account)?;
+        (held.copy == Copy::Preserved && !self.resent.iter().any(|lost| lost.space == self.account))
+            .then_some(held.info.history)
+    }
+
+    pub fn accepted_server_copy(&mut self) {
+        if let Some(held) = self.spaces.get_mut(&self.account) {
+            // This session already read the current history. Rebuild a complete cache
+            // from zero at the next unlock, never an incremental fragment.
+            held.copy = Copy::Dropped;
+        }
+    }
+
     fn outgoing(&self, store: &Store) -> Result<Vec<Outgoing>, Fault> {
         let shares = self
             .spaces
@@ -1373,7 +1389,11 @@ fn space_order(account: Uuid, owner: Uuid, space: Uuid) -> (bool, bool, Uuid, Uu
     (owner != account, space != account, owner, space)
 }
 
-fn open_record(keys: &Keys, space: Uuid, record: &SealedRecordDto) -> Result<String, VaultError> {
+pub(crate) fn open_record(
+    keys: &Keys,
+    space: Uuid,
+    record: &SealedRecordDto,
+) -> Result<String, VaultError> {
     let content = record.content.clone().ok_or(VaultError::Damaged)?;
     let envelope = Envelope {
         kid: content.kid,

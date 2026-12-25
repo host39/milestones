@@ -219,6 +219,7 @@ type Change = { kind: string; id: string; version: number; content: object | nul
 async function sealedRecords(page: Page, server: { encrypted: boolean }) {
   const records = new Map<string, Change & { seq: number; fileId: null }>();
   let seq = 0;
+  let restored = false;
   function save({ kind, id, version, content }: Change) {
     records.set(`${kind} ${id}`, { kind, id, version, content, fileId: null, seq: ++seq });
   }
@@ -232,8 +233,8 @@ async function sealedRecords(page: Page, server: { encrypted: boolean }) {
       target: null,
       role: "owner",
       seq,
-      history: account,
-      previousHistory: null,
+      history: restored ? "01994860-38b2-7123-8316-78234be12244" : account,
+      previousHistory: restored ? account : null,
       restoreSeq: 0,
       members: [],
     };
@@ -260,6 +261,11 @@ async function sealedRecords(page: Page, server: { encrypted: boolean }) {
     }
     return route.abort();
   });
+  return () => {
+    records.clear();
+    restored = true;
+    seq++;
+  };
 }
 
 test("turning on needs a saved recovery key and continues after an interruption", async ({
@@ -465,6 +471,60 @@ test("an encrypted project keeps its name out of the tab title", async ({ page }
   await turnOn(page);
   await createProject(page, "Rhubarb shed");
   await expect(page).toHaveTitle("Milestones");
+});
+
+test("reviewing an earlier private copy keeps it until explicit confirmation", async ({ page }) => {
+  const server = await encryption(page);
+  const restore = await sealedRecords(page, server);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
+    class Stream extends EventTarget {
+      send = (event: Event) => {
+        this.dispatchEvent(new MessageEvent("cursor", { data: (event as CustomEvent).detail }));
+      };
+      constructor() {
+        super();
+        window.addEventListener("test-cursor", this.send);
+      }
+      close() {
+        window.removeEventListener("test-cursor", this.send);
+      }
+    }
+    Object.defineProperty(window, "EventSource", { value: Stream });
+  });
+  const notify = (detail: string) =>
+    page.evaluate(
+      (detail) => window.dispatchEvent(new CustomEvent("test-cursor", { detail })),
+      detail
+    );
+  await turnOn(page);
+  await createProject(page, "Rhubarb shed");
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await notify("1");
+  // IndexedDB also stores one metadata row, which can exist before any records do.
+  await expect.poll(async () => (await cacheCounts(page))[1]).toBeGreaterThan(1);
+  const previous = await cacheCounts(page);
+  restore();
+  await notify("2");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Recover Earlier Copy").click();
+  await expect(page.getByText("Anyone with this ZIP", { exact: false })).toBeVisible();
+  await button("Keep Both for Now").click();
+  expect(await cacheCounts(page)).toEqual(previous);
+  await button("Recover Earlier Copy").click();
+  const download = page.waitForEvent("download");
+  await button("Download Earlier ZIP").click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^milestones-earlier-private-[\d-]+\.zip$/);
+  expect((await readFile(await file.path())).includes("Rhubarb shed")).toBe(true);
+  const accept = button("Keep Server Version");
+  await expect(accept).toBeDisabled();
+  expect(await cacheCounts(page)).toEqual(previous);
+  await page.getByLabel("I checked the ZIP", { exact: false }).check();
+  await accept.click();
+  await expect(button("Recover Earlier Copy")).toHaveCount(0);
+  await expect.poll(async () => (await cacheCounts(page))[1]).toBe(0);
+  expect(server.sent.some((body) => body.includes("Rhubarb shed"))).toBe(false);
 });
 
 test("an encrypted account writes and restores its backups on the device", async ({ page }) => {

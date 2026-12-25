@@ -596,6 +596,42 @@ async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_pass
         );
     }
     assert_eq!(wire.kept(me(&user).id).await, old);
+    // Reviewing the old copy is local, works offline and never restores over newer text.
+    let account = me(&user).id;
+    wire.left.set(Some(0));
+    let (archive, receipt) = restarted.previous_backup().await.expect("private ZIP");
+    let preview = milestones_backup::preview(std::io::Cursor::new(&archive)).expect("preview");
+    assert_eq!((preview.projects, preview.tasks), (1, 2));
+    assert!(preview.full_digest.is_none());
+    for text in ["Phone edit", "Old work"] {
+        assert!(
+            archive
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        );
+    }
+    assert_eq!(wire.kept(account).await, old);
+    assert_eq!(
+        code(phone.accept_server_copy("different").await),
+        "RECOVERY_CHANGED"
+    );
+    assert_eq!(wire.kept(account).await, old);
+    let mut newer = old[0].clone();
+    newer.seq = old.last().expect("copy").seq + 1;
+    wire.keep(account, std::slice::from_ref(&newer)).await;
+    assert_eq!(
+        code(restarted.accept_server_copy(&receipt).await),
+        "RECOVERY_CHANGED"
+    );
+    assert!(wire.kept(account).await.contains(&newer));
+    wire.keep(account, &old[..1]).await;
+    restarted
+        .accept_server_copy(&receipt)
+        .await
+        .expect("confirmed");
+    assert!(wire.kept(account).await.is_empty());
+    assert_eq!(code(restarted.previous_backup().await), "RECOVERY_CHANGED");
+    wire.left.set(None);
     add(&restarted, "After the restore").await;
     laptop.sync().await.expect("latest edit");
     assert_eq!(

@@ -25,6 +25,14 @@ export async function writeBackup(choice: ExportRequest, signal: AbortSignal, pa
   await target.save(new Blob([archive]).stream(), signal);
 }
 
+/** Only this device's preserved private records. Do not fetch the current account. */
+export async function savePrevious() {
+  const target = await chooseTarget(false, "earlier-private");
+  const [archive, receipt] = await call("previousBackup");
+  await target.save(new Blob([archive]).stream(), new AbortController().signal);
+  return receipt;
+}
+
 export async function readBackup(
   action: "preview" | "merge" | "replace",
   { file, password }: Archive,

@@ -27,6 +27,7 @@ export type Host = {
   kept(space: string): Promise<string>;
   keep(space: string, records: string): Promise<void>;
   dropKept(space: string): Promise<void>;
+  forgetReviewed(space: string, records: string): Promise<boolean>;
 };
 
 export type SlotKind = "passphrase" | "recovery_key" | "password" | "security_key";
@@ -222,6 +223,16 @@ export class Device {
 
   async problems(): Promise<Problem[]> {
     return JSON.parse(await this.#engine.problems());
+  }
+
+  previousBackup() {
+    return this.#engine.previousBackup() as Promise<unknown> as Promise<
+      [Uint8Array<ArrayBuffer>, string]
+    >;
+  }
+
+  acceptServerCopy(receipt: string) {
+    return this.#engine.acceptServerCopy(receipt);
   }
 
   async keyOf(account: string): Promise<KeyCheck | null> {
