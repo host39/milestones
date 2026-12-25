@@ -62,9 +62,9 @@ pub(super) fn date(query: &mut QueryBuilder<Postgres>, column: &'static str, tes
 
 // Only typed columns and operators become SQL. Each alternative must evaluate
 // to TRUE or FALSE so negation also works when a field is unset.
-pub(super) fn clauses<P>(
+pub(super) fn clauses<'a, P: 'a>(
     query: &mut QueryBuilder<Postgres>,
-    clauses: &[FilterClause<P>],
+    clauses: impl IntoIterator<Item = &'a FilterClause<P>>,
     apply: impl Fn(&mut QueryBuilder<Postgres>, &P),
 ) {
     for clause in clauses {
