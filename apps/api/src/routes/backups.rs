@@ -300,8 +300,11 @@ async fn encrypted(
     JsonBody(input): JsonBody<BackupPasswordRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
     let password = protected::password(input.password)?;
-    let (row, size, file) = ready(exporter(&state, query)?, caller.user_id, id).await?;
-    let body = protected::download(file, size as u64, password).await?;
+    let exporter = exporter(&state, query)?;
+    let (row, size, file) = ready(exporter, caller.user_id, id).await?;
+    let turn = protected::DOWNLOADS.reserve(caller.user_id).await?;
+    let slot = protected::DOWNLOADS.worker().await;
+    let body = protected::download(file, size as u64, password, turn, slot).await?;
     Ok((
         [
             (CONTENT_TYPE, "application/octet-stream".to_owned()),

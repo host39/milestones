@@ -3,6 +3,7 @@
 //! The server gets its dependencies from [`helpers::bootstrap::ApiContext::create`].
 //! Route handlers never wire services themselves.
 
+mod admission;
 pub mod config;
 pub mod helpers;
 mod provider;
@@ -161,7 +162,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         attachments,
         audit: PgAuditRepository::new(db.clone()),
         jobs: PgJobRepository::new(db.clone()),
-        provider_slots: Arc::new(tokio::sync::Semaphore::new(8)),
+        provider_slots: Arc::new(admission::Queue::new(8, "PROVIDER_BUSY")),
         config: Arc::new(config),
         mcp,
         planning: planning.clone(),

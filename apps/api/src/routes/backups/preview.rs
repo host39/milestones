@@ -16,11 +16,11 @@ use milestones_database::repositories::PreparedMerge;
 use milestones_middleware::{Caller, HttpError};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::OwnedSemaphorePermit;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use crate::admission::Work;
 use crate::config::AppState;
 use crate::routes::backups::exporter;
 use crate::storage::backups::Exporter;
@@ -110,7 +110,7 @@ async fn preview(
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
-    let input = plain(exporter, request).await?;
+    let input = plain(exporter, caller.user_id, request).await?;
     preflight(
         input,
         caller.user_id,
@@ -156,7 +156,7 @@ async fn merge(
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
-    let input = plain(exporter, request).await?;
+    let input = plain(exporter, caller.user_id, request).await?;
     apply(exporter, &state, caller, peer, input, None).await
 }
 
@@ -193,13 +193,13 @@ async fn replace(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let confirmation = confirmation(&request)?;
-    let input = plain(exporter, request).await?;
+    let input = plain(exporter, caller.user_id, request).await?;
     apply(exporter, &state, caller, peer, input, Some(confirmation)).await
 }
 
 struct Upload {
     file: File,
-    permit: OwnedSemaphorePermit,
+    permit: Work,
 }
 
 async fn preflight(
@@ -262,9 +262,10 @@ fn confirmation(request: &Request) -> Result<String, HttpError> {
     })
 }
 
-async fn plain(exporter: &Exporter, request: Request) -> Result<Upload, HttpError> {
-    let permit = acquire(exporter)?;
+async fn plain(exporter: &Exporter, actor: Uuid, request: Request) -> Result<Upload, HttpError> {
+    let turn = exporter.uploads.reserve(actor).await?;
     let file = upload(receive(exporter, request)).await?;
+    let permit = exporter.uploads.start(turn).await;
     Ok(Upload { file, permit })
 }
 
@@ -345,7 +346,7 @@ fn replace_conflict() -> HttpError {
 async fn verify<T: Send + 'static>(
     Upload { file, permit }: Upload,
     check: impl FnOnce(File) -> Result<T, PreviewError> + Send + 'static,
-) -> Result<(T, OwnedSemaphorePermit), HttpError> {
+) -> Result<(T, Work), HttpError> {
     tokio::task::spawn_blocking(move || {
         // Keep the slot through validation even after disconnection. A
         // cancelled handler drops the plan without starting a transaction.
@@ -377,19 +378,6 @@ fn summary(
             replacement_token,
         },
     })
-}
-
-// All preview and merge uploads share the same bounded scratch and parser slot.
-fn acquire(exporter: &Exporter) -> Result<OwnedSemaphorePermit, HttpError> {
-    exporter
-        .uploads
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| HttpError::Status {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            code: "PREVIEW_BUSY",
-            message: "A backup upload is already being processed. Try again later.",
-        })
 }
 
 async fn upload<T>(receive: impl Future<Output = Result<T, HttpError>>) -> Result<T, HttpError> {

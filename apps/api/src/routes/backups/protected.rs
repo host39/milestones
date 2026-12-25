@@ -1,19 +1,22 @@
-//! A single blocking worker owns the open archive and the encryption slot.
+//! Only key derivation takes shared capacity. A slow reader holds its own turn.
 //! It never publishes an encrypted artifact or hands the password to a job.
 use std::io::{self, Read, Write};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::StatusCode;
 use futures_util::stream;
 use milestones_backup::protected::{self, SecretString};
 use milestones_core::DomainError;
 use milestones_middleware::HttpError;
 use tokio::runtime::Handle;
-use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 use tokio::time::timeout;
 
-static SLOT: Semaphore = Semaphore::const_new(1);
+use crate::admission::{Queue, Turn};
+
+pub(super) static DOWNLOADS: LazyLock<Queue> =
+    LazyLock::new(|| Queue::new(1, "BACKUP_ENCRYPTION_BUSY"));
 const CHUNK: usize = 64 * 1024;
 
 pub(super) fn password(value: String) -> Result<SecretString, HttpError> {
@@ -21,14 +24,6 @@ pub(super) fn password(value: String) -> Result<SecretString, HttpError> {
         DomainError::validation("Enter a backup password of 1 to 1024 characters.")
             .with_field("password")
             .into()
-    })
-}
-
-pub(super) fn acquire() -> Result<SemaphorePermit<'static>, HttpError> {
-    SLOT.try_acquire().map_err(|_| HttpError::Status {
-        status: StatusCode::TOO_MANY_REQUESTS,
-        code: "BACKUP_ENCRYPTION_BUSY",
-        message: "Another encrypted backup operation is in progress. Try again later.",
     })
 }
 
@@ -62,11 +57,13 @@ fn encrypt(
     password: SecretString,
     output: Output,
     ready: oneshot::Sender<()>,
+    slot: OwnedSemaphorePermit,
 ) -> io::Result<()> {
     if ready.is_closed() {
         return Err(io::ErrorKind::BrokenPipe.into());
     }
     let encryptor = protected::encryptor(password)?;
+    drop(slot);
     ready.send(()).map_err(|_| io::ErrorKind::BrokenPipe)?;
     let mut writer = encryptor.wrap_output(output)?;
     if io::copy(&mut file.take(size), &mut writer)? != size {
@@ -80,14 +77,15 @@ pub(super) async fn download(
     file: tokio::fs::File,
     size: u64,
     password: SecretString,
+    turn: Turn,
+    slot: OwnedSemaphorePermit,
 ) -> Result<Body, HttpError> {
-    let permit = acquire()?;
     let file = file.into_std().await;
     let (tx, rx) = mpsc::channel(2);
     let (ready, started) = oneshot::channel();
     let worker = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        encrypt(file, size, password, Output(tx), ready)
+        let _turn = turn;
+        encrypt(file, size, password, Output(tx), ready, slot)
     });
     started.await.map_err(|_| {
         DomainError::internal("api.backups.encryption.failed", "Backup encryption failed")

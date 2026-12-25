@@ -14,10 +14,11 @@ use milestones_database::repositories::{
     BackupAttempt, BackupFailure, PgBackupRepository, Snapshot,
 };
 use serde_json::Value;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::LocalAttachments;
+use crate::admission::Queue;
 use crate::storage::{blocking, directory};
 
 fn filename(id: Uuid) -> String {
@@ -27,7 +28,7 @@ fn filename(id: Uuid) -> String {
 #[derive(Clone)]
 pub(crate) struct Exporter {
     pub repository: PgBackupRepository,
-    pub uploads: Arc<Semaphore>,
+    pub uploads: Arc<Queue>,
     storage: Arc<LocalAttachments>,
 }
 
@@ -35,24 +36,13 @@ impl Exporter {
     pub fn new(storage: Arc<LocalAttachments>, pool: milestones_database::DbPool) -> Self {
         Self {
             repository: PgBackupRepository::new(pool),
-            uploads: Arc::new(Semaphore::new(1)),
+            uploads: Arc::new(Queue::uploads(1, "PREVIEW_BUSY")),
             storage,
         }
     }
 
-    /// Open both handles and durably unlink before writing any uploaded bytes.
-    /// Cancellation then drops the scratch file without a path or cleanup job.
     pub async fn scratch(&self) -> DomainResult<(tokio::fs::File, File)> {
-        let dir = self.storage.directory.clone();
-        blocking(move || {
-            let name = format!(".preview-{}", Uuid::now_v7());
-            let writer = directory::create(&dir, &name)?;
-            let reader = directory::open(&dir, &name);
-            directory::remove(&dir, &name)?;
-            dir.sync_all()?;
-            Ok((tokio::fs::File::from_std(writer), reader?))
-        })
-        .await
+        self.storage.scratch().await
     }
 
     pub async fn run(&self) -> Result<(), BoxError> {

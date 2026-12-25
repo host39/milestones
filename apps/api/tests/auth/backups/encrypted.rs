@@ -49,11 +49,13 @@ pub(super) async fn disabled(owner: &Client<'_>) {
     }
 }
 
-pub(super) async fn busy(owner: &Client<'_>) {
+pub(super) async fn while_downloading(owner: &Client<'_>) {
     for path in [PATH, MERGE] {
         let result = upload(owner, path, form(b"pending", PASSPHRASE)).await;
-        assert_eq!(result.status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(result.body["code"], "BACKUP_ENCRYPTION_BUSY");
+        // The slow download has released the key derivation slot. Even an
+        // invalid envelope now reaches the decryptor and gets a normal error.
+        assert_eq!(result.status, StatusCode::BAD_REQUEST);
+        assert_eq!(result.body["code"], "BACKUP_DECRYPTION_FAILED");
     }
 }
 

@@ -626,6 +626,27 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn conversion_workers_do_not_wait_for_bodies_without_attachment_storage(pool: DbPool) {
+    let (router, user, admin) = sessions(pool).await;
+    let guest = register(&router, "observer", None).await;
+    let owner = Device::new(&router, &user).await;
+    let other = Device::new(&router, &admin).await;
+    let third = Device::new(&router, &guest).await;
+    let headers =
+        || request("POST", "/api/v1/sealed/enable").header(CONTENT_TYPE, "application/json");
+    let first = owner.client.headers_only(headers()).await;
+    let second = other.client.headers_only(headers()).await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), third.turn_on())
+        .await
+        .unwrap();
+    drop((first, second));
+    tokio::time::timeout(std::time::Duration::from_secs(3), owner.turn_on())
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn turning_encryption_on_and_off_keeps_everything_and_shows_nothing(pool: DbPool) {
     let (folder, storage) = storage(&pool).await;
     let files_limit = Some((Arc::clone(&storage), 75_000));

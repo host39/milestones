@@ -17,8 +17,9 @@ use milestones_database::DbPool;
 use milestones_database::repositories::{PgConversionRepository, PgSealedRepository};
 use milestones_middleware::{Caller, HttpError};
 use rsauth::{Refusal, RsAuth, SharingService, VaultService, VaultStatus, admit};
-use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
+
+use crate::admission::Queue;
 
 /// A whole account is in memory while it is converted.
 const CONVERSIONS: usize = 2;
@@ -27,7 +28,7 @@ pub struct Encryption {
     pub service: SealedService,
     pub conversion: PgConversionRepository,
     keys: Option<Keys>,
-    conversions: Semaphore,
+    pub(crate) conversions: Queue,
 }
 
 struct Keys {
@@ -51,7 +52,7 @@ impl Encryption {
             ))),
             conversion: PgConversionRepository::new(db.clone()),
             keys,
-            conversions: Semaphore::new(CONVERSIONS),
+            conversions: Queue::uploads(CONVERSIONS, "ENCRYPTION_BUSY"),
         }
     }
 
@@ -65,16 +66,6 @@ impl Encryption {
             message: "This server does not offer encryption.",
             code: "ENCRYPTION_UNAVAILABLE",
         })
-    }
-
-    pub fn convert(&self) -> Result<SemaphorePermit<'_>, HttpError> {
-        self.conversions
-            .try_acquire()
-            .map_err(|_| HttpError::Status {
-                status: StatusCode::TOO_MANY_REQUESTS,
-                message: "The server is busy with another account. Try again in a minute.",
-                code: "ENCRYPTION_BUSY",
-            })
     }
 
     /// The account has a vault. While it turns encryption on, its records are still plaintext.

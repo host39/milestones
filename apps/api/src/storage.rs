@@ -28,7 +28,10 @@ use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use uuid::{Uuid, Variant, Version};
 
+use crate::admission::Queue;
+
 pub struct LocalAttachments {
+    pub(crate) chunks: Queue,
     directory: Arc<std::fs::File>,
     identity: Uuid,
     active: Arc<Mutex<HashSet<Uuid>>>,
@@ -133,6 +136,7 @@ impl LocalAttachments {
             active: Arc::default(),
             uploads: Mutex::default(),
             chunk_slots: Arc::default(),
+            chunks: Queue::uploads(4, "UPLOAD_BUSY"),
             reconciliation: Arc::default(),
             repository,
         })
@@ -151,12 +155,27 @@ impl LocalAttachments {
         AttachmentService::new(repository)
     }
 
-    pub(crate) fn reserve_chunk_slot(&self, owner: Uuid) -> Option<ChunkSlot> {
+    pub(crate) fn reserve_chunk_slot(&self, actor: Uuid) -> Option<ChunkSlot> {
         self.uploads
             .lock()
             .expect("chunk registry")
             .retain(|_, s| !s.expired());
-        ChunkSlot::reserve(&self.chunk_slots, owner)
+        ChunkSlot::reserve(&self.chunk_slots, actor)
+    }
+
+    /// Open both handles and durably unlink before writing any uploaded bytes.
+    /// Cancellation then drops the scratch file without a path or cleanup job.
+    pub(crate) async fn scratch(&self) -> DomainResult<(File, std::fs::File)> {
+        let dir = self.directory.clone();
+        blocking(move || {
+            let name = format!(".preview-{}", Uuid::now_v7());
+            let writer = directory::create(&dir, &name)?;
+            let reader = directory::open(&dir, &name);
+            directory::remove(&dir, &name)?;
+            dir.sync_all()?;
+            Ok((tokio::fs::File::from_std(writer), reader?))
+        })
+        .await
     }
 
     pub(crate) async fn begin(&self, owner: Uuid) -> DomainResult<(Upload, File)> {
@@ -342,19 +361,19 @@ fn key(name: &str) -> Option<(Uuid, Uuid, bool)> {
 // Completion, expiry and cancellation all release it through Drop.
 pub(crate) struct ChunkSlot {
     slots: Arc<Mutex<Vec<Uuid>>>,
-    owner: Uuid,
+    pub actor: Uuid,
 }
 
 impl ChunkSlot {
-    fn reserve(slots: &Arc<Mutex<Vec<Uuid>>>, owner: Uuid) -> Option<Self> {
+    fn reserve(slots: &Arc<Mutex<Vec<Uuid>>>, actor: Uuid) -> Option<Self> {
         let mut active = slots.lock().expect("chunk slots");
-        if active.len() >= 16 || active.iter().filter(|id| **id == owner).count() >= 2 {
+        if active.len() >= 16 || active.iter().filter(|id| **id == actor).count() >= 2 {
             return None;
         }
-        active.push(owner);
+        active.push(actor);
         Some(Self {
             slots: Arc::clone(slots),
-            owner,
+            actor,
         })
     }
 }
@@ -364,14 +383,14 @@ impl Drop for ChunkSlot {
         let mut active = self.slots.lock().expect("chunk slots");
         let index = active
             .iter()
-            .position(|id| *id == self.owner)
+            .position(|id| *id == self.actor)
             .expect("reserved slot");
         active.swap_remove(index);
     }
 }
 
 pub(crate) struct PartialUpload {
-    pub _slot: ChunkSlot,
+    pub slot: ChunkSlot,
     pub upload: Upload,
     pub file: File,
     pub scope: AttachmentScope,

@@ -107,6 +107,29 @@ async fn first(body: &mut Body, io: &mut TcpStream) {
     assert_eq!(&frame[..], b"event: text\ndata: {\"text\":\"one\"}\n\n");
 }
 
+async fn separate_accounts(
+    owner: &Client<'_>,
+    other: &Client<'_>,
+    base: &str,
+    listener: &TcpListener,
+) {
+    let stalled = owner
+        .headers_only(request("POST", CHAT).header(CONTENT_TYPE, "application/json"))
+        .await;
+    let (body, provider) = turn(other, base, listener).await;
+    drop(stalled);
+    let mut waiting = Box::pin(turn(other, base, listener));
+    assert!(
+        timeout(Duration::from_millis(100), &mut waiting)
+            .await
+            .is_err()
+    );
+    let (independent, socket) = turn(owner, base, listener).await;
+    drop((body, provider));
+    let next = waiting.await;
+    drop((next, independent, socket));
+}
+
 async fn streaming(owner: &Client<'_>, base: &str, listener: &TcpListener) {
     let (mut body, mut io) = turn(owner, base, listener).await;
     first(&mut body, &mut io).await;
@@ -222,6 +245,7 @@ async fn isolated_prompt_streams_and_cancels_without_replay(pool: DbPool) {
         );
     }
     timeout(Duration::from_secs(10), async {
+        separate_accounts(&owner, &other, &base, &listener).await;
         streaming(&owner, &base, &listener).await;
         failures(&owner, &base, &listener).await;
         rejected_settings(&owner, &base, &listener).await;
