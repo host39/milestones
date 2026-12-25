@@ -2,8 +2,9 @@
 
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
-    ObservedAccount, Sealed, SealedChange, SealedFile, SealedRecord, SealedRepository, Space,
-    SpaceInvitation, SpaceMember, SpaceScope, history_changed,
+    BackupTransfer, ObservedAccount, Sealed, SealedChange, SealedFile, SealedRecord,
+    SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceScope, backup_conflict,
+    history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
@@ -165,6 +166,12 @@ const ADD_FILE: &str =
 const FILE: &str = "SELECT f.owner_id, f.byte_size FROM sealed_files f WHERE f.id = $2 AND EXISTS (
        SELECT FROM sealed_records r JOIN sealed_access a ON a.space_id = r.space_id
        WHERE r.file_id = f.id AND a.account_id = $1)";
+
+const BACKUP_COLLISIONS: &str = "SELECT id FROM record_reservations
+    WHERE owner_id <> $1 AND id = ANY($2) ORDER BY id";
+
+const LOCK_BACKUP_IDENTITIES: &str = "SELECT id FROM record_reservations
+    WHERE (owner_id <> $1 AND id = ANY($2)) OR id = ANY($3) ORDER BY id FOR SHARE";
 
 const RETIRE_FILES: &str = "WITH unused AS (
        DELETE FROM sealed_files f WHERE f.created_at < now() - interval '1 day'
@@ -487,6 +494,15 @@ impl PgSealedRepository {
 
 #[async_trait]
 impl SealedRepository for PgSealedRepository {
+    async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(BACKUP_COLLISIONS)
+            .bind(account)
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
     async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>> {
         sqlx::query_scalar(VISIBLE_NAMES)
             .bind(caller)
@@ -579,6 +595,7 @@ impl SealedRepository for PgSealedRepository {
         account: Uuid,
         spaces: &[Space],
         changes: &[SealedChange],
+        transfer: Option<&BackupTransfer>,
     ) -> DomainResult<bool> {
         let columns: Columns<'_> = changes.iter().collect();
         let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
@@ -611,6 +628,20 @@ impl SealedRepository for PgSealedRepository {
                 });
             if now.role != space.role || (check_position && now.seq != space.seq) {
                 return Ok(false);
+            }
+        }
+        if let Some(transfer) = transfer {
+            // Hold the foreign reservations through commit. Any destination claimed by
+            // another transaction after this check is stopped by the unique reservation.
+            let reserved: Vec<Uuid> = sqlx::query_scalar(LOCK_BACKUP_IDENTITIES)
+                .bind(account)
+                .bind(&transfer.sources)
+                .bind(&transfer.destinations)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            if reserved != transfer.sources {
+                return Err(backup_conflict());
             }
         }
         if !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await? {

@@ -121,7 +121,7 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         store: &Store,
-        upload: Upload,
+        upload: Upload<'_>,
     ) -> Result<bool, Fault> {
         match self.push(api, store, upload).await {
             Err(fault) if fault.is_refusal() => {

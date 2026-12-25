@@ -2,11 +2,12 @@
 //! the same archives (`packages/backup`), and nothing of them reaches the server unsealed.
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Write};
 
 use milestones_backup::protected::{SecretString, decrypt, encryptor, password as accept};
 use milestones_backup::{Files, Preview, PreviewError, Writer, merge};
+use milestones_contracts::sealed::{BackupCollisionRequest, BackupTransferDto};
 use milestones_contracts::{BackupPreviewDto, RoleDto};
 use milestones_core::{DomainError, MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_ROWS, MergePlan};
 use milestones_device::NewFile;
@@ -148,7 +149,34 @@ fn fingerprint(state: &State, preview: &Preview) -> Option<String> {
     Some(hex::encode(hash))
 }
 
-fn summary(preview: Preview, replacement_token: Option<String>) -> BackupPreviewDto {
+fn transfer_fingerprint(state: &State, archive: &[u8], sources: &BTreeSet<Uuid>) -> Option<String> {
+    if sources.is_empty() {
+        return None;
+    }
+    let mut hash = Sha256::new()
+        .chain_update(b"milestones-backup-transfer")
+        .chain_update(state.account.as_bytes())
+        .chain_update(state.account_history().ok()?.as_bytes())
+        .chain_update(state.position().to_be_bytes())
+        .chain_update(Sha256::digest(archive));
+    for id in sources {
+        hash.update(id.as_bytes());
+    }
+    Some(hex::encode(hash.finalize()))
+}
+
+fn transfer_changed() -> Fault {
+    Fault::rule(
+        "The backup or the available record IDs changed. Preview the backup again.",
+        "BACKUP_CONFLICT",
+    )
+}
+
+fn summary(
+    preview: Preview,
+    replacement_token: Option<String>,
+    transfer_token: Option<String>,
+) -> BackupPreviewDto {
     BackupPreviewDto {
         version: preview.version,
         created_at: preview.created_at,
@@ -159,6 +187,7 @@ fn summary(preview: Preview, replacement_token: Option<String>) -> BackupPreview
         attachments: preview.attachments,
         omissions: preview.omissions,
         replacement_token,
+        transfer_token,
     }
 }
 
@@ -234,11 +263,18 @@ impl<S: Server> Engine<S> {
         password: Option<String>,
     ) -> Result<BackupPreviewDto, Fault> {
         let archive = open(file, password)?;
-        let (preview, _) = merge::plan(Cursor::new(archive), self.account(), |_, _| Ok(None))?;
+        let (preview, plan) =
+            merge::plan(Cursor::new(&archive[..]), self.account(), |_, _| Ok(None))?;
         let mut state = self.lock().await;
         self.update(&mut state).await?;
-        let token = fingerprint(&state, &preview);
-        Ok(summary(preview, token))
+        let sources = self.foreign_ids(&plan).await?;
+        let transfer = (!plan.records().any(|(_, record)| {
+            !sources.contains(&record.id()) && self.store.is_taken(record.id())
+        }))
+        .then(|| transfer_fingerprint(&state, &archive, &sources))
+        .flatten();
+        let replacement = fingerprint(&state, &preview);
+        Ok(summary(preview, replacement, transfer))
     }
 
     /// Adds the records of a backup to the account. With the `replacement` of its preview, they
@@ -249,11 +285,50 @@ impl<S: Server> Engine<S> {
         password: Option<String>,
         replacement: Option<String>,
     ) -> Result<BackupPreviewDto, Fault> {
+        self.restore(file, password, replacement, None).await
+    }
+
+    /// Merges a backup after confirming that only its occupied foreign IDs change.
+    pub async fn transfer_backup(
+        &self,
+        file: Vec<u8>,
+        password: Option<String>,
+        transfer: String,
+    ) -> Result<BackupPreviewDto, Fault> {
+        self.restore(file, password, None, Some(transfer)).await
+    }
+
+    async fn restore(
+        &self,
+        file: Vec<u8>,
+        password: Option<String>,
+        replacement: Option<String>,
+        transfer: Option<String>,
+    ) -> Result<BackupPreviewDto, Fault> {
         let archive = open(file, password)?;
         let (preview, plan) =
             merge::plan(Cursor::new(&archive[..]), self.account(), |_, _| Ok(None))?;
         let mut state = self.lock().await;
         self.update(&mut state).await?;
+        let (plan, originals, transfer) = if let Some(token) = transfer {
+            let sources = self.foreign_ids(&plan).await?;
+            if Some(token) != transfer_fingerprint(&state, &archive, &sources) {
+                return Err(transfer_changed());
+            }
+            let names = sources
+                .iter()
+                .map(|&id| (id, Uuid::now_v7()))
+                .collect::<BTreeMap<_, _>>();
+            let plan = plan.reassign(&names).ok_or_else(transfer_changed)?;
+            let transfer = BackupTransferDto {
+                sources: sources.into_iter().collect(),
+                destinations: plan.records().map(|(_, record)| record.id()).collect(),
+            };
+            let originals = names.into_iter().map(|(old, new)| (new, old)).collect();
+            (plan, originals, Some(transfer))
+        } else {
+            (plan, HashMap::new(), None)
+        };
         if replacement.is_some() {
             if state.owns_shared() {
                 return Err(Fault::rule(
@@ -280,17 +355,57 @@ impl<S: Server> Engine<S> {
                 "BACKUP_CONFLICT",
             ));
         }
-        let files = self.upload_files(&state, &archive, &plan).await?;
+        let files = self
+            .upload_files(&state, &archive, &plan, &originals)
+            .await?;
         let is_first = Cell::new(true);
-        self.commit_in(&mut state, Upload::Whole, async |_| {
+        let upload = transfer.as_ref().map_or(Upload::Whole, Upload::Transfer);
+        self.commit_in(&mut state, upload, async |_| {
             // Another device was faster, and the person has not seen what it did.
-            if !is_first.replace(false) && replacement.is_some() {
-                return Err(changed());
+            if !is_first.replace(false) {
+                if transfer.is_some() {
+                    return Err(transfer_changed());
+                }
+                if replacement.is_some() {
+                    return Err(changed());
+                }
             }
-            Ok(self.store.restore(&plan, &files, replacement.is_some())?)
+            Ok(self
+                .store
+                .restore(&plan, &files, replacement.is_some(), transfer.is_some())?)
         })
         .await?;
-        Ok(summary(preview, None))
+        Ok(summary(preview, None, None))
+    }
+
+    async fn foreign_ids(&self, plan: &MergePlan) -> Result<BTreeSet<Uuid>, Fault> {
+        let ids = plan
+            .records()
+            .map(|(_, record)| record.id())
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let reply = self
+            .api()
+            .send(
+                "POST",
+                format!("{SEALED}/backup-collisions"),
+                &BackupCollisionRequest { ids: ids.clone() },
+            )
+            .await?;
+        let result = serde_json::from_slice::<milestones_contracts::DetailsResponse<Vec<Uuid>>>(
+            &reply.body,
+        )?
+        .data;
+        if result.windows(2).any(|pair| pair[0] >= pair[1])
+            || result.iter().any(|id| ids.binary_search(id).is_err())
+        {
+            return Err(Fault::Answer(
+                "the backup collision reply contains unexpected IDs".to_owned(),
+            ));
+        }
+        Ok(result.into_iter().collect())
     }
 
     async fn upload_files(
@@ -298,11 +413,14 @@ impl<S: Server> Engine<S> {
         state: &State,
         archive: &[u8],
         plan: &MergePlan,
+        originals: &HashMap<Uuid, Uuid>,
     ) -> Result<HashMap<Uuid, NewFile>, Fault> {
         let mut content = Files::open(Cursor::new(archive))?;
         let mut files = HashMap::new();
         for (_, item) in &plan.data().attachments {
-            let (key, sealed) = seal_file(item.id(), &content.read(item)?)?;
+            let id = item.id();
+            let original = originals.get(&id).copied().unwrap_or(id);
+            let (key, sealed) = seal_file(id, &content.read_as(original, item)?)?;
             let space = self.account();
             let path = state.observed_path(&format!("{SEALED}/spaces/{space}/files"))?;
             let id = self.api().upload(path, sealed).await?;
