@@ -238,6 +238,32 @@ impl Circle {
         group: Uuid,
         owner: Uuid,
     ) -> Result<Group, Fault> {
+        let (opened, trust) = self.checked_group(api, group, owner).await?;
+        self.trust = trust;
+        Ok(opened)
+    }
+
+    /// A preview cannot add a group to this account's saved trust. Keep advancing
+    /// existing history, including for a group the account is invited back to.
+    pub(crate) async fn preview_group<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        group: Uuid,
+        owner: Uuid,
+    ) -> Result<Group, Fault> {
+        let (opened, trust) = self.checked_group(api, group, owner).await?;
+        if self.trust.epoch(&group.to_string()).is_some() {
+            self.trust = trust;
+        }
+        Ok(opened)
+    }
+
+    async fn checked_group<S: Server>(
+        &self,
+        api: &Api<'_, S>,
+        group: Uuid,
+        owner: Uuid,
+    ) -> Result<(Group, Trust), Fault> {
         let group = group.to_string();
         let from = self
             .trust
@@ -257,8 +283,7 @@ impl Circle {
         if managers != HashSet::from([owner.to_string().as_str()]) {
             return Err(VaultError::Seal.into());
         }
-        self.trust = trust;
-        Ok(opened)
+        Ok((opened, trust))
     }
 }
 
