@@ -63,7 +63,7 @@ fn open(
 
 async fn oauth() -> Router {
     let mut settings = config();
-    settings.web_origin = Some("https://planner.example".parse().unwrap());
+    settings.web_origin = Some("https://planner.example.com".parse().unwrap());
     let key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
         .opaque_setup(Fakes::SETUP)
