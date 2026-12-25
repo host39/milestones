@@ -4,7 +4,7 @@
 #   docker build -f apps/api/Dockerfile -t milestones-api .
 # See docs/deployment-container.md.
 
-FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS wasm
+FROM rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS wasm
 WORKDIR /app
 
 COPY .cargo/ .cargo/
@@ -37,7 +37,7 @@ COPY docs/brand/ docs/brand/
 COPY tsconfig.json ./
 RUN umask 022 && PUBLIC_API_URL= pnpm --filter @milestones/web build
 
-FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
+FROM rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS build
 WORKDIR /app
 
 COPY .cargo/ .cargo/
