@@ -41,7 +41,7 @@ pub struct Engine<S> {
     pub(crate) server: S,
     pub(crate) store: Store,
     pub(crate) services: Planning,
-    router: Router,
+    router: Option<Router>,
     account: Uuid,
     /// Held while something changes, so changes leave one after the other.
     state: Mutex<State>,
@@ -50,14 +50,38 @@ pub struct Engine<S> {
 impl<S: Server> Engine<S> {
     /// Opens an account with an explicitly unlocked or kept key.
     pub async fn open(server: S, me: Me, keys: Keys, seen: Option<Seen>) -> Result<Self, Fault> {
+        Self::open_planning(server, me, keys, seen)
+            .await
+            .map(Self::with_http)
+    }
+
+    /// Silently creates or opens a default vault. Private vaults require an unlocked key.
+    pub async fn connect(
+        server: S,
+        me: Me,
+        keys: Option<Keys>,
+        seen: Option<Seen>,
+    ) -> Result<Self, Fault> {
+        Self::connect_planning(server, me, keys, seen)
+            .await
+            .map(Self::with_http)
+    }
+
+    /// Opens the checked key for a caller that uses the planning services directly.
+    pub async fn open_planning(
+        server: S,
+        me: Me,
+        keys: Keys,
+        seen: Option<Seen>,
+    ) -> Result<Self, Fault> {
         let mut seen = seen.unwrap_or_default();
         let (header, retired) = vault::read(&Api(&server)).await?;
         seen.memory = vault::ready(&keys, &seen.memory, header.as_ref(), &retired)?;
         Self::start(server, me, keys, seen, retired, true).await
     }
 
-    /// Silently creates or opens a default vault. Private vaults require an unlocked key.
-    pub async fn connect(
+    /// Connects a caller that uses the planning services directly.
+    pub async fn connect_planning(
         server: S,
         me: Me,
         keys: Option<Keys>,
@@ -82,7 +106,9 @@ impl<S: Server> Engine<S> {
         let (header, retired) = vault::read(&Api(&server)).await?;
         seen.memory = vault::review_private_header(&keys, &seen.memory, reviewed, header.as_ref())?;
         seen.restored_at = Some(format!("{}.{}", reviewed.kid, reviewed.epoch));
-        Self::start(server, me, keys, seen, retired, true).await
+        Self::start(server, me, keys, seen, retired, true)
+            .await
+            .map(Self::with_http)
     }
 
     /// Builds the same planning engine for one authorized server job, without taking any of a
@@ -125,11 +151,6 @@ impl<S: Server> Engine<S> {
         }
         let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
-        let (router, _) = milestones_planning::router()
-            .with_state::<()>(services.clone())
-            .split_for_parts();
-        // As much as the server takes in one planning request.
-        let router = router.layer(DefaultBodyLimit::max(64 * 1024));
         let mut state = State::new(me.id, ring, seen.memory, circle);
         state.settled = settled;
         state.restored_at = seen.restored_at;
@@ -138,7 +159,7 @@ impl<S: Server> Engine<S> {
         let engine = Self {
             store,
             services,
-            router,
+            router: None,
             account: me.id,
             state: Mutex::new(state),
             server,
@@ -151,6 +172,14 @@ impl<S: Server> Engine<S> {
             state.pull(&engine.api(), &engine.store).await?;
         }
         Ok(engine)
+    }
+
+    fn with_http(mut self) -> Self {
+        let (router, _) = milestones_planning::router()
+            .with_state::<()>(self.services.clone())
+            .split_for_parts();
+        self.router = Some(router.layer(DefaultBodyLimit::max(64 * 1024)));
+        self
     }
 
     pub(crate) fn api(&self) -> Api<'_, S> {
@@ -488,7 +517,10 @@ impl<S: Server> Engine<S> {
         if let Some(saved) = saved {
             request.extensions_mut().insert(saved);
         }
-        let Ok(response) = self.router.clone().oneshot(request).await;
+        let router = self.router.clone().ok_or_else(|| {
+            Fault::Answer("This engine was opened without the planning HTTP routes".to_owned())
+        })?;
+        let Ok(response) = router.oneshot(request).await;
         Ok(Reply::read(response).await)
     }
 
