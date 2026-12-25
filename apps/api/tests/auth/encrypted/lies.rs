@@ -1037,6 +1037,101 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_restored_shared_project_names_the_owners_missing_file_without_replaying_it(
+    pool: DbPool,
+) {
+    let (_folder, files) = storage(&pool).await;
+    let (router, user, root) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(phone, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (id, tasks) = project(&phone, "Beds", "Plant").await;
+    share(&phone, id, "root", &member).await;
+    let space = space_of(&pool, id).await;
+    let work = get(&phone, &tasks).await;
+    let task = work["items"][0]["id"].as_str().expect("task");
+    let list = format!("{tasks}/{task}/attachments");
+    let upload = async |name: &str| {
+        let reply = phone
+            .upload(&list, name, "text/plain", name.as_bytes())
+            .await;
+        assert_eq!(reply.status, 201);
+        let body: Value = serde_json::from_slice(&reply.body).expect("attachment");
+        data(&body, "id").parse::<Uuid>().expect("attachment ID")
+    };
+    let safe = upload("plan.txt").await;
+    phone.sync().await.expect("snapshot");
+    run(
+        &pool,
+        "CREATE TABLE old_records AS TABLE sealed_records;
+         CREATE TABLE old_spaces AS TABLE sealed_spaces",
+    )
+    .await;
+    let missing = upload("notes.txt").await;
+    phone.sync().await.expect("kept");
+    member.sync().await.expect("member has the later copy");
+    let kept = lines[0].kept(space).await;
+    let file = kept
+        .iter()
+        .find(|row| row.id == missing)
+        .and_then(|row| row.file_id)
+        .expect("file");
+
+    restore(&pool).await;
+    run(&pool, "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
+    sqlx::query("DELETE FROM sealed_files WHERE owner_id=$1 AND id=$2")
+        .bind(me(&user).id)
+        .bind(file)
+        .execute(&pool)
+        .await
+        .expect("older file store");
+    let laptop = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None)
+        .await
+        .expect("restored account");
+    let header = get(&laptop, &format!("{PROJECTS}/{id}")).await;
+    ask(
+        &laptop,
+        "POST",
+        &tasks,
+        data(&header, "revision"),
+        json!({"title":"Water"}),
+    )
+    .await;
+    phone.sync().await.expect("owner sees current work");
+    member.sync().await.expect("member sees current work");
+    let reopened = Engine::open(lines[0].clone(), me(&user), keys, None)
+        .await
+        .expect("restart");
+    for device in [&phone, &reopened, &member, &laptop] {
+        assert_eq!(titles(device, &tasks).await, ["Plant", "Water"]);
+        assert_eq!(get(device, &list).await["total"], 1);
+        let file = device
+            .download(&format!("{list}/{safe}"))
+            .await
+            .expect("healthy file");
+        assert_eq!(file.bytes, b"plan.txt");
+    }
+    for device in [&phone, &reopened] {
+        let problems = device.problems().await;
+        let names: Vec<_> = problems
+            .iter()
+            .filter(|problem| problem.code == "FILE_MISSING")
+            .map(|problem| problem.title.as_deref())
+            .collect();
+        assert_eq!(names, [Some("notes.txt")]);
+    }
+    assert!(
+        !member
+            .problems()
+            .await
+            .iter()
+            .any(|problem| problem.code == "FILE_MISSING")
+    );
+    assert_eq!(lines[0].kept(space).await, kept);
+    assert!(!sealed_in(&pool, space).await.contains(&missing));
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_restored_server_gets_back_what_it_lost(pool: DbPool) {
     let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
