@@ -33,7 +33,7 @@ use crate::routes::sealed::{change, details, envelope, kind};
 use crate::sealed::plain::{PlainRecord, fingerprint, read, write};
 
 /// About 100,000 records.
-const MAX_BODY: usize = 128 * 1024 * 1024;
+const MAX_BODY: usize = milestones_core::domains::sealed::MAX_SEALED_BODY;
 const RECEIVE: Duration = Duration::from_secs(5 * 60);
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
@@ -315,8 +315,8 @@ async fn disable(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Saves the sealed records of a backup that a device restores, all of them or none. It is the
-/// same as saving other changes, without the limit for one upload.
+/// Saves a large edit or a restored backup, all of it or none. The request has a byte limit
+/// instead of the record count limit for ordinary edits.
 #[utoipa::path(
     post, path = "/api/v1/sealed/restore", tag = "encryption", operation_id = "restoreSealedRecords",
     security(("bearerAuth" = [])),

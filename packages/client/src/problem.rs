@@ -74,6 +74,13 @@ impl Problem {
         Self::plain("WENT_BACK")
     }
 
+    pub(crate) fn tasks(code: &'static str, count: usize) -> Option<Self> {
+        (count > 0).then(|| Self {
+            count,
+            ..Self::plain(code)
+        })
+    }
+
     fn plain(code: &'static str) -> Self {
         Self {
             code,

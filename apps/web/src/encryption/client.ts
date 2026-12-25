@@ -36,6 +36,7 @@ const lockingCodes = [
 let connection: ReturnType<typeof connect> | undefined;
 let unlocked: Account | undefined;
 let onSwitched: (() => void) | undefined;
+let onSaving: ((size: number) => void) | undefined;
 /** The account changes between its two forms, so neither one can be read. */
 let switching = false;
 
@@ -46,6 +47,14 @@ export function isSwitching() {
 /** Calls `listener` when the device locked itself, or encryption was turned on or off here. */
 export function whenSwitched(listener: (() => void) | undefined) {
   onSwitched = listener;
+}
+
+/** The size of an encrypted edit that is still in flight, or zero when it ends. */
+export function whenSaving(listener: (size: number) => void) {
+  onSaving = listener;
+  return () => {
+    if (onSaving === listener) onSaving = undefined;
+  };
 }
 
 export function isUnlocked(account: string) {
@@ -90,6 +99,11 @@ async function switchForm(work: () => Promise<void>) {
 }
 
 async function send(method: string, path: string, body: Input): Promise<Answer | undefined> {
+  // The engine serializes edits. The sealed JSON has only ASCII fields and base64url values.
+  const saving = path === "/api/v1/sealed/changes" || path === "/api/v1/sealed/restore";
+  const notify = saving && typeof body === "string" ? onSaving : undefined;
+  const size = body?.length ?? 0;
+  const timer = notify && setTimeout(() => notify(size), 500);
   try {
     const response = await serverFetch(path.slice(apiPrefix.length), {
       method: method === "GET" ? undefined : (method as BrowserOptions["method"]),
@@ -103,6 +117,9 @@ async function send(method: string, path: string, body: Input): Promise<Answer |
     return [response.status, headers, new Uint8Array(await response.arrayBuffer())];
   } catch {
     return;
+  } finally {
+    clearTimeout(timer);
+    notify?.(0);
   }
 }
 

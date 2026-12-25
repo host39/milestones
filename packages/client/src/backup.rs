@@ -163,6 +163,12 @@ impl<S: Server> Engine<S> {
     ) -> Result<Vec<u8>, Fault> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
+        if choice.projects.is_none() && self.store.orphaned_tasks(self.account()) > 0 {
+            return Err(Fault::rule(
+                "Some tasks have no readable project. A full backup would omit them.",
+                "BACKUP_INCOMPLETE",
+            ));
+        }
         let backup = self.store.back_up(
             self.account(),
             choice.projects.as_ref(),

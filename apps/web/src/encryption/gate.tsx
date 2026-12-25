@@ -19,6 +19,7 @@ import {
   unlock,
   type Vault,
   wasEncrypted,
+  whenSaving,
   whenSwitched,
 } from "@web/encryption/client";
 import { askSecurityKey, hasSecurityKeys } from "@web/encryption/security-key";
@@ -27,6 +28,7 @@ import { explain, type TypedKind, typedSecret, WayField, wayNames } from "@web/e
 import { purgeHome } from "@web/planning/home-cache";
 import { KeyRound, LogOut } from "lucide-react";
 import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
@@ -133,7 +135,13 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
     };
   }, [asking, round, id, name, username]);
 
-  if (state.kind === "open") return children(state.encrypted);
+  if (state.kind === "open")
+    return (
+      <>
+        {children(state.encrypted)}
+        {state.encrypted && <Saving />}
+      </>
+    );
   if (state.kind === "asking") return <DefaultLoading label="Unlocking your data…" />;
   return (
     <main className="auth">
@@ -203,6 +211,21 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
         </button>
       </div>
     </main>
+  );
+}
+
+/** Fetch does not report bytes delivered. Keep the indicator until the server answers. */
+function Saving() {
+  const [size, setSize] = useState(0);
+  useEffect(() => whenSaving(setSize), []);
+  if (!size) return null;
+  const dialogs = document.querySelectorAll("dialog[open]");
+  return createPortal(
+    <div className="toast" role="status">
+      <progress aria-label="Saving encrypted changes" className="w-16" />
+      Saving encrypted changes ({Math.ceil(size / 1024).toLocaleString()} KiB)…
+    </div>,
+    dialogs[dialogs.length - 1] ?? document.body
   );
 }
 

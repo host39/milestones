@@ -329,6 +329,8 @@ const problem = z.object({
     "KEY_MISSING",
     "MEMBER_NEW",
     "UNFINISHED",
+    "TASKS_RECOVERED",
+    "TASKS_ORPHANED",
     "WENT_BACK",
   ]),
   target: z.object({ kind: z.enum(["goal", "project"]), id: z.uuid() }).nullable(),

@@ -126,7 +126,8 @@ pub struct SealedChangeDto {
     pub file_id: Option<Uuid>,
 }
 
-/// Up to 1000 changes in any spaces, which are saved together or not at all.
+/// Changes in any spaces, saved together or not at all. The ordinary changes route takes up to
+/// 1000 records. Larger edits and backups use the restore route.
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveSealedRequest {

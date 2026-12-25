@@ -51,6 +51,8 @@ Encrypted comments retain the author’s account ID after the person leaves. The
 
 **Download Backup** and **Import Backup** in **Settings** work on your device. The server gets nothing of the file, and only sealed records of what you import. The archive is the same as that of [any other account](./deployment-container.md#account-exports), so it also restores into an account without encryption, and the other way round.
 
+An older device could lose the connection midway through deleting a project. On opening a private account, Milestones moves surviving tasks to a new archived **Recovered tasks** project when it can verify the deletion and preserve the tasks. The project is excluded from the assistant and AI apps. The original project stays deleted. If the device cannot safely move the tasks, for example because a parent is unreadable or they have project-specific values, it leaves them encrypted and warns you. Full backups and turning encryption off wait for recovery. You can still back up individual intact projects.
+
 - The app suggests an archive protected by a password. Without one, anybody who gets the file can read all of it. Nobody can recover the password.
 - **Replace All Planning Data** needs a full backup, and sharing has to end first.
 - Your device holds the whole archive in memory, so it can have at most 512 MiB. Select fewer projects or leave out the attachments of a larger account.

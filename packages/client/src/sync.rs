@@ -7,7 +7,7 @@ use milestones_contracts::sealed::{
     SpaceDto, SpaceInvitationDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{ListResponse, RoleDto, SharedKindDto};
-use milestones_core::domains::sealed::{MAX_CHANGES, RecordKind};
+use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
 use milestones_core::{Invitation, Member, Shared};
 use milestones_device::Store;
 use milestones_device::spaces::{Placed, Space};
@@ -24,17 +24,38 @@ use crate::state::State;
 
 pub(crate) const SEALED: &str = "/api/v1/sealed";
 const PAGE: usize = 1000;
-/// Characters of sealed records in one upload, below the limit of the server.
+/// A larger request takes the slower route, with the budget for a whole backup.
 const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 
 /// How changes reach the server.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Upload {
-    /// Each batch is saved on its own.
-    Batches,
-    /// All of them or none, for a restored backup: a part of one could not be told from the
-    /// records it overlaps with.
+    /// One edit, even when it touches several spaces or thousands of records.
+    Action,
+    /// A restored backup always gets the longer deadline.
     Whole,
+    /// Only for independent repairs and key rotation. Each record is already committed.
+    Maintenance,
+}
+
+impl Upload {
+    /// Choose the route before sending any of an edit. Even a failed retry must never
+    /// leave part of the edit on the server.
+    fn route(self, count: usize, bytes: usize) -> Result<&'static str, Fault> {
+        if bytes > MAX_SEALED_BODY {
+            return Err(Fault::rule(
+                "This change exceeds 128 MiB encrypted. Nothing was saved.",
+                "SEALED_CHANGE_TOO_LARGE",
+            ));
+        }
+        Ok(
+            if self == Self::Whole || count > MAX_CHANGES || bytes > MAX_UPLOAD {
+                "restore"
+            } else {
+                "changes"
+            },
+        )
+    }
 }
 
 /// What the server has under one ID of a space.
@@ -761,17 +782,14 @@ impl State {
 
     /// Sends what this device changed, and moves records to the spaces they belong in.
     ///
-    /// On an error the caller undoes the change and pulls: a part of it may have arrived.
+    /// On an error the caller undoes the change and pulls: the answer may have been lost.
     pub async fn push<S: Server>(
         &mut self,
         api: &Api<'_, S>,
         store: &Store,
         upload: Upload,
     ) -> Result<(), Fault> {
-        let mut outgoing = self.outgoing(store)?;
-        // A record that moves is added first, so that it is never missing on the server. A project
-        // leaves its old space before its tasks do: without it, nobody shows the rest.
-        outgoing.sort_by_key(|change| (!change.keep, change.key.0 != RecordKind::Project.as_str()));
+        let outgoing = self.outgoing(store)?;
         self.send_all(api, store, &outgoing, upload).await?;
         store.confirm();
         Ok(())
@@ -784,24 +802,37 @@ impl State {
         outgoing: &[Outgoing],
         upload: Upload,
     ) -> Result<(), Fault> {
-        let mut batch = Vec::new();
-        let mut size = 0;
+        if outgoing.is_empty() {
+            return Ok(());
+        }
+        let mut batch = SaveSealedRequest {
+            changes: Vec::new(),
+        };
+        let empty = serde_json::to_vec(&batch)?.len();
+        let mut size = empty;
         for change in outgoing {
             let Some(sealed) = self.seal(store, change)? else {
                 continue;
             };
-            let content = sealed.content.as_ref();
-            let length = content.map_or(0, |content| content.sealed.len());
-            let is_full = batch.len() == MAX_CHANGES || size + length > MAX_UPLOAD;
-            if upload == Upload::Batches && is_full && !batch.is_empty() {
-                self.send(api, std::mem::take(&mut batch), upload).await?;
-                size = 0;
+            // Count the actual JSON, including IDs, tombstones and the commas between records.
+            let length = serde_json::to_vec(&sealed)?.len();
+            if upload == Upload::Maintenance
+                && !batch.changes.is_empty()
+                && (batch.changes.len() == MAX_CHANGES || size + 1 + length > MAX_UPLOAD)
+            {
+                self.send(api, batch, "changes").await?;
+                batch = SaveSealedRequest {
+                    changes: Vec::new(),
+                };
+                size = empty;
             }
-            size += length;
-            batch.push(sealed);
+            size += length + usize::from(!batch.changes.is_empty());
+            upload.route(batch.changes.len() + 1, size)?;
+            batch.changes.push(sealed);
         }
-        if !batch.is_empty() {
-            self.send(api, batch, upload).await?;
+        if !batch.changes.is_empty() {
+            let route = upload.route(batch.changes.len(), size)?;
+            self.send(api, batch, route).await?;
         }
         for held in self.spaces.values_mut() {
             for kept in held.records.values_mut() {
@@ -834,7 +865,7 @@ impl State {
             })
             .collect();
         if !outgoing.is_empty() {
-            self.send_all(api, store, &outgoing, Upload::Batches)
+            self.send_all(api, store, &outgoing, Upload::Maintenance)
                 .await?;
         }
         self.resent.clear();
@@ -972,14 +1003,9 @@ impl State {
     async fn send<S: Server>(
         &mut self,
         api: &Api<'_, S>,
-        changes: Vec<SealedChangeDto>,
-        upload: Upload,
+        request: SaveSealedRequest,
+        route: &str,
     ) -> Result<(), Fault> {
-        let request = SaveSealedRequest { changes };
-        let route = match upload {
-            Upload::Batches => "changes",
-            Upload::Whole => "restore",
-        };
         api.send("POST", format!("{SEALED}/{route}"), &request)
             .await?;
         for change in request.changes {
@@ -990,7 +1016,7 @@ impl State {
                 held.records.insert(
                     (kind.as_str(), change.id),
                     Kept {
-                        // Negative until all batches arrived: see `distrust_sent`.
+                        // Maintenance can span requests. See `distrust_sent`.
                         version: -change.version,
                         kid: change.content.map(|content| content.kid),
                         usable: true,
@@ -1021,7 +1047,7 @@ impl State {
                 keep: true,
             })
             .collect();
-        self.send_all(api, store, &old, Upload::Batches).await?;
+        self.send_all(api, store, &old, Upload::Maintenance).await?;
         // The rest does not open with any key.
         self.ring.retire();
         self.settled = Some(current);
@@ -1177,5 +1203,20 @@ mod tests {
         });
         state.apply(&store);
         assert_eq!(read_title(&contents()).as_deref(), Some("My goal"));
+    }
+
+    #[test]
+    fn one_edit_takes_one_route_or_is_refused_before_sending() {
+        let route = |count, bytes| Upload::Action.route(count, bytes).expect("fits");
+        assert_eq!(route(MAX_CHANGES, MAX_UPLOAD), "changes");
+        assert_eq!(route(MAX_CHANGES + 1, 200_000), "restore");
+        assert_eq!(route(10, MAX_UPLOAD + 1), "restore");
+        assert_eq!(route(1200, MAX_SEALED_BODY), "restore");
+        assert_eq!(Upload::Whole.route(1, 1).expect("restore"), "restore");
+        let refused = Upload::Action.route(1200, MAX_SEALED_BODY + 1);
+        assert_eq!(
+            refused.expect_err("too large").code(),
+            "SEALED_CHANGE_TOO_LARGE"
+        );
     }
 }
