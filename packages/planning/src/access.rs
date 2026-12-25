@@ -3,7 +3,6 @@
 
 use axum::extract::{FromRef, FromRequestParts};
 use axum::http::request::Parts;
-use jiff::Timestamp;
 use milestones_core::{Access, DomainError, Edit, Role};
 use milestones_middleware::{Caller, HttpError};
 use uuid::Uuid;
@@ -86,7 +85,7 @@ impl IfMatch {
             actor: access.actor,
             id,
             expected_revision: self.revision(),
-            at: Timestamp::now(),
+            at: milestones_core::clock::now(),
         }
     }
 }

@@ -58,7 +58,7 @@ mod tests {
     fn refuses_a_caller_past_the_limit_until_the_window_ends() {
         let limit = InviteLimit::default();
         let (caller, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let start = Timestamp::now();
+        let start = crate::clock::now();
         for _ in 0..LOOKUPS {
             limit.count(caller, start).expect("within the limit");
         }

@@ -1,6 +1,5 @@
 use axum::http::StatusCode;
 use futures_util::future::{try_join, try_join3};
-use jiff::Timestamp;
 use milestones_contracts::{ProviderContextDto, ProviderContextKind};
 use milestones_core::{
     DomainError, DomainResult, PaginationOptions, ProjectStatus, TaskFilter, TaskStatus,
@@ -113,7 +112,7 @@ async fn project_snapshot(
 
 /// Count unfinished siblings due before today in UTC.
 async fn overdue(state: &Planning, owner: Uuid, parent: WorkParent) -> DomainResult<u64> {
-    let filter = TaskFilter::parse_at("is:open due:<@today", Timestamp::now())?;
+    let filter = TaskFilter::parse_at("is:open due:<@today", milestones_core::clock::now())?;
     let page = PaginationOptions {
         limit: 1,
         offset: 0,

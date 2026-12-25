@@ -1,4 +1,3 @@
-use jiff::Timestamp;
 use milestones_contracts::{
     CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskStatusDto,
 };
@@ -67,7 +66,7 @@ pub fn batch(access: Access, input: PatchTasksRequest) -> DomainResult<TaskBatch
     TaskBatch::new(
         access.owner,
         access.actor,
-        Timestamp::now(),
+        milestones_core::clock::now(),
         task_targets(input.items)?,
         input.status.map(status),
         input.priority.map(priority),
