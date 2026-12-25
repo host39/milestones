@@ -32,6 +32,7 @@ RUN pnpm --filter '@milestones/web...' install --frozen-lockfile --ignore-script
 COPY apps/web/ apps/web/
 COPY packages/contracts/ts/ packages/contracts/ts/
 COPY packages/wasm/ts/ packages/wasm/ts/
+COPY packages/wasm/scripts/link-kept.mjs packages/wasm/scripts/link-kept.mjs
 COPY --from=wasm /app/packages/wasm/pkg/ packages/wasm/pkg/
 COPY docs/brand/ docs/brand/
 COPY tsconfig.json ./
