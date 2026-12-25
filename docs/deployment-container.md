@@ -125,6 +125,12 @@ Load the [Traefik file-provider example](../deploy/traefik.authelia.yml) as dyna
 
 For browser and Android sign-in with OIDC only, use the [OIDC settings](#browser-sign-in-with-authelia), remove the `milestones-exchange` router, and remove `authelia-browser` from the browser router’s middleware list. Keep `strip-identity` on all routes.
 
+### Use an Existing nginx Deployment
+
+Include the [nginx example](../deploy/nginx.authelia.conf) in the `http` context. It requires the `ngx_http_auth_request_module`. Set both hostnames, certificate paths and private upstreams, and apply the [public proxy limits](#first-start). Set Authelia’s `server.endpoints.authz.auth-request` implementation to `AuthRequest` and configure the cookie domain as described in [Authelia’s nginx guide](https://www.authelia.com/integration/proxies/nginx/). When Authelia asks a visitor to sign in, nginx uses the redirect destination from the authentication subrequest. A Milestones response still reaches the client normally.
+
+For browser and Android sign-in with OIDC only, use the [OIDC settings](#browser-sign-in-with-authelia). Remove the exact `/web/api/auth/forward/session` location and the `auth_request` and `error_page` lines from the browser location. Keep the identity header rules. The exchange path then follows the regular API route and the browser page opens without an Authelia redirect.
+
 ### Run Caddy and Authelia With Compose
 
 Use the [optional overlay](../deploy/compose.authelia.yml) with Docker Compose v2.24.4 or newer. It removes the API’s host port. Caddy terminates TLS on the two HTTPS origins and publishes ports 80 and 443. Point both names at this host, allow certificate issuance and apply the [public proxy limits](#first-start). If you already run these services, adapt the Caddyfile to your existing network instead.
