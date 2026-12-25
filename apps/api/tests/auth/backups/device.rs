@@ -181,16 +181,16 @@ async fn crossed_links_converge_and_restore_on_another_device(
     Ok(())
 }
 
-async fn select_option(engine: &Engine<Line>, task: &str, field: &str, option: &Value) {
+async fn set_field_value(engine: &Engine<Line>, path: &str, revision: &str, value: Value) {
     let reply = engine
         .request(Call {
             method: "PUT".to_owned(),
-            path: format!("{task}/fields/{field}"),
+            path: path.to_owned(),
             headers: vec![
                 ("if-match".to_owned(), "\"1\"".to_owned()),
-                ("x-field-revision".to_owned(), "2".to_owned()),
+                ("x-field-revision".to_owned(), revision.to_owned()),
             ],
-            payload: Payload::Json(json!({"type":"singleSelect","value":option}).to_string()),
+            payload: Payload::Json(value.to_string()),
         })
         .await;
     assert!(
@@ -198,6 +198,112 @@ async fn select_option(engine: &Engine<Line>, task: &str, field: &str, option: &
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn converted_text_crossing_a_new_value_yields_a_merge_only_backup(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let temp = tempfile::tempdir()?;
+    let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
+    let (router, user, admin) = sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let project = create(&first, "/api/v1/projects", json!({"title":"Beds"})).await;
+    let root = format!("/api/v1/projects/{project}");
+    let field = ask(
+        &first,
+        "POST",
+        &format!("{root}/fields"),
+        "1",
+        json!({"title":"Notes","type":"text"}),
+    )
+    .await;
+    let field = data(&field, "id");
+    let task = ask(
+        &first,
+        "POST",
+        &format!("{root}/tasks"),
+        "2",
+        json!({"title":"Plant"}),
+    )
+    .await;
+    let task = data(&task, "id");
+    let value_path = format!("{root}/tasks/{task}/fields/{field}");
+    let token = first
+        .preview_backup(written(&first).await, None)
+        .await
+        .expect("full backup before the conversion")
+        .replacement_token
+        .expect("full");
+    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("second device");
+
+    ask(
+        &first,
+        "POST",
+        &format!("{root}/fields/{field}/convert"),
+        "1",
+        json!({"type":"singleSelect","tasks":[]}),
+    )
+    .await;
+    let late = json!({"type":"text","value":"New text from the second device"});
+    set_field_value(&second, &value_path, "1", late.clone()).await;
+    first
+        .sync()
+        .await
+        .expect("first device sees the late value");
+    second
+        .sync()
+        .await
+        .expect("second device sees the conversion");
+
+    let archive = written(&first).await;
+    let second_archive = written(&second).await;
+    let archived = rows(&archive)?;
+    assert_eq!(rows(&second_archive)?, archived);
+    assert_eq!(archived["fieldValues"], json!([]));
+    assert_eq!(archived["fields"][0]["fieldType"], "single_select");
+    for (engine, bytes) in [(&first, archive.clone()), (&second, second_archive)] {
+        let preview = engine
+            .preview_backup(bytes, None)
+            .await
+            .expect("partial backup");
+        assert_eq!((preview.projects, preview.tasks), (1, 1));
+        assert_eq!(
+            preview.omissions,
+            Some(vec![format!(
+                "1 work item with missing data, first ID {task}"
+            )])
+        );
+        assert!(preview.replacement_token.is_none());
+    }
+    let replace = first
+        .restore_backup(archive.clone(), None, Some(token))
+        .await;
+    assert_eq!(code(replace), "FULL_BACKUP_REQUIRED");
+    for engine in [&first, &second] {
+        let kept = ask(engine, "GET", &value_path, "", Value::Null).await;
+        assert_eq!(kept["data"], late);
+    }
+
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let restored = submit(&destination, "merge?reassign=foreign", &archive, None).await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    let projects = destination.get("/api/v1/projects").await;
+    let project = projects.body["items"][0]["id"]
+        .as_str()
+        .expect("restored project");
+    let tasks = destination
+        .get(&format!("/api/v1/projects/{project}/tasks"))
+        .await;
+    assert_eq!(tasks.body["items"][0]["title"], "Plant");
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]
@@ -263,8 +369,15 @@ async fn retired_option_crosses_task_choices_and_board_limits(
 
     // The second device keeps the original field until it syncs. Its compatible choices stay.
     ask(&first, "PUT", &options, "2", json!({"options":[active]})).await;
-    select_option(&second, &plant, field, &retired["id"]).await;
-    select_option(&second, &water, field, &active["id"]).await;
+    for (task, option) in [(&plant, retired), (&water, active)] {
+        set_field_value(
+            &second,
+            &format!("{task}/fields/{field}"),
+            "2",
+            json!({"type":"singleSelect","value":option["id"]}),
+        )
+        .await;
+    }
     let limits = format!("{board}/wip-limits");
     let lane = |option: &Value| json!({"lane":{"kind":"singleSelect","id":option},"maxItems":2});
     ask(

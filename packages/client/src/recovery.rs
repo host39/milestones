@@ -104,6 +104,9 @@ impl<S: Server> Engine<S> {
         let backup = old
             .back_up(account, None, false)
             .map_err(|_| incomplete())?;
+        if !backup.omissions.is_empty() {
+            return Err(incomplete());
+        }
         let archive = Writer::new(Cursor::new(Vec::new()))
             .finish(backup.rows, None, false)
             .map_err(|_| incomplete())?
