@@ -24,7 +24,7 @@ sqlx = { workspace = true, features = [
   "uuid",
 ] }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 

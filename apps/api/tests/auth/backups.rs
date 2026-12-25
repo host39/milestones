@@ -4,6 +4,8 @@ mod device;
 mod encrypted;
 #[path = "backups/held.rs"]
 mod held;
+#[path = "backups/limits.rs"]
+mod limits;
 #[path = "backups/merge.rs"]
 mod merge;
 #[path = "backups/replace.rs"]
@@ -558,7 +560,7 @@ pub(super) async fn run_export(
     owner: &Client<'_>,
     path: &str,
 ) -> Result<(), BoxError> {
-    wait_for_export(pool, storage, owner, path, "ready").await
+    wait_for_export(pool, storage, owner, path, "ready", Duration::from_secs(8)).await
 }
 
 async fn wait_for_export(
@@ -567,6 +569,7 @@ async fn wait_for_export(
     owner: &Client<'_>,
     path: &str,
     state: &str,
+    deadline: Duration,
 ) -> Result<(), BoxError> {
     let auth = RsAuth::builder()
         .ports(Fakes::new().ports())
@@ -580,11 +583,13 @@ async fn wait_for_export(
         .await?;
     let (_stop, shutdown) = tokio::sync::watch::channel(false);
     let runner = Runner::start(pool, auth.service().clone(), Some(storage), 90, shutdown);
-    timeout(Duration::from_secs(8), async {
+    timeout(deadline, async {
         loop {
-            if owner.get(path).await.body["data"]["status"] == state {
+            let job = owner.get(path).await;
+            if job.body["data"]["status"] == state {
                 break;
             }
+            assert_ne!(job.body["data"]["status"], "failed", "{}", job.body);
             sleep(Duration::from_millis(30)).await;
         }
     })
@@ -623,7 +628,15 @@ async fn exceeding_the_attachment_limit_reports_why_without_retrying(
     let queued = owner.write("POST", PATH, None, json!({})).await;
     assert_eq!(queued.status, StatusCode::ACCEPTED, "{}", queued.body);
     let path = queued.headers[LOCATION].to_str()?;
-    wait_for_export(pool.clone(), storage, &owner, path, "failed").await?;
+    wait_for_export(
+        pool.clone(),
+        storage,
+        &owner,
+        path,
+        "failed",
+        Duration::from_secs(8),
+    )
+    .await?;
     let failed = owner.get(path).await;
     assert_eq!(failed.body["data"]["failureReason"], "files");
     let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM backup_exports WHERE id = $1")
@@ -950,7 +963,7 @@ async fn disappearing_project(
     );
     let attempt = repo.claim(Uuid::now_v7()).await?.expect("queued");
     assert!(attempt.include_attachments);
-    assert!(repo.snapshot(&attempt).await.is_err());
+    assert!(repo.snapshot(&attempt, tokio::io::sink()).await.is_err());
     Ok(())
 }
 

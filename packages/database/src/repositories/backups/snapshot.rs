@@ -1,16 +1,37 @@
 use std::collections::BTreeMap;
+use std::io::Read;
 
 use futures_util::TryStreamExt;
-use milestones_core::{BoxError, MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_ROWS};
+use milestones_core::{BoxError, MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_DATA_BYTES, MAX_BACKUP_ROWS};
 use sqlx::Row;
+use tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter};
 use uuid::Uuid;
 
 use crate::repositories::{BackupAttempt, PgBackupRepository};
 
 pub struct Snapshot {
-    pub data: BTreeMap<&'static str, Vec<String>>,
+    // Lengths in query order. The scratch file contains exactly the UTF-8 bytes of each row.
+    lengths: Vec<(&'static str, Vec<u32>)>,
+    pub attachments: Vec<String>,
     /// Local identities captured alongside attachment metadata. Never serialize these.
     pub files: BTreeMap<Uuid, Uuid>,
+}
+
+impl Snapshot {
+    /// Replay one record at a time after the read transaction has closed.
+    pub fn rows(
+        self,
+        mut input: impl Read,
+    ) -> impl Iterator<Item = Result<(&'static str, String), BoxError>> {
+        self.lengths
+            .into_iter()
+            .flat_map(|(name, sizes)| sizes.into_iter().map(move |size| (name, size)))
+            .map(move |(name, size)| {
+                let mut bytes = vec![0; size as usize];
+                input.read_exact(&mut bytes)?;
+                Ok((name, String::from_utf8(bytes)?))
+            })
+    }
 }
 
 // Every column is intentional. Never serialize a database row wholesale.
@@ -244,7 +265,11 @@ const COLLECTIONS: &[(&str, &str)] = &[
 ];
 
 impl PgBackupRepository {
-    pub async fn snapshot(&self, attempt: &BackupAttempt) -> Result<Snapshot, BoxError> {
+    pub async fn snapshot(
+        &self,
+        attempt: &BackupAttempt,
+        scratch: impl AsyncWrite + Unpin,
+    ) -> Result<Snapshot, BoxError> {
         let mut tx = self
             .0
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -252,16 +277,21 @@ impl PgBackupRepository {
         sqlx::query("SET LOCAL DateStyle TO 'ISO, YMD'")
             .execute(&mut *tx)
             .await?;
-        let mut data = BTreeMap::new();
+        let mut output = BufWriter::with_capacity(64 * 1024, scratch);
+        let mut lengths = Vec::new();
+        let mut attachments = Vec::new();
         let mut files = BTreeMap::new();
-        let mut remaining = 16 * 1024 * 1024usize;
+        // Keep the former in-memory ceiling for the attachment list and one live row.
+        let mut available = 16 * 1024 * 1024usize;
+        let mut largest = 0;
+        let mut remaining = MAX_BACKUP_DATA_BYTES;
         let mut count = 0;
+        let mut projects = 0;
         for &(name, sql) in COLLECTIONS {
             if name == "attachments" && !attempt.include_attachments {
-                data.insert(name, Vec::new());
                 continue;
             }
-            let mut items = Vec::new();
+            let mut sizes = Vec::new();
             let mut rows = sqlx::query(sql)
                 .bind(attempt.owner_id)
                 .bind(attempt.project_ids.as_deref())
@@ -271,28 +301,66 @@ impl PgBackupRepository {
                 if count > MAX_BACKUP_ROWS {
                     return Err(super::BackupFailure::Records.into());
                 }
-                if name == "attachments" && items.len() >= MAX_BACKUP_ATTACHMENTS {
+                if name == "attachments" && attachments.len() >= MAX_BACKUP_ATTACHMENTS {
                     return Err(super::BackupFailure::Files.into());
                 }
-                if name == "attachments" {
-                    files.insert(row.try_get("id")?, row.try_get("file_id")?);
-                }
-                let row: String = row.try_get(0)?;
+                let text: &str = row.try_get(0)?;
                 remaining = remaining
-                    .checked_sub(row.len())
+                    .checked_sub(text.len())
                     .ok_or(super::BackupFailure::Metadata)?;
-                items.push(row);
+                if name == "attachments" {
+                    available = available
+                        .checked_sub(text.len())
+                        .ok_or(super::BackupFailure::Metadata)?;
+                    if largest > available {
+                        return Err(super::BackupFailure::Metadata.into());
+                    }
+                    files.insert(row.try_get("id")?, row.try_get("file_id")?);
+                    attachments.push(text.to_owned());
+                } else {
+                    largest = largest.max(text.len());
+                    if largest > available {
+                        return Err(super::BackupFailure::Metadata.into());
+                    }
+                    output.write_all(text.as_bytes()).await?;
+                    sizes.push(u32::try_from(text.len())?);
+                }
             }
-            data.insert(name, items);
+            if name == "projects" {
+                projects = sizes.len();
+            }
+            lengths.push((name, sizes));
         }
         // A selected project may have disappeared since enqueue. Never
         // publish an incomplete selection or silently broaden the request.
         if let Some(ids) = &attempt.project_ids
-            && (ids.is_empty() || data["projects"].len() != ids.len())
+            && (ids.is_empty() || projects != ids.len())
         {
             return Err("backup.selection.unavailable".into());
         }
         tx.commit().await?;
-        Ok(Snapshot { data, files })
+        output.flush().await?;
+        Ok(Snapshot {
+            lengths,
+            attachments,
+            files,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_truncated_scratch_record_cannot_be_omitted() {
+        let snapshot = Snapshot {
+            lengths: vec![("goals", vec![2]), ("tasks", vec![3])],
+            attachments: vec![],
+            files: BTreeMap::new(),
+        };
+        let mut rows = snapshot.rows(&b"{}{}"[..]);
+        assert_eq!(rows.next().unwrap().unwrap(), ("goals", "{}".to_owned()));
+        assert!(rows.next().unwrap().is_err());
     }
 }

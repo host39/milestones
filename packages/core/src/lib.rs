@@ -12,7 +12,7 @@ pub mod shared;
 pub use crate::domains::assistant::{AssistantReply, AssistantReplyRepository, RETAINED_REPLIES};
 pub use crate::domains::backups::{
     BackupEvent, BackupField, BackupProjects, BackupRank, BackupTombstone, BackupWipLimit,
-    MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_ROWS, MergeDraft, MergePlan,
+    MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_DATA_BYTES, MAX_BACKUP_ROWS, MergeDraft, MergePlan,
 };
 pub use crate::domains::hierarchy::{
     Activity, ActivityAction, ActivitySource, AggregateBy, AggregateField, AggregateGroup, AppLink,

@@ -24,7 +24,10 @@ const failures = new Map([
     "This backup includes more than 256 attachments. Export without attachments or select fewer projects.",
   ],
   ["records", "This backup includes more than 100,000 records. Select fewer projects."],
-  ["metadata", "This backup exceeds the 16 MiB limit for planning records. Select fewer projects."],
+  [
+    "metadata",
+    "This backup exceeds the planning or attachment metadata limits. Select fewer projects.",
+  ],
   ["archive", "This backup exceeds 1 GiB. Export without attachments or select fewer projects."],
   ["restore", "The server couldn’t verify that this backup can be imported."],
 ]);
