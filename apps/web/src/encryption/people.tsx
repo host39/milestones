@@ -171,6 +171,8 @@ function describe({ account, code, count, name, target, title }: Problem) {
       return `${count === 1 ? "1 record" : `${count} records`} in ${place} can’t be opened with your key`;
     case "CLOSED":
       return `The key of ${place} from ${name} can’t be trusted, so it stays closed`;
+    case "SHARE_UNAVAILABLE":
+      return `Couldn’t load ${place} from ${name} (${target?.id}). Refresh to try again`;
     case "KEY_MISSING":
       return `${name} can’t open ${place} until they turn on encryption`;
     case "KEY_NEW":

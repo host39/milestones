@@ -326,18 +326,29 @@ impl State {
         // The account's own records come first: nothing from elsewhere takes their place.
         spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
 
-        let private = spaces.len() == 1 && self.spaces.len() <= 1;
+        let private = spaces.len() == 1 && self.spaces.len() <= 1 && self.deferred.is_empty();
         let restored = spaces.iter().any(|info| {
             self.spaces
                 .get(&info.id)
+                .or_else(|| self.deferred.get(&info.id))
                 .is_some_and(|held| held.info.history != info.history)
         });
         self.went_back |= restored;
         let current: HashSet<Uuid> = spaces.iter().map(|space| space.id).collect();
         let gone = |id: &Uuid| !current.contains(id);
-        let gone: Vec<Uuid> = self.spaces.keys().copied().filter(gone).collect();
+        let gone: Vec<Uuid> = self
+            .spaces
+            .keys()
+            .chain(self.deferred.keys())
+            .copied()
+            .filter(gone)
+            .collect();
         for id in gone {
-            if let Some(held) = self.spaces.remove(&id) {
+            if let Some(held) = self
+                .spaces
+                .remove(&id)
+                .or_else(|| self.deferred.remove(&id))
+            {
                 let keep =
                     held.info.owner.id == self.account && (restored || held.has_preserved_copy());
                 self.forget(held);
@@ -350,8 +361,26 @@ impl State {
         for info in spaces {
             let id = info.id;
             let owned = info.owner.id == self.account;
+            if let Some(previous) = self.deferred.remove(&id) {
+                self.spaces.insert(id, previous);
+            }
             if let Err(fault) = self.read_space(api, info, private, &mut file_budget).await {
-                if owned || !fault.is_missing() {
+                if owned {
+                    return Err(fault);
+                }
+                if fault.is_temporary_read()
+                    && let Some(mut held) = self.spaces.remove(&id)
+                {
+                    // Retry from the sealed cache. Keep the known binding and key boundary
+                    // outside the active spaces, even if a later page failed mid-read.
+                    self.closed.push(Problem::unavailable(&held.info));
+                    let mut previous = Held::new(held.info.clone(), None);
+                    previous.settled = held.settled.take();
+                    self.deferred.insert(id, previous);
+                    self.forget(held);
+                    continue;
+                }
+                if !fault.is_missing() {
                     return Err(fault);
                 }
                 // A membership can disappear after listing, or the owner can
@@ -387,7 +416,10 @@ impl State {
             let is_own = space.owner.id == self.account;
             let is_private = space.id == self.account;
             // Keep our original work and metadata intact when the answer changes.
-            if let Some(held) = self.spaces.get(&space.id)
+            if let Some(held) = self
+                .spaces
+                .get(&space.id)
+                .or_else(|| self.deferred.get(&space.id))
                 && (is_own || held.info.owner.id == self.account)
                 && !held.continues_as(space)
             {

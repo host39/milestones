@@ -25,6 +25,8 @@ pub(crate) struct State {
     /// Keys of other people that the server gave out since the start.
     pub keys: HashMap<Uuid, PublicKey>,
     pub spaces: HashMap<Uuid, Held>,
+    /// Guest bindings awaiting a fresh read. These spaces cannot serve or receive records.
+    pub deferred: HashMap<Uuid, Held>,
     /// Shared spaces whose records are on their way back to the account.
     pub ending: HashSet<Uuid>,
     /// Whom the person let into which space here. The server can say that others are in it too.
@@ -65,6 +67,7 @@ impl State {
             circle,
             keys: HashMap::new(),
             spaces: HashMap::new(),
+            deferred: HashMap::new(),
             ending: HashSet::new(),
             invited: HashSet::new(),
             strangers: HashSet::new(),

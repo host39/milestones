@@ -76,6 +76,8 @@ An older device could lose the connection midway through deleting a project. On 
 
 ## Devices
 
+If a project or goal shared with you is temporarily unavailable, Milestones keeps the rest of your workspace open and shows a notice for that share. Refresh to try again.
+
 When devices edit the same links at once, an owner's device checks them after synchronization. It keeps one copy of each label assignment and dependency, choosing the lowest ID. A deleted label cannot be applied again. When a task moves, account-wide labels follow the task and its subtasks. Project labels stay in their project. The device checks dependencies in a consistent order and removes links that lead back to a predecessor on the same path.
 
 **Stay Unlocked in This Browser** saves the key across reloads. Scripts running on the Milestones site can use the browser’s saved key to unlock your data. Leave this off on a shared computer.

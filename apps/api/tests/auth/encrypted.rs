@@ -54,7 +54,7 @@ pub struct Line {
     pub left: Rc<Cell<Option<usize>>>,
     is_answer_lost: bool,
     lie: Rc<RefCell<Option<Lie>>>,
-    unavailable_once: Rc<RefCell<Option<String>>>,
+    unavailable_once: Rc<RefCell<Option<(String, u16)>>>,
     sharing_write_error: Rc<Cell<Option<u16>>>,
     /// What the device keeps for its next start.
     copies: Rc<RefCell<Copies>>,
@@ -82,17 +82,20 @@ impl Server for Line {
             }
             self.left.set(Some(left - 1));
         }
-        let unavailable = self
-            .unavailable_once
-            .borrow()
-            .as_ref()
-            .is_some_and(|path| call.method == "GET" && call.path.starts_with(path));
-        if unavailable {
-            self.unavailable_once.replace(None);
+        if call.method == "GET"
+            && let Some((_, status)) = self
+                .unavailable_once
+                .borrow_mut()
+                .take_if(|(path, _)| call.path.starts_with(path.as_str()))
+        {
             return Some(Reply {
-                status: 503,
+                status,
                 headers: Vec::new(),
-                body: b"{\"code\":\"TEMPORARILY_UNAVAILABLE\"}".to_vec(),
+                body: if status == 429 {
+                    b"{\"code\":\"RATE_LIMITED\"}".to_vec()
+                } else {
+                    b"{\"code\":\"TEMPORARILY_UNAVAILABLE\"}".to_vec()
+                },
             });
         }
         let path = call.path.clone();

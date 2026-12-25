@@ -88,6 +88,7 @@ export type Problem = {
   code:
     | "UNREADABLE"
     | "CLOSED"
+    | "SHARE_UNAVAILABLE"
     | "KEY_NEW"
     | "KEY_CHANGED"
     | "KEY_MISSING"
