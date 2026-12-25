@@ -83,8 +83,8 @@ pub(crate) struct Held {
     pub info: SpaceDto,
     /// `None` for the account's own space.
     pub group: Option<Group>,
-    /// A removal needs a fresh group key, but another member's key could not be read.
-    pub removal_pending: bool,
+    /// A removal or a temporary contact lookup failure still needs a group check.
+    pub sharing_pending: bool,
     seq: i64,
     records: HashMap<RecordKey, Kept>,
     /// The key of the group that every later record has to have, because the group had it before
@@ -165,7 +165,7 @@ impl Held {
         Self {
             info,
             group,
-            removal_pending: false,
+            sharing_pending: false,
             seq: 0,
             records: HashMap::new(),
             settled: None,
@@ -1616,9 +1616,9 @@ impl State {
             return Ok(None);
         };
         let (kind, id) = change.key;
-        if change.keep && held.removal_pending {
+        if change.keep && held.sharing_pending {
             return Err(Fault::rule(
-                "Finish removing access before sending more work to this space.",
+                "Refresh to finish updating access before sending more work to this space.",
                 "SHARING_UNAVAILABLE",
             ));
         }

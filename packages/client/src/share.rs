@@ -498,6 +498,18 @@ impl State {
                         slot.insert(key);
                     }
                     Ok(None) => {}
+                    // This lookup says nothing about the member's key. Keep every seat and
+                    // postpone fresh writes in just this space until the lookup succeeds.
+                    Err(fault) if fault.is_temporary_read() => {
+                        if let Some(held) = self.spaces.get_mut(&id) {
+                            held.sharing_pending = true;
+                        }
+                        self.waiting.push(Problem {
+                            title: title(store, target)?,
+                            ..Problem::person("CONTACT_UNAVAILABLE", target, &person)
+                        });
+                        return Ok(None);
+                    }
                     // This person's public key is malformed. Leave this group's seats untouched.
                     // In particular, never report that a pending key replacement succeeded.
                     Err(Fault::Vault(VaultError::Invalid(_))) => {
@@ -539,10 +551,9 @@ impl State {
         id: Uuid,
         removals_only: bool,
     ) -> Result<(), Fault> {
-        // A malformed contact can postpone a change, but must never let a departing
-        // member read fresh work while the other spaces continue to sync.
+        // A deferred contact check must never let a departing member read fresh work.
         if removals_only && let Some(held) = self.spaces.get_mut(&id) {
-            held.removal_pending = true;
+            held.sharing_pending = true;
         }
         let Some(mut seats) = self.seats(api, store, id).await? else {
             return Ok(());
@@ -578,7 +589,7 @@ impl State {
             seats.sort_by(|a, b| a.account.cmp(&b.account));
         }
         if let Some(held) = self.spaces.get_mut(&id) {
-            held.removal_pending = false;
+            held.sharing_pending = false;
         }
         Ok(())
     }

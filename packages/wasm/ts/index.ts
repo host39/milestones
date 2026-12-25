@@ -96,6 +96,7 @@ export type Problem = {
     | "UNREADABLE"
     | "CLOSED"
     | "SHARE_UNAVAILABLE"
+    | "CONTACT_UNAVAILABLE"
     | "KEY_NEW"
     | "KEY_CHANGED"
     | "KEY_MISSING"
