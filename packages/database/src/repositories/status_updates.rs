@@ -191,7 +191,7 @@ impl StatusUpdateRepository for PgStatusUpdateRepository {
             note,
             schedule,
         } = &update.fields;
-        let mut tx = self.pool.begin_write(owner).await.map_err(failed)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         let result = sqlx::query(ADD)
             .bind(update.id)
             .bind(owner)
@@ -218,7 +218,7 @@ impl StatusUpdateRepository for PgStatusUpdateRepository {
         fields: &StatusUpdateFields,
         at: Timestamp,
     ) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(failed)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         let result = sqlx::query(CHANGE)
             .bind(owner)
             .bind(target.id())
@@ -236,7 +236,7 @@ impl StatusUpdateRepository for PgStatusUpdateRepository {
     }
 
     async fn delete(&self, owner: Uuid, target: Shared, id: Uuid) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(failed)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         let result = sqlx::query(
             "DELETE FROM status_updates WHERE owner_id = $1 AND record_id = $2 AND id = $3",
         )

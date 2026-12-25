@@ -202,11 +202,7 @@ impl PgConversionRepository {
 
     pub async fn begin(&self, owner: Uuid) -> DomainResult<Conversion> {
         Ok(Conversion {
-            tx: self
-                .pool
-                .begin_exclusive_write(owner)
-                .await
-                .map_err(failed)?,
+            tx: self.pool.begin_exclusive_write(owner).await?,
             owner,
         })
     }

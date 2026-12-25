@@ -42,11 +42,7 @@ impl PgTaskiesPull {
                 "Use the existing label and linked task at their current revisions.",
             ));
         }
-        let mut tx = self
-            .pool
-            .begin_exclusive_write(owner)
-            .await
-            .map_err(failed)?;
+        let mut tx = self.pool.begin_exclusive_write(owner).await?;
         let rows = read_rows(&mut *tx, owner, 0, 2, &[], &[edit.label, edit.task], None)
             .await?
             .into_iter()

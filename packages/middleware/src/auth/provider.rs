@@ -7,8 +7,9 @@ use async_trait::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
+use milestones_core::{DomainError, DomainResult};
 pub use rsauth::HttpError as AuthRejection;
-use rsauth::{AuthError, AuthService, AuthUser, RsAuth, Scope, UserId, bearer};
+use rsauth::{AuthError, AuthService, AuthUser, Principal, RsAuth, Scope, UserId, bearer};
 use uuid::Uuid;
 
 use crate::auth::{Caller, Directory, Person};
@@ -107,13 +108,37 @@ impl StreamVerifier {
 
 impl StreamSession {
     pub async fn valid(&self) -> bool {
-        let Some(token) = self.authorization.to_str().ok().and_then(bearer) else {
-            return false;
-        };
-        self.service
-            .verify(token)
-            .await
-            .is_ok_and(|user| user.user_id.as_uuid() == self.caller.user_id)
+        self.verify().await.is_ok()
+    }
+
+    async fn verify(&self) -> Result<Principal, AuthError> {
+        let token = self
+            .authorization
+            .to_str()
+            .ok()
+            .and_then(bearer)
+            .ok_or(AuthError::Unauthorized)?;
+        let user = self.service.verify(token).await?;
+        if user.user_id.as_uuid() != self.caller.user_id {
+            return Err(AuthError::Unauthorized);
+        }
+        Ok(user)
+    }
+
+    /// Recheck expiry and account state before acquiring a write connection. Only the
+    /// documented session ID and username cross the storage boundary.
+    pub async fn write_identity(&self) -> DomainResult<(Uuid, String)> {
+        let user = self.verify().await.map_err(|error| {
+            if error.status() >= 500 {
+                DomainError::internal("middleware.session.verify.failed", error)
+            } else {
+                DomainError::new("Sign in again.", "UNAUTHORIZED")
+            }
+        })?;
+        let session = user
+            .session_id
+            .ok_or_else(|| DomainError::new("Sign in again.", "UNAUTHORIZED"))?;
+        Ok((session.as_uuid(), user.username.as_str().to_owned()))
     }
 }
 

@@ -63,7 +63,7 @@ pub(crate) async fn lock_graph(
 
 impl PgDependencyRepository {
     async fn begin_graph(&self, owner: Uuid) -> DomainResult<Transaction<'static, Postgres>> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         lock_graph(&mut tx, owner).await.map_err(write_error)?;
         Ok(tx)
     }
@@ -360,11 +360,7 @@ impl DependencyRepository for PgDependencyRepository {
     }
 
     async fn delete(&self, edit: Edit) -> DomainResult<()> {
-        let mut tx = self
-            .pool
-            .begin_write(edit.owner)
-            .await
-            .map_err(write_error)?;
+        let mut tx = self.pool.begin_write(edit.owner).await?;
         let row = sqlx::query_as::<_, DependencyRow>(sql::GET)
             .bind(edit.owner)
             .bind(edit.id)

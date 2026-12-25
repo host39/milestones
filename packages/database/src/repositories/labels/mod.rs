@@ -99,7 +99,7 @@ impl PgLabelRepository {
         owner: Uuid,
         project: Option<Uuid>,
     ) -> DomainResult<Transaction<'static, Postgres>> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         if let Some(id) = project {
             sqlx::query(concat!(
                 "SELECT r.id FROM records r JOIN projects p USING (owner_id, id, kind)

@@ -11,6 +11,7 @@ mod providers;
 mod sealed;
 mod stream;
 mod taskies;
+mod write;
 
 use std::sync::Arc;
 
@@ -71,6 +72,10 @@ pub fn router(
                 .route_layer(DefaultBodyLimit::max(64 * 1024))
                 .route_layer(from_fn_with_state(encryption, plaintext_only))
                 .merge(sealed::router())
+                .route_layer(from_fn_with_state(
+                    StreamVerifier::new(auth),
+                    write::authorize,
+                ))
                 .route_layer(auth.guard())
                 .route_layer(map_response(private)),
         )

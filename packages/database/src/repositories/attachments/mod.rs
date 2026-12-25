@@ -174,7 +174,7 @@ impl PgAttachmentRepository {
         if scope.target() != item.target() {
             return Err(missing(scope));
         }
-        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         if let Some(limit) = self.owner_max_bytes
             && !item.record().is_deleted()
         {

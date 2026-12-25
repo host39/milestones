@@ -123,7 +123,7 @@ impl PgProjectRepository {
         old: Option<Uuid>,
         new: Option<Uuid>,
     ) -> DomainResult<Transaction<'static, Postgres>> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         if old.is_some() || new.is_some() {
             let live = sqlx::query_scalar::<_, Uuid>(Self::PARENTS)
                 .bind(owner)

@@ -1,53 +1,169 @@
+use std::future::Future;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use milestones_core::{DomainError, DomainResult, Role, Shared};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-/// Each hierarchy transaction writes one owner. Take the shared owner lock
-/// before graph, attachment and row locks. An exclusive owner lock can then
-/// drain all writers without changing the deferred cursor's commit-time order.
+use crate::repositories::sharing::current_role;
+
+type Write = Transaction<'static, Postgres>;
+
+/// The provider checks the original credential again after the body arrives.
+#[async_trait]
+pub trait WriteSession: Send + Sync {
+    async fn identity(&self) -> DomainResult<(Uuid, String)>;
+}
+
+struct Request {
+    actor: Uuid,
+    target: Option<Shared>,
+    session: Box<dyn WriteSession>,
+}
+
+tokio::task_local! {
+    static REQUEST: Arc<Request>;
+}
+
+/// Scope the HTTP actor to the handler's future. Background jobs and repository tests have
+/// no browser or API session. Child tasks do not inherit this scope.
+pub async fn with_write_session<T>(
+    actor: Uuid,
+    target: Option<Shared>,
+    session: impl WriteSession + 'static,
+    handler: impl Future<Output = T>,
+) -> T {
+    let request = Request {
+        actor,
+        target,
+        session: Box::new(session),
+    };
+    REQUEST.scope(Arc::new(request), handler).await
+}
+
+fn failed(error: sqlx::Error) -> DomainError {
+    DomainError::internal("database.owner.write.failed", error)
+}
+
+fn signed_out() -> DomainError {
+    DomainError::new("Sign in again.", "UNAUTHORIZED")
+}
+
+async fn lock_session(
+    tx: &mut Write,
+    actor: Uuid,
+    session: Uuid,
+    username: &str,
+) -> DomainResult<()> {
+    // The FK checks the first write of a session. On later writes lock our row against
+    // ON DELETE CASCADE until this transaction commits, including after a lock wait.
+    sqlx::query("INSERT INTO write_sessions (session_id) VALUES ($1) ON CONFLICT DO NOTHING")
+        .bind(session)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .is_some_and(|db| db.is_foreign_key_violation())
+            {
+                signed_out()
+            } else {
+                failed(error)
+            }
+        })?;
+    sqlx::query(
+        "SELECT session_id FROM write_sessions WHERE session_id = $1
+         AND EXISTS (SELECT FROM auth.accounts_named(ARRAY[$2::text]) WHERE id = $3 AND is_active)
+         FOR KEY SHARE",
+    )
+    .bind(session)
+    .bind(username)
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(failed)?
+    .ok_or_else(signed_out)?;
+    Ok(())
+}
+
+/// Each hierarchy transaction takes the owner lock before graph, attachment and row locks.
+/// Shared edits must serialize with changes to memberships and moves between goals.
 pub(super) trait OwnerWrite {
-    async fn begin_write(&self, owner: Uuid) -> sqlx::Result<Transaction<'static, Postgres>>;
-    async fn begin_exclusive_write(
-        &self,
-        owner: Uuid,
-    ) -> sqlx::Result<Transaction<'static, Postgres>>;
+    async fn begin_write(&self, owner: Uuid) -> DomainResult<Write>;
+    async fn begin_exclusive_write(&self, owner: Uuid) -> DomainResult<Write>;
+    async fn begin_removal(&self, owner: Uuid, member: Uuid) -> DomainResult<Write>;
+    async fn begin_session_write(&self) -> DomainResult<Write>;
 }
 
 impl OwnerWrite for PgPool {
-    async fn begin_write(&self, owner: Uuid) -> sqlx::Result<Transaction<'static, Postgres>> {
-        begin(
-            self,
-            owner,
-            "SELECT pg_advisory_xact_lock_shared($1, hashtext($2::uuid::text))",
-        )
-        .await
+    async fn begin_write(&self, owner: Uuid) -> DomainResult<Write> {
+        begin(self, Some(owner), false, None).await
     }
 
-    async fn begin_exclusive_write(
-        &self,
-        owner: Uuid,
-    ) -> sqlx::Result<Transaction<'static, Postgres>> {
-        begin(
-            self,
-            owner,
-            "SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))",
-        )
-        .await
+    async fn begin_exclusive_write(&self, owner: Uuid) -> DomainResult<Write> {
+        begin(self, Some(owner), true, None).await
+    }
+
+    async fn begin_removal(&self, owner: Uuid, member: Uuid) -> DomainResult<Write> {
+        begin(self, Some(owner), false, Some(member)).await
+    }
+
+    // Sealed spaces have their own permissions and locking order.
+    async fn begin_session_write(&self) -> DomainResult<Write> {
+        begin(self, None, false, None).await
     }
 }
 
 async fn begin(
     pool: &PgPool,
-    owner: Uuid,
-    lock: &'static str,
-) -> sqlx::Result<Transaction<'static, Postgres>> {
-    // Read committed sees the previous writer's changes after a lock wait.
+    owner: Option<Uuid>,
+    exclusive: bool,
+    removal: Option<Uuid>,
+) -> DomainResult<Write> {
+    let request = REQUEST.try_with(Arc::clone).ok();
+    // RSAuth uses the same pool. Never wait for a second connection while holding one.
+    let identity = match &request {
+        Some(request) => Some((request, request.session.identity().await?)),
+        None => None,
+    };
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await?;
-    sqlx::query(lock)
-        .bind(i32::from_be_bytes(*b"mown"))
-        .bind(owner)
-        .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(failed)?;
+    if let Some(owner) = owner {
+        let shared = request
+            .as_ref()
+            .is_some_and(|request| request.actor != owner);
+        let lock = if exclusive || shared {
+            "SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))"
+        } else {
+            "SELECT pg_advisory_xact_lock_shared($1, hashtext($2::uuid::text))"
+        };
+        sqlx::query(lock)
+            .bind(i32::from_be_bytes(*b"mown"))
+            .bind(owner)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+    }
+    if let Some((request, (session, username))) = identity {
+        lock_session(&mut tx, request.actor, session, &username).await?;
+        if let Some(owner) = owner
+            && owner != request.actor
+        {
+            let denied = || DomainError::forbidden("You can no longer make this change.");
+            let target = request.target.ok_or_else(denied)?;
+            let access = current_role(&mut *tx, request.actor, target).await?;
+            let minimum = if removal == Some(request.actor) {
+                Role::Viewer
+            } else {
+                Role::Editor
+            };
+            if !access.is_some_and(|(current, role)| current == owner && role >= minimum) {
+                return Err(denied());
+            }
+        }
+    }
     Ok(tx)
 }

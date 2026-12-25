@@ -21,6 +21,14 @@ pub const SCHEMA_OVERVIEW: &str = "Planning items, attachments, labels, assignme
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
+        name: "write_sessions",
+        summary: "Session locks for authenticated writes",
+        omitted_columns: &[OmittedColumn {
+            name: "session_id",
+            reason: "Private sign-in session identifier",
+        }],
+    },
+    TableDoc {
         name: "ai_providers",
         summary: "Private owner provider settings",
         omitted_columns: &[

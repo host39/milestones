@@ -109,7 +109,7 @@ impl PgBackupRepository {
     ) -> DomainResult<Option<ReservedMerge>> {
         let owner = prepared.plan.owner();
         let mut tx = if let Some(cursor) = prepared.replacement {
-            let mut tx = self.0.begin_exclusive_write(owner).await.map_err(failed)?;
+            let mut tx = self.0.begin_exclusive_write(owner).await?;
             let incoming = prepared
                 .plan
                 .records()
@@ -125,7 +125,7 @@ impl PgBackupRepository {
             }
             tx
         } else {
-            self.0.begin_write(owner).await.map_err(failed)?
+            self.0.begin_write(owner).await?
         };
         let files = &prepared.plan.data().attachments;
         if let Some(limit) = owner_max_bytes

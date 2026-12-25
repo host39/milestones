@@ -127,7 +127,7 @@ impl PgGoalRepository {
 impl GoalRepository for PgGoalRepository {
     async fn create(&self, owner: Uuid, goal: &Goal) -> DomainResult<()> {
         validate_create(owner, goal.record(), "goal")?;
-        let mut transaction = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let mut transaction = self.pool.begin_write(owner).await?;
         sqlx::query(INSERT_RECORD)
             .bind(goal.id())
             .bind(owner)
@@ -209,11 +209,7 @@ impl GoalRepository for PgGoalRepository {
     async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {
         let record = goal.record();
         validate_save(edit, record, "goal")?;
-        let mut transaction = self
-            .pool
-            .begin_write(edit.owner)
-            .await
-            .map_err(write_error)?;
+        let mut transaction = self.pool.begin_write(edit.owner).await?;
         let updated = sqlx::query(UPDATE_RECORD)
             .bind(edit.at.as_microsecond())
             .bind(record.deleted_at().map(|at| at.as_microsecond()))

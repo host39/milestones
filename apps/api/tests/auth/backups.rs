@@ -2,6 +2,8 @@
 mod device;
 #[path = "backups/encrypted.rs"]
 mod encrypted;
+#[path = "backups/held.rs"]
+mod held;
 #[path = "backups/merge.rs"]
 mod merge;
 #[path = "backups/replace.rs"]

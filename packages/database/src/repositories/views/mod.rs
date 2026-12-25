@@ -121,7 +121,7 @@ impl PgViewRepository {
         owner: Uuid,
         id: Uuid,
     ) -> DomainResult<(Transaction<'static, Postgres>, ProjectHeader)> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         sqlx::query_scalar::<_, Uuid>(concat!(
             "SELECT r.id FROM records r WHERE r.owner_id = $1 AND r.id = $2
              AND r.kind = 'project' AND r.deleted_at IS NULL ",
