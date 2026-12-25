@@ -9,12 +9,24 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
+type SessionDetails = Pick<
+  SessionResponse,
+  "id" | "current" | "userAgent" | "lastUsedAt" | "createdAt" | "ip"
+>;
+
+export type SessionAccess = {
+  read: (signal: AbortSignal) => Promise<SessionDetails[] | null>;
+  end: (signal: AbortSignal, id?: string) => Promise<void>;
+  ended: (failure: unknown) => boolean;
+  explain: (failure: unknown) => string | undefined;
+};
+
 function SessionRow({
   session,
   disabled,
   select,
 }: {
-  session: SessionResponse;
+  session: SessionDetails;
   disabled: boolean;
   select: () => void;
 }) {
@@ -57,7 +69,7 @@ function SessionRow({
   );
 }
 
-type Selection = { kind: "one"; session: SessionResponse } | { kind: "others" };
+type Selection = { kind: "one"; session: SessionDetails } | { kind: "others" };
 
 type SessionProps = {
   owner: string;
@@ -80,9 +92,18 @@ export function SessionList({
   expire,
   close,
   backLabel,
-}: SessionProps & { backLabel: string }) {
-  const read = useCallback((signal: AbortSignal) => activeSessions({ owner, signal }), [owner]);
-  const { data, busy, error, change, retry } = useSection(read, expire);
+  access,
+}: SessionProps & { backLabel: string; access?: SessionAccess }) {
+  const read = useCallback(
+    (signal: AbortSignal) => (access ? access.read(signal) : activeSessions({ owner, signal })),
+    [owner, access]
+  );
+  const { data, busy, error, change, retry } = useSection(
+    read,
+    expire,
+    access?.explain,
+    access?.ended
+  );
   const [selection, setSelection] = useState<Selection>();
   const [notice, setNotice] = useState("");
   const hasOthers = data && data !== "failed" && data.some((session) => !session.current);
@@ -92,7 +113,9 @@ export function SessionList({
     if (!selection) return;
     const id = selection.kind === "one" ? selection.session.id : undefined;
     setNotice("");
-    const ended = await change((signal) => endSessions({ owner, signal }, id));
+    const ended = await change((signal) =>
+      access ? access.end(signal, id) : endSessions({ owner, signal }, id)
+    );
     if (!ended) return;
     setSelection(undefined);
     setNotice(id ? "Session ended." : "Other sessions ended.");

@@ -11,6 +11,8 @@
     "reader:allow-start",
     "reader:allow-finish",
     "reader:allow-oidc-sign-in",
+    "reader:allow-sessions",
+    "reader:allow-end-sessions",
     "reader:allow-goals",
     "reader:allow-projects",
     "reader:allow-tasks",

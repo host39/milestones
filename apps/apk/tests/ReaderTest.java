@@ -68,6 +68,35 @@ public final class ReaderTest {
         }
     }
 
+    private static void sessionRequests(Server server, Session session) throws Exception {
+        // An encrypted device must still reach RSAuth for all three operations.
+        Session locked = session.with(Server.LOCKED);
+        String path = ORIGIN + "/api/auth/sessions";
+        assert server.request(Server.Route.SESSIONS, locked, null, null, 0).equals("{}");
+        assert connection.getURL().toString().equals(path);
+        assert connection.getRequestMethod().equals("GET");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        String current = UUID.randomUUID().toString();
+        String other = UUID.randomUUID().toString();
+        Fake previous = connection;
+        rejects(() -> server.endSession(locked, current, current));
+        rejects(() -> server.endSession(locked, current, "../logout"));
+        assert connection == previous;
+
+        status = 204;
+        server.endSession(locked, current, other);
+        assert connection.getURL().toString().equals(path + "/" + other);
+        assert connection.getRequestMethod().equals("DELETE");
+        assert connection.output.size() == 0;
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert !connection.getInstanceFollowRedirects();
+        assert server.request(Server.Route.END_OTHER_SESSIONS, locked, "{}", null, 0).isEmpty();
+        assert connection.getURL().toString().equals(path + "/revoke-others");
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        status = 200;
+    }
+
     private static void taskRequests(Server server, Session session, String project) throws Exception {
         String task = UUID.randomUUID().toString();
         String path = ORIGIN + "/api/v1/projects/" + project + "/tasks/" + task;
@@ -922,6 +951,7 @@ public final class ReaderTest {
             assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
             assert !connection.getURL().toString().contains(TOKEN);
         }
+        sessionRequests(server, session);
         taskRequests(server, session, id);
         planning(server, session, id);
         createEntries(server, session);

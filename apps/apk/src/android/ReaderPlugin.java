@@ -20,6 +20,7 @@ import app.tauri.plugin.Plugin;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
@@ -650,6 +651,65 @@ public final class ReaderPlugin extends Plugin {
                 .put("displayName", session.display(text(user, "displayName", 512)))
                 .put("username", session.display(text(user, "username", 256)))
                 .put("encryption", encryption.state(server, session, user, typed));
+    }
+
+    private static final class ActiveSessions {
+        final JSONArray items = new JSONArray();
+        final String current;
+
+        ActiveSessions(Server server, Session session) throws Exception {
+            JSONObject response = new JSONObject(server.request(Server.Route.SESSIONS, session, null, null, 0));
+            JSONArray rows = response.getJSONArray("items");
+            if (rows.length() != response.getInt("total")) throw new Server.Failure("RESPONSE");
+            HashSet<String> seen = new HashSet<>();
+            String currentId = null;
+            for (int i = 0; i < rows.length(); ++i) {
+                JSONObject item = rows.getJSONObject(i);
+                String id = Server.id(session.display(text(item, "id", 36)));
+                Object isCurrent = item.get("current");
+                Object agent = item.get("userAgent");
+                if (!seen.add(id) || !(isCurrent instanceof Boolean)
+                        || !(agent instanceof String) || ((String) agent).length() > 512)
+                    throw new Server.Failure("RESPONSE");
+                if (Boolean.TRUE.equals(isCurrent)) {
+                    if (currentId != null) throw new Server.Failure("RESPONSE");
+                    currentId = id;
+                }
+                JSObject row = new JSObject().put("id", id).put("current", isCurrent)
+                        .put("createdAt", session.display(text(item, "createdAt", 40)))
+                        .put("lastUsedAt", session.display(text(item, "lastUsedAt", 40)))
+                        .put("userAgent", session.display((String) agent));
+                if (item.has("ip")) row.put("ip", session.display(text(item, "ip", 64)));
+                items.put(row);
+            }
+            if (currentId == null) throw new Server.Failure("RESPONSE");
+            current = currentId;
+        }
+    }
+
+    @Command
+    public void sessions(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            ActiveSessions active = new ActiveSessions(server, session(server, args));
+            return new JSObject().put("items", active.items).put("total", active.items.length());
+        });
+    }
+
+    @Command
+    public void end_sessions(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            if (args.has("id")) {
+                String target = Server.id(text(args, "id", 36));
+                ActiveSessions active = new ActiveSessions(server, session);
+                server.endSession(session, active.current, target);
+            } else {
+                server.request(Server.Route.END_OTHER_SESSIONS, session, "{}", null, 0);
+            }
+            return new JSObject();
+        });
     }
 
     @Command
