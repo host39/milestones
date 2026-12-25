@@ -772,6 +772,9 @@ async fn a_selected_mcp_backup_preserves_the_full_export(pool: DbPool) -> Result
         .unwrap();
     assert_eq!(queued["selectedProjects"], 1);
     let selected_path = format!("/api/v1/backups/{}", queued["id"].as_str().unwrap());
+    sqlx::query("UPDATE scheduled_jobs SET next_run_at=now() WHERE name='backup.export'")
+        .execute(&pool)
+        .await?;
     run_export(pool, files, &owner, &selected_path).await?;
     let ready = call(&app, &token, "get_backup", json!({})).await.unwrap();
     assert_eq!(ready["backup"]["id"], queued["id"]);
@@ -784,7 +787,8 @@ async fn a_selected_mcp_backup_preserves_the_full_export(pool: DbPool) -> Result
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
     let bytes = response.into_body().collect().await?.to_bytes();
-    let preview = milestones_backup::preview(std::io::Cursor::new(bytes))?;
+    let preview = milestones_backup::preview(std::io::Cursor::new(bytes))
+        .expect("the downloaded archive passes import preview");
     assert_eq!(preview.projects, 2);
     tokio::fs::remove_dir_all(folder).await?;
     Ok(())
