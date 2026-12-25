@@ -12,14 +12,21 @@ final class Session {
     final String owner;
     final long expires;
     final String token;
-    /** Answers for the account when it is encrypted. */
+    /** The name used to sign in, or the name of the sign-in method. */
+    final String login;
+    /** Answers for the account's data. */
     final Server.Device device;
 
     Session(String origin, String owner, long expires, String token) throws Server.Failure {
-        this(origin, owner, expires, token, null);
+        this(origin, owner, expires, token, "", null);
     }
 
-    private Session(String origin, String owner, long expires, String token, Server.Device device)
+    Session(String origin, String owner, long expires, String token, String login)
+            throws Server.Failure {
+        this(origin, owner, expires, token, login, null);
+    }
+
+    private Session(String origin, String owner, long expires, String token, String login, Server.Device device)
             throws Server.Failure {
         if (!UUID.fromString(owner).toString().equals(owner) || !token.matches("[A-Za-z0-9_-]{43}"))
             throw new Server.Failure("DENIED");
@@ -27,11 +34,12 @@ final class Session {
         this.owner = owner;
         this.expires = expires;
         this.token = token;
+        this.login = login;
         this.device = device;
     }
 
     Session with(Server.Device device) throws Server.Failure {
-        return new Session(origin, owner, expires, token, device);
+        return new Session(origin, owner, expires, token, login, device);
     }
 
     // RSAuth serializes UTC timestamps. Round down to seconds on Android API 24+.

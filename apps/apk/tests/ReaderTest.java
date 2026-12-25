@@ -931,33 +931,24 @@ public final class ReaderTest {
     }
 
     private static void memory() throws Exception {
-        File file = File.createTempFile("encrypted", null);
-        assert file.delete();
-        Memory memory = new Memory(file);
-        String other = UUID.randomUUID().toString();
-        java.util.Set<String> casey = Collections.singleton(Memory.name(" Casey "));
-        memory.meet(ORIGIN, OWNER, casey);
-        assert !memory.knows(ORIGIN, OWNER) && !file.exists();
-        memory.remember(ORIGIN, OWNER, "casey");
-        memory.see(ORIGIN, OWNER, "{\"epoch\":2}");
-        memory.remember(ORIGIN, OWNER, "someone");
+        File directory = File.createTempFile("vault-memory", null);
+        assert directory.delete();
+        Memory memory = new Memory(directory);
+        String place = "a".repeat(43);
+        String other = "b".repeat(43);
+        String seen = "{\"memory\":{\"access\":\"only_my_devices\",\"epoch\":2}}";
+        assert memory.seen(place) == null && !directory.exists();
+        memory.see(place, seen);
+        memory.see(other, "{}");
 
-        // A new start of the app.
-        memory = new Memory(file);
-        assert memory.knows(ORIGIN, OWNER) && memory.seen(ORIGIN, OWNER).equals("{\"epoch\":2}");
-        assert !memory.knows("https://other.example.com", OWNER);
-        memory.meet("https://other.example.com", other, casey);
-        memory.meet(ORIGIN, other, Collections.singleton("robin"));
-        assert !memory.knows("https://other.example.com", other) && !memory.knows(ORIGIN, other);
-        // The server gives the name another ID.
-        memory.meet(ORIGIN, other, casey);
-        assert memory.knows(ORIGIN, other) && memory.seen(ORIGIN, other) == null;
-        memory.see(ORIGIN, OWNER, "");
-        assert memory.knows(ORIGIN, OWNER) && memory.seen(ORIGIN, OWNER) == null;
-        memory.remember(ORIGIN, someone(), "robin");
-        memory.forget(ORIGIN, other);
-        assert !memory.knows(ORIGIN, OWNER) && !memory.knows(ORIGIN, other) && memory.knows(ORIGIN, someone());
-        assert file.delete();
+        // A restart reads the same sign-in location even when the server changes its account ID.
+        memory = new Memory(directory);
+        assert memory.seen(place).equals(seen);
+        assert memory.seen(other).equals("{}");
+        memory.forget(place);
+        assert memory.seen(place) == null && memory.seen(other).equals("{}");
+        memory.forget(other);
+        assert directory.delete();
     }
 
     private static String someone() {
