@@ -55,7 +55,7 @@ fn conflict(reply: &Reply, code: &str) {
 }
 
 impl<'a> Device<'a> {
-    /// Creates the vault and the sharing key. The records are still plaintext.
+    /// Creates the private vault and its sharing key using the same signed account request.
     pub async fn new(router: &'a Router, session: &'a Value) -> Self {
         let account = account(session).to_owned();
         let client = Client {
@@ -69,80 +69,26 @@ impl<'a> Device<'a> {
         let slot = keys
             .recovery(random, &id, "Recovery key", &recovery)
             .expect("slot");
-        let vault = keys.create(vec![slot], 1).expect("vault");
+        let identity = Identity::generate(random, &account).expect("identity");
+        let next = client.get("/api/auth/vault/next").await;
+        let epoch = next.body["data"]["epoch"].as_i64().expect("next epoch");
+        let vault = keys
+            .create(random, &identity, vec![slot], None, epoch)
+            .expect("vault");
         let reply = client
             .write("POST", "/api/auth/vault", None, json!(vault))
             .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
-        let identity = Identity::generate(random, &account).expect("identity");
         let trust = Trust::new();
-        let body = identity
-            .save(random, &keys, &trust, 0)
-            .expect("sharing key");
-        let reply = client
-            .write("PUT", "/api/auth/sharing", None, json!(body))
-            .await;
-        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        Self {
+        let device = Self {
             client,
             account,
             keys,
             identity,
             trust,
-        }
-    }
-
-    async fn plain(&self) -> Value {
-        let reply = self.client.get(&format!("{SEALED}/plain")).await;
-        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        reply.body["data"].clone()
-    }
-
-    /// The records as this device seals them. Files are sealed under a key of their own.
-    async fn first(&self, plain: &Value) -> Value {
-        let mut records = Vec::new();
-        for record in plain["records"].as_array().expect("records") {
-            let (kind, id) = (text(&record["kind"]), text(&record["id"]));
-            let mut content = record["content"].clone();
-            let mut file = Value::Null;
-            if kind == "attachment" {
-                let source = text(&content["item"]["file_id"]);
-                let bytes = download(&self.client, &format!("{SEALED}/plain-files/{source}")).await;
-                let key = Keys::generate(&mut OsRandom);
-                content["key"] = json!(key.export().as_str());
-                file = json!(
-                    self.upload(
-                        &format!("{SEALED}/spaces/{}/files", self.account),
-                        &seal_file(&key, id, &bytes)
-                    )
-                    .await
-                );
-            }
-            records.push(json!({
-                "kind": kind,
-                "id": id,
-                "content": seal(&self.keys, &self.account, kind, id, 1, &content),
-                "fileId": file,
-            }));
-        }
-        json!({"fingerprint": plain["fingerprint"], "records": records})
-    }
-
-    async fn enable(&self, body: Value) -> Reply {
-        self.client
-            .write("POST", &format!("{SEALED}/enable"), None, body)
-            .await
-    }
-
-    async fn remove_vault_request(&self) -> Value {
-        let header = self.client.get("/api/auth/vault").await.body;
-        let header: Header = serde_json::from_value(header["data"].clone()).expect("header");
-        json!(self.keys.disable(&header, None).expect("disable vault"))
-    }
-
-    pub async fn turn_on(&self) {
-        let body = self.first(&self.plain().await).await;
-        done(&self.enable(body).await);
+        };
+        device.history().await;
+        device
     }
 
     pub async fn observed(&self, path: &str) -> String {
@@ -150,7 +96,12 @@ impl<'a> Device<'a> {
     }
 
     pub async fn upload(&self, path: &str, bytes: &[u8]) -> String {
-        let reply = send_file(&self.client, path, bytes).await;
+        let path = if path.contains("?accountHistory=") {
+            path.to_owned()
+        } else {
+            self.observed(path).await
+        };
+        let reply = send_file(&self.client, &path, bytes).await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
         data(&reply.body, "id").to_owned()
     }
@@ -208,37 +159,6 @@ impl<'a> Device<'a> {
             .find(|row| row["id"] == self.account)
             .expect("account")["history"]
             .clone()
-    }
-
-    async fn plaintext(&self) -> Value {
-        let mut records = Vec::new();
-        let mut seq = json!(0);
-        for record in self.records(&self.account).await {
-            seq = record["seq"].clone();
-            if record["removed"] == true || record["kind"] == "inbox" {
-                continue;
-            }
-            let mut content = open(&self.keys, &self.account, &record).expect("opens");
-            if record["kind"] == "attachment" {
-                let key = Keys::import(text(&content["key"])).expect("file key");
-                let path = format!("{SEALED}/files/{}", text(&record["fileId"]));
-                let sealed = download(&self.client, &path).await;
-                let bytes = open_file(&key, text(&record["id"]), &sealed);
-                let path = self.observed(&format!("{SEALED}/plain-files")).await;
-                let reply = send_file(&self.client, &path, &bytes).await;
-                assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
-                content["item"]["file_id"] = reply.body["data"]["id"].clone();
-            }
-            records.push(json!({"kind":record["kind"],"id":record["id"],"content":content}));
-        }
-        json!({"history":self.history().await,"seq":seq,"records":records})
-    }
-
-    pub(crate) async fn turn_off(&self) -> Reply {
-        let body = self.plaintext().await;
-        self.client
-            .write("POST", &format!("{SEALED}/disable"), None, body)
-            .await
     }
 
     /// Changes the group of a space so that exactly `people` are in it.
@@ -372,8 +292,119 @@ async fn download(client: &Client<'_>, path: &str) -> Vec<u8> {
     body.to_bytes().to_vec()
 }
 
+/// Sends the same planning requests to the tested HTTP transport or to an unlocked device.
+pub trait Fixture {
+    async fn get(&self, path: &str) -> Reply;
+    async fn write_with(
+        &self,
+        method: &str,
+        path: &str,
+        tag: Option<&str>,
+        headers: &[(&str, &str)],
+        body: Value,
+    ) -> Reply;
+    async fn upload(&self, path: &str, name: &str, bytes: &[u8]) -> Reply;
+    async fn write(&self, method: &str, path: &str, tag: Option<&str>, body: Value) -> Reply {
+        self.write_with(method, path, tag, &[], body).await
+    }
+}
+
+impl Fixture for Client<'_> {
+    async fn get(&self, path: &str) -> Reply {
+        Client::get(self, path).await
+    }
+
+    async fn write_with(
+        &self,
+        method: &str,
+        path: &str,
+        tag: Option<&str>,
+        headers: &[(&str, &str)],
+        body: Value,
+    ) -> Reply {
+        Client::write_with(self, method, path, tag, headers, body).await
+    }
+
+    async fn upload(&self, path: &str, name: &str, bytes: &[u8]) -> Reply {
+        crate::attachments::upload(self, path, name, bytes).await
+    }
+}
+
+pub struct DeviceFixture<'a> {
+    pub device: &'a milestones_client::Engine<crate::encrypted::Line>,
+    pub session: &'a Value,
+}
+
+fn response(reply: milestones_client::Reply) -> Reply {
+    Reply {
+        status: StatusCode::from_u16(reply.status).expect("status"),
+        headers: reply
+            .headers
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    name.parse().expect("header name"),
+                    value.parse().expect("header value"),
+                )
+            })
+            .collect(),
+        body: serde_json::from_slice(&reply.body).unwrap_or_default(),
+    }
+}
+
+impl Fixture for DeviceFixture<'_> {
+    async fn get(&self, path: &str) -> Reply {
+        if path == "/api/auth/me" {
+            return Reply {
+                status: StatusCode::OK,
+                headers: Default::default(),
+                body: json!({"data":self.session["data"]["user"]}),
+            };
+        }
+        self.write_with("GET", path, None, &[], Value::Null).await
+    }
+
+    async fn write_with(
+        &self,
+        method: &str,
+        path: &str,
+        tag: Option<&str>,
+        headers: &[(&str, &str)],
+        body: Value,
+    ) -> Reply {
+        use milestones_client::{Call, Payload};
+
+        let mut headers: Vec<_> = headers
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        if let Some(tag) = tag {
+            headers.push(("if-match".to_owned(), tag.to_owned()));
+        }
+        let payload = if (method == "GET" || method == "DELETE") && body.is_null() {
+            Payload::Empty
+        } else {
+            Payload::Json(body.to_string())
+        };
+        response(
+            self.device
+                .request(Call {
+                    method: method.to_owned(),
+                    path: path.to_owned(),
+                    headers,
+                    payload,
+                })
+                .await,
+        )
+    }
+
+    async fn upload(&self, path: &str, name: &str, bytes: &[u8]) -> Reply {
+        response(self.device.upload(path, name, "text/plain", bytes).await)
+    }
+}
+
 /// Creates a record and returns its ID and URL.
-async fn create(client: &Client<'_>, path: &str, body: Value) -> (String, String) {
+async fn create(client: &impl Fixture, path: &str, body: Value) -> (String, String) {
     // A child is added with the revision of its parent.
     let (parent, _) = path.rsplit_once('/').expect("parent");
     let parent = client.get(parent).await;
@@ -391,7 +422,13 @@ async fn create(client: &Client<'_>, path: &str, body: Value) -> (String, String
 }
 
 /// Changes something at `path`, with the revision of `parent`.
-async fn update(client: &Client<'_>, method: &str, path: &str, parent: &str, body: Value) -> Reply {
+async fn update(
+    client: &impl Fixture,
+    method: &str,
+    path: &str,
+    parent: &str,
+    body: Value,
+) -> Reply {
     let tag = client.get(parent).await.headers[ETAG]
         .to_str()
         .expect("ETag")
@@ -401,7 +438,7 @@ async fn update(client: &Client<'_>, method: &str, path: &str, parent: &str, bod
     reply
 }
 
-async fn set_value(client: &Client<'_>, task: &str, field: &(String, String), value: Value) {
+async fn set_value(client: &impl Fixture, task: &str, field: &(String, String), value: Value) {
     let revision = |reply: Reply| data(&reply.body, "revision").to_owned();
     let task_tag = format!("\"{}\"", revision(client.get(task).await));
     let field_revision = revision(client.get(&field.1).await);
@@ -419,14 +456,13 @@ async fn set_value(client: &Client<'_>, task: &str, field: &(String, String), va
 }
 
 pub struct Content {
-    project: String,
     /// Paths that must answer the same before and after.
     pub paths: Vec<String>,
 }
 
 /// A field of every type with a value on the task, and the first option.
 async fn fill_fields(
-    client: &Client<'_>,
+    client: &impl Fixture,
     project: &str,
     task: &str,
 ) -> (Vec<(String, String)>, Value) {
@@ -457,7 +493,12 @@ async fn fill_fields(
 }
 
 /// A view with the second task placed before the first.
-async fn fill_order(client: &Client<'_>, project: &str, tasks: [&str; 2], second: &str) -> String {
+async fn fill_order(
+    client: &impl Fixture,
+    project: &str,
+    tasks: [&str; 2],
+    second: &str,
+) -> String {
     let manual = json!({"title":"Rhubarb list","layout":"table"});
     let (_, manual) = create(client, &format!("{project}/views"), manual).await;
     let revision = client.get(second).await.body["data"]["revision"].clone();
@@ -469,7 +510,7 @@ async fn fill_order(client: &Client<'_>, project: &str, tasks: [&str; 2], second
 }
 
 async fn fill_labels(
-    client: &Client<'_>,
+    client: &impl Fixture,
     project_id: &str,
     first: &str,
     second: &str,
@@ -485,7 +526,7 @@ async fn fill_labels(
     }
 }
 
-async fn fill_news(client: &Client<'_>, targets: [&str; 2], parents: [&str; 3]) {
+async fn fill_news(client: &impl Fixture, targets: [&str; 2], parents: [&str; 3]) {
     for target in targets {
         let update =
             json!({"state":"atRisk","note":"Rhubarb news","start":null,"target":"2026-09-01"});
@@ -493,13 +534,13 @@ async fn fill_news(client: &Client<'_>, targets: [&str; 2], parents: [&str; 3]) 
     }
     for parent in parents {
         let path = format!("{parent}/attachments");
-        let reply = crate::attachments::upload(client, &path, "Rhubarb.txt", b"Rhubarb file").await;
+        let reply = client.upload(&path, "Rhubarb.txt", b"Rhubarb file").await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
     }
 }
 
 /// Something of every kind.
-pub async fn fill(client: &Client<'_>) -> Content {
+pub async fn fill(client: &impl Fixture) -> Content {
     let goal =
         json!({"title":"Rhubarb goal","description":"Rhubarb why","icon":"R","color":[1,2,3]});
     let (goal_id, goal) = create(client, "/api/v1/goals", goal).await;
@@ -583,11 +624,10 @@ pub async fn fill(client: &Client<'_>) -> Content {
             format!("{first}/attachments"),
         ]
         .to_vec(),
-        project,
     }
 }
 
-pub async fn answers(client: &Client<'_>, content: &Content) -> Vec<Value> {
+pub async fn answers(client: &impl Fixture, content: &Content) -> Vec<Value> {
     let mut answers = Vec::new();
     for path in &content.paths {
         let reply = client.get(path).await;
@@ -644,17 +684,6 @@ pub fn has(bytes: &[u8], needle: &str) -> bool {
         .any(|part| part == needle.as_bytes())
 }
 
-/// The records without what turning encryption on and off gives anew.
-fn comparable(plain: &Value) -> Vec<Value> {
-    let mut records = plain["records"].as_array().expect("records").clone();
-    for record in &mut records {
-        if record["kind"] == "attachment" {
-            record["content"]["item"]["file_id"] = Value::Null;
-        }
-    }
-    records
-}
-
 pub async fn anonymous(router: &Router, openapi: &Value) {
     let paths = openapi["paths"].as_object().expect("paths");
     let mut routes = 0;
@@ -671,177 +700,152 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             routes += 1;
         }
     }
-    assert_eq!(routes, 22);
+    assert_eq!(routes, 18);
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn conversion_workers_do_not_wait_for_bodies_without_attachment_storage(pool: DbPool) {
+async fn restore_workers_do_not_wait_for_bodies_without_attachment_storage(pool: DbPool) {
     let (router, user, admin) = sessions(pool).await;
     let guest = register(&router, "observer", None).await;
     let owner = Device::new(&router, &user).await;
     let other = Device::new(&router, &admin).await;
     let third = Device::new(&router, &guest).await;
-    let headers =
-        || request("POST", "/api/v1/sealed/enable").header(CONTENT_TYPE, "application/json");
+    let path = "/api/v1/sealed/restore";
+    let headers = || request("POST", path).header(CONTENT_TYPE, "application/json");
     let first = owner.client.headers_only(headers()).await;
     let second = other.client.headers_only(headers()).await;
     let deadline = std::time::Duration::from_secs(15);
-    // Both open bodies exceed this deadline. The third caller still has time to run the
-    // database conversion on a loaded runner without waiting for either body.
-    tokio::time::timeout(deadline, third.turn_on())
+    let restore = async |device: &Device<'_>| {
+        let changes = restore_body(device, "Goal").await;
+        done(&device.client.write("POST", path, None, changes).await);
+    };
+    tokio::time::timeout(deadline, restore(&third))
         .await
-        .expect("an unrelated account converts with both uploads still open");
+        .expect("an unrelated account restores while both uploads are open");
     drop((first, second));
-    tokio::time::timeout(deadline, owner.turn_on())
+    tokio::time::timeout(deadline, restore(&owner))
         .await
         .expect("cancellation releases the first caller's staging turn");
 }
 
+async fn restore_body(device: &Device<'_>, title: &str) -> Value {
+    let space = &device.account;
+    let id = Uuid::now_v7().to_string();
+    let content = seal(&device.keys, space, "goal", &id, 1, &json!({"title":title}));
+    json!({"changes":[{"spaceId":space,"history":device.history().await,"kind":"goal","id":id,
+        "version":1,"content":content,"fileId":null}]})
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn conversion_rejects_bad_rows_without_logging_record_content(pool: DbPool) {
-    const TITLE: &str = "Sensitive goal title for conversion log test";
+async fn restore_rejects_bad_rows_without_logging_record_content(pool: DbPool) {
+    const TITLE: &str = "Sensitive title included in invalid input";
     let (router, user, _) = sessions(pool.clone()).await;
     let device = Device::new(&router, &user).await;
-    let (_, path) = create(&device.client, "/api/v1/goals", json!({"title": TITLE})).await;
-    device.turn_on().await;
-
-    // Let PostgreSQL put a record value in the error message, as some validation failures do.
-    sqlx::raw_sql(
-        "CREATE FUNCTION reject_conversion_goal() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN
-           RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Rejected title: ' || NEW.title;
-         END; $$;
-         CREATE TRIGGER reject_conversion_goal BEFORE INSERT ON goals
-         FOR EACH ROW EXECUTE FUNCTION reject_conversion_goal();",
-    )
-    .execute(&pool)
-    .await
-    .expect("install fixture rejection");
-
+    let path = "/api/v1/sealed/restore";
+    let valid = restore_body(&device, TITLE).await;
+    let mut invalid = valid.clone();
+    invalid["changes"][0]["content"]["sealed"] = json!(TITLE);
     let logs = tempfile::NamedTempFile::new().expect("temporary log");
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(logs.reopen().expect("log writer"))
         .finish();
-    let rejected = device.turn_off().with_subscriber(subscriber).await;
-    failure(&rejected, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
-    assert_eq!(rejected.body["field"], "records");
+    let rejected = device
+        .client
+        .write("POST", path, None, invalid)
+        .with_subscriber(subscriber)
+        .await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
     assert!(!rejected.body.to_string().contains(TITLE));
-    let logs = std::fs::read_to_string(logs.path()).expect("read temporary log");
     assert!(
-        logs.lines().any(|line| {
-            line.contains("database.sealed.plain.refused") && line.contains("23514")
-        })
+        !std::fs::read_to_string(logs.path())
+            .expect("read temporary log")
+            .contains(TITLE)
     );
-    assert!(!logs.contains(TITLE));
+    assert!(device.records(&device.account).await.is_empty());
 
-    assert_eq!(
-        device.client.get(SEALED).await.body["data"]["encrypted"],
-        true
-    );
-    sqlx::query("DROP TRIGGER reject_conversion_goal ON goals")
-        .execute(&pool)
-        .await
-        .expect("remove fixture rejection");
-    done(&device.turn_off().await);
-    assert_eq!(device.client.get(&path).await.body["data"]["title"], TITLE);
+    done(&device.client.write("POST", path, None, valid).await);
+    let record = device.records(&device.account).await;
+    let opened = open(&device.keys, &device.account, &record[0]).expect("opened");
+    assert_eq!(opened["title"], TITLE);
+    assert!(tables_with(&pool, TITLE).await.is_empty());
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn turning_encryption_on_and_off_keeps_everything_and_shows_nothing(pool: DbPool) {
+async fn both_key_access_settings_keep_everything_and_use_only_sealed_records(pool: DbPool) {
+    use crate::encrypted::{line, me, start};
+    use milestones_client::Engine;
+
     let (folder, storage) = storage(&pool).await;
-    let files_limit = Some((Arc::clone(&storage), 75_000));
-    let (router, user, _) = sessions_with_storage(pool.clone(), files_limit).await;
+    let (router, user, _) = sessions_with_storage(pool.clone(), Some((storage, 75_000))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
     };
-    let content = fill(&owner).await;
-    conflict(
-        &owner.get(&format!("{SEALED}/plain")).await,
-        "ENCRYPTION_OFF",
-    );
-    let device = Device::new(&router, &user).await;
-    let state = owner.get(SEALED).await.body;
-    assert_eq!(state["data"], json!({"available":true,"encrypted":false}));
-
-    let before = device.plain().await;
-    let shown = answers(&owner, &content).await;
-    assert_eq!(device.plain().await, before, "always the same");
-    let kinds: std::collections::BTreeSet<_> = before["records"]
-        .as_array()
-        .expect("records")
+    let transport = line(&router, &user, false);
+    let (engine, _) = start(&transport, &user).await;
+    let fixture = DeviceFixture {
+        device: &engine,
+        session: &user,
+    };
+    let content = fill(&fixture).await;
+    let shown = answers(&fixture, &content).await;
+    for path in content
+        .paths
         .iter()
-        .map(|record| text(&record["kind"]))
-        .collect();
-    assert_eq!(kinds.len(), 12, "{kinds:?}");
-    assert!(!tables_with(&pool, SECRET).await.is_empty());
-
-    done(&device.enable(device.first(&before).await).await);
-    let state = owner.get(SEALED).await.body;
-    assert_eq!(state["data"], json!({"available":true,"encrypted":true}));
-    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
-    storage.reconcile().await.expect("removes the plain files");
-    assert!(files(&folder).iter().all(|file| !has(file, SECRET)));
-
-    // The routes for plaintext are closed, and the cursor still moves.
-    for path in content.paths.iter().map(String::as_str).chain([
-        "/api/v1/notifications",
-        "/api/v1/backups/current",
-        "/api/v1/mcp/settings",
-    ]) {
+        .map(String::as_str)
+        .chain(["/api/v1/backups/current", "/api/v1/sealed/plain"])
+    {
         let reply = owner.get(path).await;
-        conflict(&reply, "ACCOUNT_ENCRYPTED");
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
         assert!(!reply.body.to_string().contains(SECRET));
     }
-    let task = json!({"title":SECRET});
-    let path = format!("{}/tasks", content.project);
-    conflict(
-        &owner.write("POST", &path, None, task).await,
-        "ACCOUNT_ENCRYPTED",
-    );
-    conflict(
-        &owner.get(&format!("{SEALED}/plain")).await,
-        "ACCOUNT_ENCRYPTED",
-    );
     assert_eq!(owner.get("/api/v1/changes").await.status, StatusCode::OK);
-
-    done(&device.turn_off().await);
-    assert_eq!(comparable(&device.plain().await), comparable(&before));
-    assert_eq!(answers(&owner, &content).await, shown);
-    storage.reconcile().await.expect("removes the sealed files");
-    let left = files(&folder);
-    assert!(left.iter().all(|file| !file.starts_with(b"RSF1")));
-    assert_eq!(left.iter().filter(|file| has(file, SECRET)).count(), 3);
-    let sealed: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM sealed_records) + (SELECT count(*) FROM sealed_accounts)
-           + (SELECT count(*) FROM sealed_files WHERE NOT plain)",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("count");
-    assert_eq!(sealed, 0);
-
-    // Once more, now that the vault exists.
-    device.turn_on().await;
-    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
+    let (keys, slots) = crate::device::new_vault();
+    engine
+        .only_my_devices(keys.clone(), slots)
+        .await
+        .expect("private vault");
+    assert_eq!(answers(&fixture, &content).await, shown);
+    let private = Engine::open(transport.clone(), me(&user), keys, None)
+        .await
+        .expect("opens");
+    let fixture = DeviceFixture {
+        device: &private,
+        session: &user,
+    };
+    assert_eq!(answers(&fixture, &content).await, shown);
+    private
+        .open_to_server()
+        .await
+        .expect("server can open again");
+    let reopened = Engine::connect(transport, me(&user), None, None)
+        .await
+        .expect("default opens");
+    let fixture = DeviceFixture {
+        device: &reopened,
+        session: &user,
+    };
+    assert_eq!(answers(&fixture, &content).await, shown);
+    assert!(tables_with(&pool, SECRET).await.is_empty());
+    assert!(
+        files(&folder)
+            .iter()
+            .all(|file| file.starts_with(b"RSF1") && !has(file, SECRET))
+    );
     std::fs::remove_dir_all(folder).expect("clean up");
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn removing_the_vault_during_upload_leaves_the_plaintext_intact(pool: DbPool) {
+async fn starting_over_during_upload_cannot_recreate_the_retired_workspace(pool: DbPool) {
     let (router, user, _) = sessions(pool).await;
     let device = Device::new(&router, &user).await;
-    let (_, path) = create(&device.client, "/api/v1/goals", json!({"title":SECRET})).await;
-    let before = device.client.get(&path).await.body;
-    let payload = device.first(&device.plain().await).await;
-    let remove = device.remove_vault_request().await;
-
-    // The handler has already checked the vault when it first polls the body.
+    let payload = restore_body(&device, SECRET).await;
+    let old = device.keys.kid().to_string();
     let second = router.clone();
     let token = device.client.token.to_owned();
     let body = Body::from_stream(stream::once(async move {
@@ -851,137 +855,96 @@ async fn removing_the_vault_during_upload_leaves_the_plaintext_intact(pool: DbPo
         };
         done(
             &client
-                .write("POST", "/api/auth/vault/disable", None, remove)
+                .write(
+                    "POST",
+                    "/api/auth/vault/start-over",
+                    None,
+                    json!({"kid":old}),
+                )
                 .await,
         );
         serde_json::to_vec(&payload)
     }));
-    let upload = request("POST", &format!("{SEALED}/enable"))
+    let upload = request("POST", &format!("{SEALED}/restore"))
         .header(AUTHORIZATION, format!("Bearer {}", device.client.token))
         .header(CONTENT_TYPE, "application/json")
         .body(body)
         .expect("request");
-    conflict(&send(&router, upload).await, "ENCRYPTION_OFF");
-    assert_eq!(device.client.get(&path).await.body, before);
-    assert_eq!(
-        device.client.get(SEALED).await.body["data"]["encrypted"],
-        false
-    );
+    let stale = send(&router, upload).await;
+    assert!(!stale.status.is_success(), "{}", stale.body);
+    let fresh = Device::new(&router, &user).await;
+    assert_ne!(fresh.keys.kid(), device.keys.kid());
+    assert!(fresh.records(&fresh.account).await.is_empty());
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn all_live_records_must_be_restored_before_the_vault_can_go(pool: DbPool) {
+async fn only_the_current_confirmed_vault_can_be_retired_with_its_records(pool: DbPool) {
     let (router, user, _) = sessions(pool).await;
     let device = Device::new(&router, &user).await;
-    let (_, path) = create(&device.client, "/api/v1/goals", json!({"title":SECRET})).await;
-    let before = device.client.get(&path).await.body;
-    device.turn_on().await;
-    let remove = device.remove_vault_request().await;
-    let remove_path = "/api/auth/vault/disable";
-    let refused = device
-        .client
-        .write("POST", remove_path, None, remove.clone())
-        .await;
-    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
-    assert_eq!(refused.body["code"], "VAULT_IN_USE");
-
-    let sent = device.plaintext().await;
-    let mut missing = sent.clone();
-    missing["records"] = json!([]);
-    let mut renamed = sent.clone();
-    renamed["records"][0]["id"] = json!(Uuid::now_v7());
-    let mut duplicate = sent.clone();
-    duplicate["records"]
-        .as_array_mut()
-        .expect("records")
-        .push(sent["records"][0].clone());
-    for rejected in [missing, renamed, duplicate] {
-        let reply = device
-            .client
-            .write("POST", &format!("{SEALED}/disable"), None, rejected)
-            .await;
-        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
-        assert_eq!(device.plaintext().await, sent);
-    }
-    done(&device.turn_off().await);
-    done(&device.client.write("POST", remove_path, None, remove).await);
-    assert_eq!(device.client.get(&path).await.body, before);
-}
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn encryption_starts_only_with_exactly_what_the_account_has(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
-    let device = Device::new(&router, &user).await;
-    let other = Client {
-        router: &router,
-        token: data(&root, "token"),
-    };
-    let goal = json!({"title":SECRET});
-    let (goal_id, goal_url) = create(&device.client, "/api/v1/goals", goal.clone()).await;
-    let plain = device.plain().await;
-    let first = device.first(&plain).await;
-
-    let mut missing = first.clone();
-    missing["records"].as_array_mut().expect("records").pop();
-    let mut twice = first.clone();
-    let again = twice["records"][0].clone();
-    twice["records"]
-        .as_array_mut()
-        .expect("records")
-        .push(again);
-    for body in [missing, twice] {
-        failure(
-            &device.enable(body).await,
-            StatusCode::BAD_REQUEST,
-            "VALIDATION_ERROR",
-        );
-    }
-    let mut foreign = first.clone();
-    let stranger = Keys::generate(&mut OsRandom);
-    foreign["records"][0]["content"] =
-        seal(&stranger, &device.account, "goal", &goal_id, 1, &json!({}));
-    conflict(&device.enable(foreign).await, "ENCRYPTION_KEY_REPLACED");
-    // Another device adds something while this one seals.
-    create(&device.client, "/api/v1/goals", goal).await;
-    conflict(&device.enable(first).await, "SEALED_CONFLICT");
-
-    // Sharing in plaintext ends first.
-    crate::sharing::join(&device.client, &other, &goal_url, "root", "viewer").await;
-    failure(
-        &device.client.get(&format!("{SEALED}/plain")).await,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "SHARING_ACTIVE",
-    );
-    let member = format!("{goal_url}/members/{}", account(&root));
+    let path = "/api/auth/vault/start-over";
+    let body = restore_body(&device, SECRET).await;
     done(
         &device
             .client
-            .write("DELETE", &member, None, Value::Null)
+            .write("POST", "/api/v1/sealed/restore", None, body)
             .await,
     );
-    device.turn_on().await;
+    let before = device.records(&device.account).await;
+    let kid = device.keys.kid().to_string();
+    let legacy = device
+        .client
+        .write("POST", "/api/auth/vault/disable", None, json!({"kid":kid}))
+        .await;
+    assert_eq!(legacy.status, StatusCode::NOT_FOUND);
+    let wrong = Keys::generate(&mut OsRandom).kid().to_string();
+    let refused = device
+        .client
+        .write("POST", path, None, json!({"kid":wrong}))
+        .await;
+    assert!(!refused.status.is_success(), "{}", refused.body);
+    assert_eq!(device.records(&device.account).await, before);
+    done(
+        &device
+            .client
+            .write("POST", path, None, json!({"kid":kid}))
+            .await,
+    );
+    let next = Device::new(&router, &user).await;
+    assert!(next.records(&next.account).await.is_empty());
+}
 
-    // Nobody shares plaintext with an encrypted account.
-    let (_, theirs) = create(&other, "/api/v1/goals", json!({"title":"Theirs"})).await;
-    let invitation = json!({"account":"gardener","role":"viewer"});
-    failure(
-        &other
-            .write("POST", &format!("{theirs}/members"), None, invitation)
-            .await,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "MEMBER_ENCRYPTED",
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn restore_admits_only_unique_changes_with_the_current_key_and_history(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let device = Device::new(&router, &user).await;
+    let path = "/api/v1/sealed/restore";
+    let valid = restore_body(&device, SECRET).await;
+    let mut twice = valid.clone();
+    twice["changes"]
+        .as_array_mut()
+        .expect("changes")
+        .push(valid["changes"][0].clone());
+    let refused = device.client.write("POST", path, None, twice).await;
+    failure(&refused, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    let mut foreign = valid.clone();
+    let stranger = Keys::generate(&mut OsRandom);
+    let id = text(&valid["changes"][0]["id"]);
+    foreign["changes"][0]["content"] = seal(&stranger, &device.account, "goal", id, 1, &json!({}));
+    conflict(
+        &device.client.write("POST", path, None, foreign).await,
+        "ENCRYPTION_KEY_REPLACED",
     );
-    // A write that was checked before the account was encrypted does not get through.
-    let late = sqlx::query(
-        "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
-         VALUES ('018d0000-0000-7000-8000-000000000009', $1::uuid, 'goal', 0, 0)",
-    )
-    .bind(&device.account)
-    .execute(&pool)
-    .await;
-    assert!(late.is_err());
+    let mut stale = valid.clone();
+    stale["changes"][0]["history"] = json!(Uuid::now_v7());
+    conflict(
+        &device.client.write("POST", path, None, stale).await,
+        "SEALED_HISTORY_CHANGED",
+    );
+    assert!(device.records(&device.account).await.is_empty());
+    done(&device.client.write("POST", path, None, valid).await);
+    assert_eq!(device.records(&device.account).await.len(), 1);
 }
 
 #[sqlx::test(migrations = false)]
@@ -1001,8 +964,6 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
     );
-    device.turn_on().await;
-    stranger.turn_on().await;
     let cursor = device.client.get("/api/v1/changes").await.body;
     done(&device.save(change(&device.keys, 1)).await);
     assert_ne!(device.client.get("/api/v1/changes").await.body, cursor);
@@ -1082,13 +1043,10 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
     assert!(stranger.records(&stranger.account).await.is_empty());
     done(&stranger.save(json!([add(&other)])).await);
 
-    // Turning off needs the newest position.
     let body = json!({"history":device.history().await,"seq":1,"records":[]});
     let path = format!("{SEALED}/disable");
-    conflict(
-        &device.client.write("POST", &path, None, body).await,
-        "SEALED_CONFLICT",
-    );
+    let retired = device.client.write("POST", &path, None, body).await;
+    assert_eq!(retired.status, StatusCode::NOT_FOUND);
     let header = device.client.get("/api/auth/vault").await.body["data"].clone();
     let header: Header = serde_json::from_value(header).expect("header");
     assert!(device.keys.verify(&header, None).is_ok());
@@ -1096,10 +1054,9 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn stale_history_refuses_atomic_restore_conversion_and_sharing(pool: DbPool) {
+async fn stale_history_refuses_atomic_restore_and_sharing(pool: DbPool) {
     let (router, user, _) = sessions(pool.clone()).await;
     let mut device = Device::new(&router, &user).await;
-    device.turn_on().await;
     let history = device.history().await;
     let shared = new_id(&mut OsRandom);
     device.seat(None, &shared, &[]).await;
@@ -1115,7 +1072,6 @@ async fn stale_history_refuses_atomic_restore_conversion_and_sharing(pool: DbPoo
     );
     let mut changes = json!({"changes":[{"spaceId":space,"history":history,"kind":"goal","id":id,
         "version":1,"content":content,"fileId":null}]});
-    let seq = device.spaces().await["spaces"][0]["seq"].clone();
     sqlx::query("UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq")
         .execute(&pool).await.expect("restore");
     for path in ["changes", "restore"] {
@@ -1125,12 +1081,6 @@ async fn stale_history_refuses_atomic_restore_conversion_and_sharing(pool: DbPoo
             .await;
         conflict(&reply, "SEALED_HISTORY_CHANGED");
     }
-    let disable = json!({"history":history,"seq":seq,"records":[]});
-    let reply = device
-        .client
-        .write("POST", &format!("{SEALED}/disable"), None, disable)
-        .await;
-    conflict(&reply, "SEALED_HISTORY_CHANGED");
     let share = json!({"accountHistory":history,"target":{"kind":"goal","id":id,"goalId":null}});
     let reply = device
         .client
@@ -1159,8 +1109,6 @@ async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: Db
     let (router, first, second) = sessions(pool).await;
     let mut owner = Device::new(&router, &first).await;
     let mut other = Device::new(&router, &second).await;
-    owner.turn_on().await;
-    other.turn_on().await;
 
     let target = Uuid::now_v7();
     let project = |history: Value| json!({"accountHistory":history,"target":{"kind":"project","id":target,"goalId":null}});
@@ -1212,9 +1160,6 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
     let owner = Device::new(&router, &user).await;
     let member = Device::new(&router, &root).await;
     let other = Device::new(&router, &third).await;
-    owner.turn_on().await;
-    member.turn_on().await;
-    other.turn_on().await;
     let owner_id = Uuid::parse_str(&owner.account).expect("owner");
     let recipient = Uuid::parse_str(&member.account).expect("recipient");
     // Opaque large rows. Reading an invitation must never touch these records.
@@ -1315,8 +1260,22 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let outsider = register(&router, "observer", None).await;
     let mut owner = Device::new(&router, &user).await;
     let mut member = Device::new(&router, &root).await;
+    let new_account = Client {
+        router: &router,
+        token: data(&outsider, "token"),
+    };
+    conflict(
+        &new_account
+            .write(
+                "POST",
+                &format!("{SEALED}/people"),
+                None,
+                json!({"account":"root"}),
+            )
+            .await,
+        "ACCOUNT_NOT_ENCRYPTED",
+    );
     let outsider = Device::new(&router, &outsider).await;
-    owner.turn_on().await;
 
     let reply = owner.find("root").await;
     assert_eq!(data(&reply.body, "id"), member.account);
@@ -1325,7 +1284,6 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         StatusCode::UNPROCESSABLE_ENTITY,
         "ACCOUNT_NOT_FOUND",
     );
-    conflict(&outsider.find("root").await, "ACCOUNT_NOT_ENCRYPTED");
 
     // The space belongs to whoever manages the group.
     let project = Uuid::now_v7().to_string();
@@ -1381,8 +1339,6 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         StatusCode::UNPROCESSABLE_ENTITY,
         "MEMBER_NOT_ENCRYPTED",
     );
-    member.turn_on().await;
-    outsider.turn_on().await;
     done(&owner.client.write("POST", &members, None, body).await);
     let group = owner.seat(Some(&group), &space, &[&member]).await;
 
@@ -1582,12 +1538,12 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
             .await,
     );
 
-    // Encryption stays on while something is shared, and the space ends once it is empty.
-    failure(
-        &owner.turn_off().await,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "SHARING_ACTIVE",
-    );
+    // A group cannot be removed while it still contains live records.
+    let removed = owner
+        .client
+        .write("POST", &format!("{SEALED}/disable"), None, json!({}))
+        .await;
+    assert_eq!(removed.status, StatusCode::NOT_FOUND);
     failure(
         &owner
             .client
@@ -1624,72 +1580,106 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     );
     let group = format!("/api/auth/sharing/groups/{space}");
     assert_eq!(owner.client.get(&group).await.status, StatusCode::NOT_FOUND);
-    done(&owner.turn_off().await);
+    assert!(
+        owner.spaces().await["spaces"]
+            .as_array()
+            .expect("spaces")
+            .iter()
+            .all(|item| item["id"] != space)
+    );
     std::fs::remove_dir_all(folder).expect("clean up");
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn decryption_bounds_device_timestamps_and_leaves_existing_work_editable(pool: DbPool) {
+async fn retired_conversion_cannot_change_timestamps_or_shared_work(pool: DbPool) {
+    use crate::encrypted::{ask, line, start};
+
     let (router, user, root) = sessions(pool).await;
+    let (first, _) = start(&line(&router, &user, false), &user).await;
+    let (second, _) = start(&line(&router, &root, false), &root).await;
     let projects = "/api/v1/projects";
-    for (seconds, session, colleague, name) in [
-        (3600, &user, &root, "root"),
-        (365 * 86400, &root, &user, "gardener"),
+    for (seconds, owner, editor, session, colleague, name) in [
+        (3600, &first, &second, &user, &root, "root"),
+        (365 * 86400, &second, &first, &root, &user, "gardener"),
     ] {
-        let device = Device::new(&router, session).await;
-        let owner = &device.client;
-        let editor = Client {
+        let wire = Client {
             router: &router,
-            token: data(colleague, "token"),
+            token: data(session, "token"),
         };
-        let (_, source) = create(owner, projects, json!({"title":"Beds"})).await;
-        let (target_id, target) = create(owner, projects, json!({"title":"Garden"})).await;
+        let owner_api = DeviceFixture {
+            device: owner,
+            session,
+        };
+        let editor_api = DeviceFixture {
+            device: editor,
+            session: colleague,
+        };
+        let (_, source) = create(&owner_api, projects, json!({"title":"Beds"})).await;
+        let (target_id, target) = create(&owner_api, projects, json!({"title":"Garden"})).await;
         let (id, task) = create(
-            owner,
+            &owner_api,
             &format!("{source}/tasks"),
             json!({"title":"Dig","end":"2099-12-01"}),
         )
         .await;
         let future = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + seconds)
             .expect("future");
-        let mut plain = device.plain().await;
-        for row in plain["records"].as_array_mut().expect("records") {
-            match row["kind"].as_str().expect("kind") {
-                "activity" => row["content"]["at"] = json!(future),
-                "project" | "work" => {
-                    let field = if row["kind"] == "work" {
-                        "item"
-                    } else {
-                        "header"
-                    };
-                    let record = &mut row["content"][field]["record"];
-                    record["created_at"] = json!(future);
-                    record["updated_at"] = json!(future);
-                    if !record["deleted_at"].is_null() {
-                        record["deleted_at"] = json!(future);
-                    }
-                }
-                _ => {}
-            }
-        }
-        done(&device.enable(device.first(&plain).await).await);
-        done(&device.turn_off().await);
+        let retired = wire.write("POST", &format!("{SEALED}/disable"), None, json!({"records":[
+            {"id":id,"kind":"work","content":{"item":{"record":{"created_at":future,"updated_at":future}}}}
+        ]})).await;
+        assert_eq!(retired.status, StatusCode::NOT_FOUND);
         let now = jiff::Timestamp::now();
         for path in [&source, &target, &task] {
-            let item = owner.get(path).await.body;
+            let item = owner_api.get(path).await.body;
             for field in ["createdAt", "updatedAt"] {
                 assert!(data(&item, field).parse::<jiff::Timestamp>().expect("date") <= now);
             }
         }
-        assert_eq!(owner.get(&task).await.body["data"]["end"], "2099-12-01");
-        crate::sharing::join(owner, &editor, &source, name, "editor").await;
-        update(&editor, "PATCH", &task, &task, json!({"title":"Plant"})).await;
-        let member = format!("{source}/members/{}", account(colleague));
-        done(&owner.write("DELETE", &member, None, Value::Null).await);
-        update(owner, "PATCH", &task, &task, json!({"title":"Harvest"})).await;
-        update(
+        assert_eq!(owner_api.get(&task).await.body["data"]["end"], "2099-12-01");
+
+        let owner_id = account(session).parse().expect("owner");
+        let editor_id = account(colleague).parse().expect("editor");
+        for (device, peer) in [(owner, editor_id), (editor, owner_id)] {
+            let contact = device.key_of(peer).await.expect("key").expect("contact");
+            device
+                .accept_key(peer, &contact.code, true)
+                .await
+                .expect("trusted");
+        }
+        ask(
             owner,
+            "POST",
+            &format!("{source}/members"),
+            "",
+            json!({"account":name,"role":"editor"}),
+        )
+        .await;
+        let incoming = ask(editor, "GET", "/api/v1/invitations", "", Value::Null).await;
+        let invitation = text(&incoming["items"][0]["id"]);
+        ask(
+            editor,
+            "POST",
+            &format!("/api/v1/invitations/{invitation}/accept"),
+            "",
+            Value::Null,
+        )
+        .await;
+        owner.sync().await.expect("editor joins");
+        editor.sync().await.expect("shared records arrive");
+        update(&editor_api, "PATCH", &task, &task, json!({"title":"Plant"})).await;
+        let member = format!("{source}/members/{}", account(colleague));
+        done(&owner_api.write("DELETE", &member, None, Value::Null).await);
+        update(
+            &owner_api,
+            "PATCH",
+            &task,
+            &task,
+            json!({"title":"Harvest"}),
+        )
+        .await;
+        update(
+            &owner_api,
             "POST",
             &format!("{task}/move"),
             &task,
@@ -1697,8 +1687,8 @@ async fn decryption_bounds_device_timestamps_and_leaves_existing_work_editable(p
         )
         .await;
         let moved = format!("{target}/tasks/{id}");
-        update(owner, "DELETE", &moved, &moved, Value::Null).await;
-        update(owner, "DELETE", &source, &source, Value::Null).await;
-        update(owner, "DELETE", &target, &target, Value::Null).await;
+        update(&owner_api, "DELETE", &moved, &moved, Value::Null).await;
+        update(&owner_api, "DELETE", &source, &source, Value::Null).await;
+        update(&owner_api, "DELETE", &target, &target, Value::Null).await;
     }
 }
