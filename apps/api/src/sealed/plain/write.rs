@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{
-    AppLink, AssistantReply, Attachment, AttachmentFields, AttachmentTarget, Dependency,
+    AppLink, AppLinks, AssistantReply, Attachment, AttachmentFields, AttachmentTarget, Dependency,
     DependencyId, DomainError, DomainResult, Estimate, FieldValue, Goal, Iteration,
     IterationSchedule, Label, LabelAssignment, LabelFields, LabelScope, ProjectField,
     ProjectHeader, ProjectView, Record, Schedule, StatusUpdate, StatusUpdateFields, ViewSort,
@@ -45,6 +45,7 @@ fn content<T: DeserializeOwned>(record: &PlainRecord) -> DomainResult<T> {
 /// The rows of all tables for `records`.
 pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables> {
     let mut work = Vec::new();
+    let mut links = HashMap::<Uuid, AppLinks>::new();
     let mut parents = HashMap::new();
     let mut kinds = HashMap::new();
     for record in records {
@@ -86,6 +87,9 @@ pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables
         match record.kind {
             // The server has its own notification settings.
             RecordKind::Work | RecordKind::Inbox => {}
+            RecordKind::WorkLinks => {
+                links.insert(record.id, content(record)?);
+            }
             RecordKind::Goal => target.goal(&content(record)?)?,
             RecordKind::Project => target.project(&content(record)?)?,
             RecordKind::Field => target.field(&content(record)?)?,
@@ -100,8 +104,14 @@ pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables
             RecordKind::Chat => target.chat(&content(record)?),
         }
     }
-    for row in work {
+    for mut row in work {
+        if let Some(private) = links.remove(&row.id()) {
+            row.links = private;
+        }
         target.work(&row)?;
+    }
+    if !links.is_empty() {
+        return Err(unusable("An app link has no task."));
     }
     Ok(target.tables)
 }

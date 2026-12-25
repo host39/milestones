@@ -41,7 +41,8 @@ If two encrypted accounts already used the same ID before reservations were adde
 
 Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone replaces that key, but they may have kept what they already read.
 
-- The app shows viewers only the labels used on the project’s tasks and subtasks. A member with a modified device can still read every shared label that the owner’s device copies to the encrypted project.
+- The encrypted copy contains the project’s labels and any account labels assigned to live tasks or subtasks. The viewer’s label picker shows labels in use.
+- A task’s links to other apps stay private. Deleting a task removes its text and comments from the shared copy. People who already had access may have saved them.
 - You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
 - Viewers and editors are limited by the server. It cannot see what an editor writes, so someone with a changed app could rename the project or write in another member’s name.
 

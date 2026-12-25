@@ -77,18 +77,32 @@ impl Data {
         self.home(Shared::Project(row.parent.project_id()))
     }
 
-    /// Everyone in a shared project can use the labels that its owner has for every project.
-    fn homes_of_label(&self, owner: Uuid, scope: LabelScope) -> Option<Vec<Uuid>> {
+    /// An account label travels only with the live work that uses it.
+    fn homes_of_label(&self, id: Uuid, owner: Uuid, scope: LabelScope) -> Option<Vec<Uuid>> {
         let LabelScope::Project(project) = scope else {
-            let shared = self.spaces.iter().filter(|space| {
-                space.owner == owner && matches!(space.target, Some(Shared::Project(_)))
-            });
+            let projects: BTreeSet<_> = self
+                .assignments
+                .values()
+                .filter(|row| {
+                    row.label_id() == id
+                        && row.record().owner() == owner
+                        && !row.record().is_deleted()
+                })
+                .filter_map(|row| self.live_work(owner, row.scope()))
+                .map(|work| work.parent.project_id())
+                .collect();
             return Some(
-                shared
+                self.spaces
+                    .iter()
+                    .filter(|space| {
+                        space.owner == owner
+                            && match space.target {
+                                None => true,
+                                Some(Shared::Project(project)) => projects.contains(&project),
+                                Some(Shared::Goal(_)) => false,
+                            }
+                    })
                     .map(|space| space.id)
-                    .chain(self.spaces.iter().find_map(|space| {
-                        (space.target.is_none() && space.owner == owner).then_some(space.id)
-                    }))
                     .collect(),
             );
         };
@@ -140,7 +154,7 @@ impl Data {
             "view" => Self::one(self.home(Shared::Project(self.views.get(id)?.view.project_id()))),
             "label" => {
                 let label = self.labels.get(id)?;
-                self.homes_of_label(label.record().owner(), label.scope())
+                self.homes_of_label(id, label.record().owner(), label.scope())
             }
             "label_assignment" => {
                 Self::one(self.home_of_work(self.assignments.get(id)?.scope().item_id))
@@ -162,7 +176,7 @@ impl Data {
                 let Event { record, .. } = self.events.get(id)?;
                 Self::one(self.home_of_record(*record))
             }
-            "chat" | "inbox" => self
+            "chat" | "inbox" | "work_links" => self
                 .spaces
                 .iter()
                 .find(|space| space.target.is_none())
@@ -192,6 +206,40 @@ impl Data {
 }
 
 impl Store {
+    /// Tasks may arrive with app links from plaintext conversion. Before sharing, take those
+    /// references out of the task and save them under the owner's key.
+    pub fn separate_links(
+        &self,
+        account: Uuid,
+        removed: impl Iterator<Item = Uuid>,
+    ) -> DomainResult<()> {
+        self.write(|data| {
+            // An editor can delete a shared task without access to the owner's links.
+            // A move also leaves a marker, but the task still exists in another space.
+            for id in removed {
+                if !data.work.contains(id) {
+                    data.work_links.remove(id);
+                }
+            }
+            let ids: Vec<_> = data
+                .work
+                .values()
+                .filter(|row| row.record().owner() == account && !row.links.as_slice().is_empty())
+                .map(WorkRow::id)
+                .collect();
+            for id in ids {
+                if let Some(row) = data.work.edit(id) {
+                    let links = std::mem::take(&mut row.links);
+                    // A shared copy cannot overwrite the owner's private record.
+                    if !data.work_links.contains(id) {
+                        data.work_links.set(id, links);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// The spaces that the account can open now, and its open invitations.
     pub fn set_spaces(&self, spaces: Vec<Space>, invitations: Vec<Invitation>) {
         let mut data = self.lock();
@@ -250,6 +298,22 @@ impl Store {
 
     pub fn has(&self, kind: &str, id: Uuid) -> bool {
         self.read(|data| data.has(kind, id))
+    }
+
+    /// Recovery can run before normal placement. Never replay a private row into an old space.
+    pub fn may_reshare(&self, kind: &'static str, id: Uuid, space: Uuid) -> bool {
+        self.read(|data| {
+            let embedded_links = kind == "work"
+                && data
+                    .work
+                    .get(id)
+                    .is_some_and(|row| !row.links.as_slice().is_empty());
+            !embedded_links
+                && data
+                    .placed((kind, id))
+                    .spaces
+                    .is_some_and(|homes| homes.contains(&space))
+        })
     }
 
     /// `None` when the row is gone.
@@ -339,6 +403,22 @@ impl Store {
 }
 
 impl Data {
+    /// An owner keeps the deleted text privately. An editor can only send a removal.
+    /// Check this on placement, so owners can still read and move older shared copies.
+    fn deleted_owner(&self, kind: &str, id: Uuid) -> Option<Uuid> {
+        let record = match kind {
+            "work" => self.work.get(id)?.record(),
+            "field" => self.fields.get(id)?.record(),
+            "view" => self.views.get(id)?.record(),
+            "label" => self.labels.get(id)?.record(),
+            "label_assignment" => self.assignments.get(id)?.record(),
+            "comment" => self.work.get(self.comments.get(id)?.task)?.record(),
+            "activity" => self.work.get(self.events.get(id)?.record)?.record(),
+            _ => return None,
+        };
+        record.is_deleted().then_some(record.owner())
+    }
+
     fn placed(&self, (kind, id): (&'static str, Uuid)) -> Placed {
         // An editor may remove a dependency but not change it, and an attachment needs its file: a
         // deleted one leaves no trace.
@@ -358,6 +438,14 @@ impl Data {
             id,
             spaces: if gone {
                 Some(Vec::new())
+            } else if let Some(owner) = self.deleted_owner(kind, id) {
+                Some(
+                    self.spaces
+                        .iter()
+                        .filter(|space| space.target.is_none() && space.owner == owner)
+                        .map(|space| space.id)
+                        .collect(),
+                )
             } else {
                 self.homes(kind, id)
             },
