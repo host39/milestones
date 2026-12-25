@@ -876,6 +876,7 @@ export const memberSchema = z.strictObject({
   id: z.uuid(),
   name: z.string(),
   username: z.string().nullable(),
+  savedName: z.string().optional(),
   role,
   joined: z.boolean(),
   inherited: z.boolean(),
@@ -896,6 +897,8 @@ export const invitationSchema = z.strictObject({
   kind: z.enum(["goal", "project"]),
   title: z.string(),
   owner: z.string(),
+  ownerUsername: z.string().optional(),
+  savedName: z.string().optional(),
   role,
 }) satisfies z.ZodType<InvitationDto>;
 
@@ -955,6 +958,8 @@ export const notificationSchema = z.strictObject({
   id: record.id,
   kind: z.enum(["assigned", "mentioned", "commented"]),
   actor: z.string().nullable(),
+  actorUsername: z.string().optional(),
+  savedName: z.string().optional(),
   projectId: record.id,
   projectTitle: z.string(),
   taskId: record.id,

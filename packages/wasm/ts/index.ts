@@ -80,6 +80,7 @@ export type KeyCheck = {
   code: string;
   own: string;
   standing: "new" | "changed" | "accepted" | "verified";
+  contact?: { name: string; saved: string | null };
 };
 
 export type Problem = {
@@ -93,6 +94,7 @@ export type Problem = {
     | "UNFINISHED"
     | "TASKS_RECOVERED"
     | "TASKS_ORPHANED"
+    | "ASSIGNMENTS_PENDING"
     | "FILE_MISSING"
     | "WENT_BACK";
   target: { kind: "goal" | "project"; id: string } | null;

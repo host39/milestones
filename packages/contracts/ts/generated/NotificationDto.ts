@@ -5,7 +5,11 @@ export type NotificationDto = { id: string, kind: NotificationKindDto,
 /**
  * Who did it. Null when the account was deleted.
  */
-actor: string | null, projectId: string, projectTitle: string, 
+actor: string | null, actorUsername?: string, 
+/**
+ * Only on a device with a confirmed label for this person's sharing key.
+ */
+savedName?: string, projectId: string, projectTitle: string, 
 /**
  * The task or subtask.
  */

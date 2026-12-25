@@ -5,7 +5,7 @@ import {
   notificationSchema,
   notificationSettingsSchema,
 } from "@milestones/contracts";
-import { decode, planningResponse } from "@web/api/planning";
+import { decode, decodePeople, planningResponse } from "@web/api/planning";
 
 type Request = { owner: string; signal: AbortSignal };
 
@@ -20,7 +20,7 @@ export async function listNotifications(
 ) {
   const query = new URLSearchParams({ limit: String(page.limit), offset: String(page.offset) });
   if (page.unread) query.set("unread", "true");
-  return decode(await planningResponse(`${path}?${query}`, request), list);
+  return decodePeople(await planningResponse(`${path}?${query}`, request), list);
 }
 
 export async function markNotification(id: string, read: boolean, request: Request) {

@@ -27,9 +27,10 @@ impl Data {
         .filter(|record| !record.is_deleted())
     }
 
-    pub fn space_of(&self, target: Shared) -> Option<&Space> {
-        let mut spaces = self.spaces.iter();
-        spaces.find(|space| space.target == Some(target))
+    pub fn space_of(&self, owner: Uuid, target: Shared) -> Option<&Space> {
+        self.spaces
+            .iter()
+            .find(|space| space.owner == owner && space.target == Some(target))
     }
 
     /// The owner of a live goal or project, and what the account may do with it.
@@ -38,8 +39,8 @@ impl Data {
         if owner == account {
             return Some((owner, Role::Owner));
         }
-        let space = self.space_of(target)?;
-        (space.account == account && space.owner == owner).then_some((owner, space.role))
+        let space = self.space_of(owner, target)?;
+        (space.account == account).then_some((owner, space.role))
     }
 
     pub fn role(&self, account: Uuid, target: Shared) -> Option<Role> {
@@ -75,7 +76,9 @@ impl Data {
     }
 
     pub fn people_in(&self, target: Shared) -> &[Member] {
-        self.space_of(target).map_or(&[], |space| &space.members)
+        self.target_record(target)
+            .and_then(|record| self.space_of(record.owner(), target))
+            .map_or(&[], |space| &space.members)
     }
 }
 
@@ -97,6 +100,9 @@ impl ShareRepository for Store {
                 .filter_map(|space| {
                     let target = space.target?;
                     let (owner, role) = data.access(account, target)?;
+                    if owner != space.owner {
+                        return None;
+                    }
                     Some(SharedItem {
                         target,
                         owner,
@@ -107,8 +113,11 @@ impl ShareRepository for Store {
         }))
     }
 
-    async fn members(&self, _owner: Uuid, target: Shared) -> DomainResult<Vec<Member>> {
-        Ok(self.read(|data| data.people_in(target).to_vec()))
+    async fn members(&self, owner: Uuid, target: Shared) -> DomainResult<Vec<Member>> {
+        Ok(self.read(|data| {
+            data.space_of(owner, target)
+                .map_or_else(Vec::new, |space| space.members.clone())
+        }))
     }
 
     async fn invite(
@@ -144,5 +153,37 @@ impl ShareRepository for Store {
 
     async fn decline(&self, _account: Uuid, _invitation: Uuid) -> DomainResult<bool> {
         unavailable()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_space_lookup_uses_the_record_owner_as_well_as_its_target() {
+        let owner = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let target = Shared::Project(Uuid::from_u128(3));
+        let space = |owner, id| Space {
+            id,
+            account: owner,
+            owner,
+            role: Role::Owner,
+            target: Some(target),
+            members: Vec::new(),
+        };
+        let data = Data {
+            spaces: vec![
+                space(other, Uuid::from_u128(4)),
+                space(owner, Uuid::from_u128(5)),
+            ],
+            ..Data::default()
+        };
+        assert_eq!(
+            data.space_of(owner, target).expect("ours").id,
+            Uuid::from_u128(5)
+        );
+        assert!(data.space_of(Uuid::from_u128(6), target).is_none());
     }
 }

@@ -53,7 +53,7 @@ A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](h
 - Account-wide labels assigned to live work in a shared project are copied into its space. Project labels stay in their project. Links to other apps and deleted task text stay outside the shared projection. A dependency can appear in the shared spaces it touches. Access to an endpoint still depends on access to its project.
 - The server enforces roles by kind of record: a viewer reads, an editor changes tasks, comments, files, status updates and label assignments, and only the owner adds or removes goals, projects, fields, views and labels. Work changes the revision of its project, so an editor may update the sealed project record. The server cannot see if that update also renames the project, and a member's device cannot tell who sealed a record. The app refuses such an edit, but an editor with a changed app could make it.
 - A device takes from a shared space only what belongs there: records of the owner that hang on the shared goal or project. Everything else is reported and never replaces a record from another space.
-- Names come from the server. It looks up people in the account's sharing context. A comment stays with its project when its author leaves, and the app can show a generic author when it has no display name.
+- Current names and usernames come from the server within the account’s sharing context. The device keeps confirmed names in its private encrypted inbox and displays them when it can match the active sharing key. A comment stays with its project when its author leaves, and the app can show a generic author when it has no display name.
 - Encrypted accounts share only with encrypted accounts.
 
 ### Where Each Feature Runs
@@ -136,7 +136,7 @@ The server decides what a device gets to read, so a device checks each answer th
 | The account is not encrypted | asks the person first. The browser and the phone remember encrypted accounts after signing out, by ID and by the name typed at sign-in, so another account under that name is noticed too. Nothing is sent in plaintext while the account is locked |
 | An older vault, an older or missing list of accepted keys, or another sharing key under a replaced key | checks against what this device remembers. A new device lacks that history |
 | Somebody is in a shared goal or project | gives them the key only if a device of the owner let them in. The group is signed by the owner's devices and says who that is |
-| A shared space is for another goal or project | compares it with the records in the space. A space of somebody else that names something private, or something that is in another space, is closed. An own space ends |
+| A shared space is for another goal or project | checks the owner and target against the open group and uses the record owner when routing changes. A direct invitation needs its target in the group before a second member gets a key |
 | The account's own space belongs to somebody else | stops |
 | A record under a replaced key, after everything was sealed again | refuses it |
 | Fewer or older records than before | compares the space’s history ID and position with the saved copy. When an installation is restored, each space records the previous history ID and the position in the backup, then gets a fresh ID. A device on that previous history may resend missing private work before other edits arrive. When the histories diverge it reads the restored space from the beginning and preserves the older encrypted copy for recovery. The notice asks the person to check the result |
@@ -147,7 +147,7 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 | --- | --- | --- |
 | After unlocking, a server that changed its answer to "not encrypted" got everything in plaintext | High | the first row above |
 | A server could seat a person whose key the owner had accepted earlier in any shared project | High | the device verifies the group state as described above. Pending invitations and a device's locally saved trust still need separate checks |
-| A server could point a shared space at a private project, which was then sealed for the people of that space | High | the fourth row |
+| A server could point a shared space at a private project, which was then sealed for the people of that space | High | Partly addressed by the fourth row. [Issue 290](https://github.com/host39/milestones/issues/290) remains open |
 | A replaced key could still make records that every device accepted | Medium | the sixth row |
 | An older list of accepted keys was taken after a restart, and a missing one started over | Medium | the second row |
 | After a key was replaced, whoever had the old one could bring a sharing key and accepted people of their own, together with the server | Medium | Partly addressed on devices with saved history. [Issue 301](https://github.com/host39/milestones/issues/301) remains open |
@@ -156,6 +156,7 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 
 What stays possible:
 
+- A new device lacks a private record of which goal or project the owner chose for each group and which groups ended. The group identifies its manager. Its records alone cannot establish the owner's original choice. Older groups need an owner-confirmed recovery path before the app can require that record everywhere.
 - A browser that never saw the account trusts the server about it. With a sign-in through an identity provider or a reverse proxy, the server alone says which account that is. The same holds for a phone that never saw it.
 - After a restart, a device takes records under a former key of a shared space again, until it has read the space once.
 - A server that hides one shared project can offer another space of the same owner in its place, when somebody in that space made a copy of the project. To the device it looks like a project that was shared again.

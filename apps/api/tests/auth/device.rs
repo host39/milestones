@@ -143,6 +143,13 @@ async fn run(session: Session, me: Me, mut questions: mpsc::UnboundedReceiver<Qu
     }
 }
 
+/// The test user confirms exactly the account, code and names the device showed.
+pub fn confirm_contact(call: &mut Call, key: &Value) {
+    let answer = json!([key["account"], key["code"], key["contact"]]);
+    call.headers
+        .push(("x-confirmed-contact".to_owned(), answer.to_string()));
+}
+
 async fn trust_new_people(device: &Engine<Session>) -> bool {
     let mut changed = false;
     for problem in device.problems().await {
@@ -157,14 +164,14 @@ async fn trust_new_people(device: &Engine<Session>) -> bool {
 }
 
 /// Accepts the key of whoever a request meets for the first time.
-async fn trusting(device: &Engine<Session>, call: Call) -> Reply {
+async fn trusting(device: &Engine<Session>, mut call: Call) -> Reply {
     let reply = device.request(call.clone()).await;
     // Only the invitation list opens pending titles.
     if call.method == "GET" && call.path == "/api/v1/invitations" && trust_new_people(device).await
     {
         return device.request(call).await;
     }
-    if reply.code() != Some("KEY_NEW") {
+    if !matches!(reply.code(), Some("KEY_NEW" | "KEY_CONFIRM")) {
         return reply;
     }
     let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
@@ -172,8 +179,11 @@ async fn trusting(device: &Engine<Session>, call: Call) -> Reply {
     let account = key["account"].as_str().expect("account");
     let account = account.parse().expect("account ID");
     let code = key["code"].as_str().expect("code");
-    let accepted: Result<(), Fault> = device.accept_key(account, code, true).await;
-    accepted.expect("the key is accepted");
+    if reply.code() == Some("KEY_NEW") {
+        let accepted: Result<(), Fault> = device.accept_key(account, code, true).await;
+        accepted.expect("the key is accepted");
+    }
+    confirm_contact(&mut call, key);
     device.request(call).await
 }
 

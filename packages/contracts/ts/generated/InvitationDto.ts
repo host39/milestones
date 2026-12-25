@@ -9,4 +9,8 @@ export type InvitationDto = { id: string, kind: SharedKindDto, title: string,
 /**
  * The display name of the owner.
  */
-owner: string, role: RoleDto, };
+owner: string, ownerUsername?: string, 
+/**
+ * Only on a device with a confirmed label for the owner's sharing key.
+ */
+savedName?: string, role: RoleDto, };

@@ -40,6 +40,8 @@ pub fn vault_code(error: &VaultError) -> &'static str {
 fn key_code(check: &KeyCheck) -> &'static str {
     if check.standing == "changed" {
         "KEY_CHANGED"
+    } else if check.is_accepted() {
+        "KEY_CONFIRM"
     } else {
         "KEY_NEW"
     }

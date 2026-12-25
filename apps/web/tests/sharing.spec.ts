@@ -256,6 +256,54 @@ test("ambiguous shared IDs neither replace private roles nor hide other projects
   await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
 });
 
+test("a known key under a different name waits for the owner's confirmation", async ({ page }) => {
+  await setup(page, "table");
+  let attempts = 0;
+  const code = "12345 67890 12345 67890 12345 67890";
+  await page.route(`${projectPath}/members`, (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill(list([member(casey, "Casey Chen", "owner")]));
+    attempts++;
+    expect(route.request().postDataJSON().account).toBe("robin");
+    const key = {
+      account: robin,
+      code,
+      own: "11111 22222 33333 44444 55555 66666",
+      standing: "verified",
+      contact: { name: "robin", saved: "morgan" },
+    };
+    return route.fulfill({
+      status: 409,
+      json: { error: "Check who will have access.", code: "KEY_CONFIRM", details: { key } },
+    });
+  });
+  await page.goto(table);
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Share Lisbon" });
+  await expect(dialog.getByText("@casey")).toBeVisible();
+  await dialog.getByLabel("Invite by Username or Email").fill("robin");
+  await dialog.getByRole("button", { name: "Invite" }).click();
+  await expect(dialog.getByText("Saved as morgan")).toBeVisible();
+  await expect(dialog.getByText(code)).toBeVisible();
+  await expect(dialog.getByText(robin)).toBeVisible();
+  await expect(dialog.getByLabel("Invite by Username or Email")).toBeDisabled();
+  await expect(dialog.getByLabel("What they can do")).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toContainText("differs");
+  await dialog.getByRole("button", { name: "Confirm and Continue" }).click();
+  await expect(dialog.getByLabel("We Compared the Codes")).toBeFocused();
+  await dialog.getByRole("button", { name: "Not Now" }).click();
+  await expect(dialog.getByText(code)).toHaveCount(0);
+  expect(attempts).toBe(1);
+
+  // This fixture has no unlocked device. Even on confirmation never send the
+  // sealed name or a retry to the ordinary server.
+  await dialog.getByRole("button", { name: "Invite" }).click();
+  await dialog.getByLabel("We Compared the Codes").check();
+  await dialog.getByRole("button", { name: "Confirm and Continue" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm the change");
+  expect(attempts).toBe(2);
+});
+
 test("the owner invites, changes and removes people", async ({ page }) => {
   await setup(page, "table");
   let members = [member(casey, "Casey Chen", "owner")];
@@ -359,7 +407,15 @@ test("the owner removes inherited and direct project access separately", async (
 
 test("an invitation is joined or declined on Home", async ({ page }) => {
   const open: InvitationDto[] = [
-    { id: robin, kind: "goal", title: "Garden", owner: "Robin Diaz", role: "editor" },
+    {
+      id: robin,
+      kind: "goal",
+      title: "Garden",
+      owner: "Robin Diaz",
+      ownerUsername: "robin",
+      savedName: "Local-only name",
+      role: "editor",
+    },
     { id: companion.id, kind: "project", title: "Attic", owner: "Robin Diaz", role: "viewer" },
   ];
   const data: SharedDto = { goals: [], projects: [], unavailable: [] };
@@ -381,9 +437,13 @@ test("an invitation is joined or declined on Home", async ({ page }) => {
     return route.fulfill({ status: 204 });
   });
   await page.goto("/#/");
+  await expect(page.getByRole("button", { name: "Casey Chen menu" })).toBeVisible({
+    timeout: 15_000,
+  });
   const invitations = page.getByRole("region", { name: "Invitations" });
   const garden = invitations.getByRole("listitem").filter({ hasText: "Garden" });
-  await expect(garden).toContainText("Robin Diaz shares the goal Garden with you to edit");
+  await expect(garden).toContainText("Robin Diaz @robin shares the goal Garden with you to edit");
+  await expect(garden).not.toContainText("Local-only name");
   await garden.getByRole("button", { name: "Join" }).click();
   await expect(garden).toHaveCount(0);
   await expect(page.locator(".home-goals").getByText("Garden")).toBeVisible();
@@ -624,6 +684,7 @@ test("the inbox lists what happened, keeps what is read and mutes a project", as
     id: "01994860-38b2-7123-8316-78234be12250",
     kind: "assigned",
     actor: "Robin Diaz",
+    actorUsername: "robin",
     projectId: project.id,
     projectTitle: project.title,
     taskId: task.id,
@@ -667,7 +728,7 @@ test("the inbox lists what happened, keeps what is read and mutes a project", as
   await page.getByRole("button", { name: "Inbox 2" }).click();
   const inbox = page.getByRole("dialog", { name: "Inbox" });
   const rows = inbox.getByRole("list", { name: "Notifications" }).getByRole("listitem");
-  await expect(rows.nth(0)).toContainText(`Robin Diaz assigned you to ${task.title}`);
+  await expect(rows.nth(0)).toContainText(`Robin Diaz @robin assigned you to ${task.title}`);
   await expect(rows.nth(1)).toContainText(`Someone commented on ${task.title}`);
   await rows
     .nth(0)

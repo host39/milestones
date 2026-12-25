@@ -13,11 +13,15 @@ const keyDetails = z.object({
     code: z.string(),
     own: z.string(),
     standing: z.enum(["new", "changed", "accepted", "verified"]),
+    contact: z.object({ name: z.string(), saved: z.string().nullable() }),
   }),
 });
 
 function keyOf(error: unknown): KeyCheck | undefined {
-  if (!(error instanceof ApiError) || !["KEY_NEW", "KEY_CHANGED"].includes(error.code ?? ""))
+  if (
+    !(error instanceof ApiError) ||
+    !["KEY_NEW", "KEY_CHANGED", "KEY_CONFIRM"].includes(error.code ?? "")
+  )
     return;
   return keyDetails.safeParse(error.details).data?.key;
 }
@@ -27,7 +31,16 @@ export function explainKey(error: unknown) {
   return keyOf(error) && "";
 }
 
-type Operation = (signal: AbortSignal) => Promise<unknown>;
+type Operation = (signal: AbortSignal, confirmedContact?: string) => Promise<unknown>;
+type Confirmation = { check: KeyCheck; verified: boolean };
+
+async function confirm({ check, verified }: Confirmation) {
+  const { account, code, standing, contact } = check;
+  if (standing === "new" || standing === "changed" || (standing === "accepted" && verified))
+    await call("acceptKey", account, code, verified);
+  return JSON.stringify([account, code, contact]);
+}
+
 type Prompt = {
   check: KeyCheck;
   action?: string;
@@ -39,26 +52,24 @@ type Prompt = {
 /** Repeats a change of who can read something after the person accepted the other one's key. */
 export function useKeyCheck(change: (operation: Operation) => Promise<boolean>) {
   const [pending, setPending] = useState<Prompt>();
-  async function run(name: string, operation: Operation, done?: () => void) {
+  async function run(
+    name: string,
+    operation: Operation,
+    done?: () => void,
+    confirmation?: Confirmation
+  ) {
     setPending(undefined);
     const saved = await change(async (signal) => {
       try {
-        await operation(signal);
+        const answer = confirmation && (await confirm(confirmation));
+        if (!signal.aborted) await operation(signal, answer);
       } catch (error) {
         const check = keyOf(error);
         if (check)
           setPending({
             check,
             name,
-            accept: (verified) =>
-              void run(
-                name,
-                async (signal) => {
-                  await call("acceptKey", check.account, check.code, verified);
-                  await operation(signal);
-                },
-                done
-              ),
+            accept: (verified) => void run(name, operation, done, { check, verified }),
             cancel: () => setPending(undefined),
           });
         throw error;
@@ -78,6 +89,10 @@ export function KeyPrompt({
   cancel,
   busy,
 }: Prompt & { busy: boolean }) {
+  const saved = check.contact?.saved;
+  const differs = Boolean(saved && saved !== check.contact?.name);
+  const missing =
+    check.contact && !saved && (check.standing === "verified" || check.standing === "accepted");
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     accept(new FormData(event.currentTarget).has("verified"));
@@ -85,10 +100,38 @@ export function KeyPrompt({
   return (
     <form className="key-prompt" onSubmit={submit}>
       <strong dir="auto">Check the Key of {name}</strong>
+      {check.contact && (
+        <>
+          {saved && (
+            <p>
+              Saved as <bdi>{saved}</bdi>
+            </p>
+          )}
+          {check.contact.name !== name && (
+            <p>
+              Account name <bdi>{check.contact.name}</bdi>
+            </p>
+          )}
+          <p>
+            Account ID <bdi>{check.account}</bdi>
+          </p>
+          {differs && (
+            <p role="alert">
+              This name differs from the one you saved. Check the code with the person you intended.
+            </p>
+          )}
+          {missing && (
+            <p role="alert">
+              You accepted this key before, but no name was saved. Check the code with the person
+              you intended.
+            </p>
+          )}
+        </>
+      )}
       <p>
         {check.standing === "changed"
           ? "This key is new. That happens when somebody replaces their key, and also when somebody else pretends to be them. Compare the codes before you go on."
-          : "Compare the codes in person or on a call. If they match, only the two of you can read what you share."}
+          : "Compare these codes in person or on a call to check who will have access."}
       </p>
       <dl className="key-codes">
         <div>
@@ -101,12 +144,16 @@ export function KeyPrompt({
         </div>
       </dl>
       <label className="check-row">
-        <input type="checkbox" name="verified" required={check.standing === "changed"} />
+        <input
+          type="checkbox"
+          name="verified"
+          required={check.standing === "changed" || differs || missing}
+        />
         We Compared the Codes
       </label>
       <div className="key-actions">
         <button type="submit" className="primary" disabled={busy}>
-          {action ?? "Accept Key"}
+          {action ?? (check.contact ? "Confirm and Continue" : "Accept Key")}
         </button>
         <button type="button" className="control" disabled={busy} onClick={cancel}>
           Not Now
@@ -118,6 +165,7 @@ export function KeyPrompt({
 
 function describe({ code, count, name, target, title }: Problem) {
   const place = target ? `a shared ${target.kind}` : "your data";
+  const named = title ? `“${title}”` : place;
   switch (code) {
     case "UNREADABLE":
       return `${count === 1 ? "1 record" : `${count} records`} in ${place} can’t be opened with your key`;
@@ -130,16 +178,20 @@ function describe({ code, count, name, target, title }: Problem) {
     case "KEY_CHANGED":
       return `The key of ${name} changed. Check it to go on sharing with them`;
     case "MEMBER_NEW":
-      return `The server says that ${name} may open ${title ? `“${title}”` : place}, but no device of yours let them in. If you didn’t either, remove them there`;
+      return `The server says that ${name} may open ${named}, but no device of yours let them in. If you didn’t either, remove them there`;
     case "TASKS_RECOVERED":
       return `An interrupted deletion left ${count === 1 ? "one task" : `${count} tasks`}. Find them in the private archived project “Recovered tasks”`;
     case "TASKS_ORPHANED":
       return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Recover them before making a full backup or turning encryption off`;
+    case "ASSIGNMENTS_PENDING":
+      return `Couldn’t remove former members from ${count === 1 ? "1 task" : `${count} tasks`} in ${named}. Assignments do not grant access`;
     case "WENT_BACK":
       return "The server’s history changed, as after a backup restore. Check your tasks, files and sharing before clearing this device’s saved records. Some changes may need manual recovery";
     case "FILE_MISSING":
       return `“${title}” is missing from the restored records. This device kept the attachment details. If you still need the file, attach the original again. Remove the missing attachment if it’s still listed`;
     case "UNFINISHED":
+      if (name && target)
+        return `The sharing key for ${named} hasn’t been updated. ${name} has an invalid key. Check People to remove them or refresh to try again`;
       return "A change to who can read something isn’t finished yet. Refresh to try again";
   }
 }

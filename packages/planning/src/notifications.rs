@@ -1,14 +1,14 @@
 //! What the caller is told about shared work, and what they turned off.
 
-use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
+use axum::{Extension, Json};
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, MarkNotificationRequest, NotificationDto,
     NotificationKindDto, NotificationSettingsDto,
 };
-use milestones_core::{DomainError, DomainResult, NotificationKind, NotificationSettings};
+use milestones_core::{DomainError, DomainResult, NotificationKind, NotificationSettings, Shared};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::Deserialize;
 use utoipa_axum::router::OpenApiRouter;
@@ -17,6 +17,7 @@ use utoipa_axum::routes;
 use crate::Planning;
 use crate::check_expected_owner;
 use crate::input::{Page, ResourceId, record_id};
+use crate::sharing::SavedNames;
 
 const MAX_MUTED: usize = 1000;
 
@@ -54,6 +55,7 @@ struct Filter {
 async fn list(
     State(state): State<Planning>,
     caller: Caller,
+    saved: Option<Extension<SavedNames>>,
     query: Result<Query<Filter>, QueryRejection>,
 ) -> Result<Json<ListResponse<NotificationDto>>, HttpError> {
     let Query(query) = query.map_err(|_| {
@@ -70,7 +72,7 @@ async fn list(
         .await?;
     let names = state
         .people
-        .names(found.items.iter().map(|item| item.actor))
+        .known(found.items.iter().map(|item| item.actor))
         .await?;
     let items = found
         .items
@@ -82,7 +84,12 @@ async fn list(
                 NotificationKind::Mentioned => NotificationKindDto::Mentioned,
                 NotificationKind::Commented => NotificationKindDto::Commented,
             },
-            actor: names.get(&item.actor).cloned(),
+            actor: names.get(&item.actor).map(|person| person.name.clone()),
+            actor_username: names.get(&item.actor).map(|person| person.username.clone()),
+            saved_name: saved
+                .as_ref()
+                .and_then(|names| names.get(&(Shared::Project(item.project), item.actor)))
+                .cloned(),
             project_id: item.project.to_string(),
             project_title: item.project_title,
             task_id: item.work.to_string(),

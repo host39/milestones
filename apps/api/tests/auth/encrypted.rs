@@ -185,12 +185,21 @@ async fn try_ask(engine: &Engine<Line>, method: &str, path: &str, tag: &str, bod
     } else {
         Payload::Json(body.to_string())
     };
-    let call = Call {
+    let mut call = Call {
         method: method.to_owned(),
         path: path.to_owned(),
         headers,
         payload,
     };
+    if method != "POST" || !(path.ends_with("/members") || path.ends_with("/accept")) {
+        return engine.request(call).await;
+    }
+    let reply = engine.request(call.clone()).await;
+    if reply.code() != Some("KEY_CONFIRM") {
+        return reply;
+    }
+    let body: Value = serde_json::from_slice(&reply.body).expect("key prompt");
+    crate::device::confirm_contact(&mut call, &body["details"]["key"]);
     engine.request(call).await
 }
 
@@ -699,10 +708,15 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     ask(&owner, "POST", &members, "", invite).await;
 
     // The invitation has no title before the member accepts the key of the owner.
+    let pending = get(&owner, &members).await;
+    assert_eq!(pending["items"][1]["savedName"], "root");
+    assert_eq!(pending["items"][1]["username"], Value::Null);
     member.sync().await.expect("sync");
     let open = get(&member, "/api/v1/invitations").await;
     assert_eq!(open["items"][0]["title"], "An encrypted goal");
     assert_eq!(open["items"][0]["owner"], "gardener");
+    assert_eq!(open["items"][0]["ownerUsername"], "gardener");
+    assert!(open["items"][0].get("savedName").is_none());
     assert_eq!(member.problems().await[0].code, "KEY_NEW");
     member
         .accept_key(us, &theirs.code, false)
@@ -727,6 +741,9 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     .await;
 
     // The member reads, downloads and writes, and sees nothing else.
+    let people = get(&member, &members).await;
+    assert_eq!(people["items"][0]["savedName"], "gardener");
+    assert_eq!(people["items"][0]["username"], "gardener");
     assert_eq!(titles(&member, &tasks).await, ["Dig"]);
     assert_eq!(member.download(&file).await.expect("file").bytes, b"North");
     let revision = data(
@@ -739,6 +756,15 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
         .upload(&list, "Notes.txt", "text/plain", b"Wet")
         .await;
     assert_eq!(own.status, 201);
+    let comments = format!("{tasks}/{}/comments", data(&task, "id"));
+    ask(
+        &member,
+        "POST",
+        &comments,
+        "",
+        json!({"body":"@gardener please check"}),
+    )
+    .await;
     let diary = format!("{PROJECTS}/{outside}");
     assert_eq!(
         try_ask(&member, "GET", &diary, "", Value::Null)
@@ -748,6 +774,11 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     );
     owner.sync().await.expect("sync");
     assert_eq!(titles(&owner, &tasks).await, ["Dig", "Water"]);
+    let notices = get(&owner, "/api/v1/notifications").await;
+    let notice = &notices["items"][0];
+    assert_eq!(notice["actor"], root["data"]["user"]["displayName"]);
+    assert_eq!(notice["actorUsername"], "root");
+    assert_eq!(notice["savedName"], "root");
     let spaces = "SELECT id::text FROM sealed_spaces WHERE owner_id=$1 AND kind='project'";
     let space: String = sqlx::query_scalar(spaces)
         .bind(us)
@@ -814,7 +845,8 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
-    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let device = line(&router, &user, false);
+    let (owner, keys) = start(&device, &user).await;
     let private = create(&owner, PROJECTS, json!({"title":"Diary"})).await;
     let tasks = format!("{PROJECTS}/{private}/tasks");
     let secret = ask(&owner, "POST", &tasks, "1", json!({"title":"Secret"})).await;
@@ -898,6 +930,51 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     assert_eq!((problems[0].code, problems[0].count), ("UNREADABLE", 4));
     // Everything else goes on.
     ask(&owner, "POST", &shared_tasks, "2", json!({"title":"Water"})).await;
+
+    // An assignment to a stranger that cannot be removed automatically. Even a new device
+    // can still open the private project and remove this editor.
+    let mut exhausted = open(group.keys(), &space, dig).expect("opens");
+    exhausted["item"]["record"]["revision"] = json!(i64::MAX);
+    exhausted["item"]["assignees"] = json!([uuid::Uuid::now_v7()]);
+    let id = dig["id"].as_str().expect("task");
+    let version = dig["version"].as_i64().expect("version") + 1;
+    let content = seal(group.keys(), &space, "work", id, version, &exhausted);
+    let changes = json!([{"spaceId":space,"kind":"work","id":id,"version":version,
+        "content":content,"fileId":null}]);
+    let saved = editor.save(changes).await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+    let known = Engine::open(
+        device,
+        me(&user),
+        keys.clone(),
+        Some(owner.seen().await.expect("seen")),
+    )
+    .await
+    .expect("known device");
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("new device");
+    for engine in [&known, &fresh] {
+        assert_eq!(titles(engine, &tasks).await, ["Secret"]);
+        assert!(
+            engine
+                .problems()
+                .await
+                .iter()
+                .any(|problem| problem.code == "ASSIGNMENTS_PENDING" && problem.count == 1)
+        );
+    }
+    ask(
+        &fresh,
+        "DELETE",
+        &format!("{members}/{them}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    fresh.sync().await.expect("sync");
+    assert_eq!(titles(&fresh, &tasks).await, ["Secret"]);
+    assert_eq!(titles(&fresh, &shared_tasks).await, ["Dig", "Water"]);
 }
 
 /// Sharing stops after every single request, and any later synchronization finishes it.
@@ -929,19 +1006,34 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
     ask(&owner, "POST", &tasks, "1", json!({"title":"Dig"})).await;
     let members = format!("/api/v1/goals/{goal}/members");
     for (name, (engine, _)) in ["root", "observer"].iter().zip(&people) {
-        for limit in 0.. {
+        let invite = json!({"account":name,"role":"viewer"});
+        let mut call = Call {
+            method: "POST".to_owned(),
+            path: members.clone(),
+            headers: Vec::new(),
+            payload: Payload::Json(invite.to_string()),
+        };
+        let mut limit = 0;
+        loop {
             line.left.set(Some(limit));
-            let invite = json!({"account":name,"role":"viewer"});
-            let reply = try_ask(&owner, "POST", &members, "", invite).await;
+            let reply = owner.request(call.clone()).await;
             let is_done = line.left.get() != Some(0);
             line.left.set(None);
             owner.sync().await.expect("sync");
             assert!(owner.problems().await.is_empty());
             assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
+            if reply.code() == Some("KEY_CONFIRM") {
+                // Retry the same interrupted write. Confirm again once the saved name arrives.
+                let body: Value = serde_json::from_slice(&reply.body).expect("key prompt");
+                call.headers.clear();
+                crate::device::confirm_contact(&mut call, &body["details"]["key"]);
+                continue;
+            }
             if is_done {
                 assert!(reply.is_success() || reply.code() == Some("ALREADY_MEMBER"));
                 break;
             }
+            limit += 1;
         }
         engine.sync().await.expect("sync");
         let open = get(engine, "/api/v1/invitations").await;

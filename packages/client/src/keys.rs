@@ -28,6 +28,15 @@ pub struct KeyCheck {
     pub own: String,
     /// `new`, `changed`, `accepted` or `verified`.
     pub standing: &'static str,
+    /// The name being confirmed and what this account previously called this key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) contact: Option<Box<ContactName>>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct ContactName {
+    pub name: String,
+    pub saved: Option<String>,
 }
 
 impl KeyCheck {
@@ -210,6 +219,7 @@ impl Circle {
         };
         let check = KeyCheck {
             account,
+            contact: None,
             code: key.code(&name)?,
             own: self.identity.public().code(self.identity.account())?,
             standing: match self.trust.familiarity(&name, &key)? {
@@ -234,7 +244,8 @@ impl Circle {
             .epoch(&group)
             .map_or_else(String::new, |epoch| format!("?from={epoch}"));
         let state: GroupState = api.get(format!("{GROUPS}/{group}{from}")).await?;
-        let opened = self.identity.open_group(&mut self.trust, &group, &state)?;
+        let mut trust = self.trust.clone();
+        let opened = self.identity.open_group(&mut trust, &group, &state)?;
         // The server says whose space it is. The group says who decides about its key.
         let managers: HashSet<&str> = opened
             .header()
@@ -246,6 +257,7 @@ impl Circle {
         if managers != HashSet::from([owner.to_string().as_str()]) {
             return Err(VaultError::Seal.into());
         }
+        self.trust = trust;
         Ok(opened)
     }
 }

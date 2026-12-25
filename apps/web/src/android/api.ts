@@ -380,6 +380,7 @@ const problem = z.object({
     "UNFINISHED",
     "TASKS_RECOVERED",
     "TASKS_ORPHANED",
+    "ASSIGNMENTS_PENDING",
     "FILE_MISSING",
     "WENT_BACK",
   ]),

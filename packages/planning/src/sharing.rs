@@ -1,10 +1,13 @@
 //! Who is in a goal or project, the caller's invitations, and what others share with the caller.
 //! Members then use the ordinary goal, project and task routes (`routes/access.rs`).
 
-use axum::Json;
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
+use axum::{Extension, Json};
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, InvitationDto, InviteMemberRequest, ListResponse, MemberDto,
     MemberRoleRequest, RoleDto, SharedDto, SharedGoalDto, SharedKindDto, SharedProjectDto,
@@ -22,6 +25,9 @@ use crate::{check_expected_owner, goals, projects};
 
 /// Shown for an account that was deleted while the request ran.
 const UNKNOWN: &str = "Unknown";
+
+/// Private labels for one read on the unlocked device. Server requests have no such extension.
+pub type SavedNames = Arc<HashMap<(Shared, Uuid), String>>;
 
 pub fn router() -> OpenApiRouter<Planning> {
     OpenApiRouter::new()
@@ -63,6 +69,7 @@ async fn members(
     state: &Planning,
     caller: Caller,
     target: Shared,
+    saved: Option<Extension<SavedNames>>,
 ) -> Result<Json<ListResponse<MemberDto>>, HttpError> {
     let members = state.sharing.members(caller.user_id, target).await?;
     let people = state
@@ -74,6 +81,10 @@ async fn members(
         .map(|member| (people.get(&member.account), member))
         .map(|(person, member)| MemberDto {
             id: member.account.to_string(),
+            saved_name: saved
+                .as_ref()
+                .and_then(|names| names.get(&(target, member.account)))
+                .cloned(),
             username: person
                 .filter(|_| member.invited_as.is_none())
                 .map(|person| person.username.clone()),
@@ -165,8 +176,9 @@ macro_rules! member_routes {
             State(state): State<Planning>,
             caller: Caller,
             ResourceId(id): ResourceId,
+            saved: Option<Extension<SavedNames>>,
         ) -> Result<Json<ListResponse<MemberDto>>, HttpError> {
-            members(&state, caller, $target(id)).await
+            members(&state, caller, $target(id), saved).await
         }
 
         /// Invites an account, which gets access once it accepts.
@@ -278,11 +290,12 @@ member_routes!(
 async fn invitations(
     State(state): State<Planning>,
     caller: Caller,
+    saved: Option<Extension<SavedNames>>,
 ) -> Result<Json<ListResponse<InvitationDto>>, HttpError> {
     let open = state.sharing.invitations(caller.user_id).await?;
     let names = state
         .people
-        .names(open.iter().map(|invitation| invitation.owner))
+        .known(open.iter().map(|invitation| invitation.owner))
         .await?;
     let items = open
         .into_iter()
@@ -295,8 +308,15 @@ async fn invitations(
             title: invitation.title,
             owner: names
                 .get(&invitation.owner)
-                .map_or(UNKNOWN, String::as_str)
+                .map_or(UNKNOWN, |person| person.name.as_str())
                 .to_owned(),
+            owner_username: names
+                .get(&invitation.owner)
+                .map(|person| person.username.clone()),
+            saved_name: saved
+                .as_ref()
+                .and_then(|names| names.get(&(invitation.target, invitation.owner)))
+                .cloned(),
             role: role_dto(invitation.role),
         })
         .collect();

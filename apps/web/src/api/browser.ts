@@ -7,6 +7,8 @@ export type BrowserOptions = {
   body?: object | string;
   ifMatch?: string;
   fieldRevision?: string;
+  /** Local to the unlocked device. Only the engine can check this invitation. */
+  confirmedContact?: string;
   signal?: AbortSignal;
   owner?: string;
   timeoutMs?: number;
@@ -17,6 +19,12 @@ export type Device = (path: string, options: BrowserOptions) => Promise<Response
 
 let device: Device | undefined;
 let refused: (() => void) | undefined;
+const local = new WeakSet<Response>();
+
+/** Use the source of this reply, even if the account changed while it was loading. */
+export function answeredLocally(response: Response) {
+  return local.has(response);
+}
 
 /** Lets an unlocked encrypted account answer its own planning requests. */
 export function answerWith(next: Device | undefined) {
@@ -35,7 +43,12 @@ export function onEncrypted(listener: (() => void) | undefined) {
 
 export async function browserFetch(path: string, options: BrowserOptions = {}) {
   const answer = device?.(path, options);
-  if (answer) return answer;
+  if (answer) {
+    const response = await answer;
+    local.add(response);
+    return response;
+  }
+  if (options.confirmedContact) throw new Error("Unlock the account to confirm this invitation.");
   const response = await serverFetch(path, options);
   if (response.status === 409 && refused && !device) {
     const body: unknown = await response

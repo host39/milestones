@@ -103,7 +103,20 @@ export function Inbox({
             <li key={item.id} data-unread={!item.read}>
               <span>
                 <span>
-                  {item.actor ?? "Someone"} {verbs[item.kind]}{" "}
+                  <bdi>{item.actor ?? "Someone"}</bdi>
+                  {item.actor && item.actorUsername && (
+                    <>
+                      {" "}
+                      <bdi>@{item.actorUsername}</bdi>
+                    </>
+                  )}
+                  {item.actor && item.savedName && (
+                    <>
+                      {" "}
+                      (saved as <bdi>{item.savedName}</bdi>)
+                    </>
+                  )}{" "}
+                  {verbs[item.kind]}{" "}
                   <Link
                     to={taskUrl(item.taskId)}
                     dir="auto"

@@ -50,7 +50,7 @@ import {
   viewValuesSchema,
   wipStatusSchema,
 } from "@milestones/contracts";
-import { type BrowserOptions, browserFetch } from "@web/api/browser";
+import { answeredLocally, type BrowserOptions, browserFetch } from "@web/api/browser";
 import { readError } from "@web/api/errors";
 import { type ZodType, z } from "zod";
 
@@ -140,6 +140,18 @@ export async function decode<T>(response: Response, schema: ZodType<T>): Promise
   const result = schema.safeParse(data);
   if (!result.success) throw new PlanningDataError();
   return result.data;
+}
+
+/** A saved label can come only from the unlocked device. */
+export async function decodePeople<T extends { savedName?: string }>(
+  response: Response,
+  schema: ZodType<{ items: T[]; total: number }>
+) {
+  const list = await decode(response, schema);
+  if (!answeredLocally(response)) {
+    for (const item of list.items) item.savedName = undefined;
+  }
+  return list;
 }
 
 type CheckOwner = (owner: string | null) => void;

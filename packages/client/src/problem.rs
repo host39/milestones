@@ -10,7 +10,8 @@ pub struct Problem {
     /// be trusted. `KEY_NEW`, `KEY_CHANGED` and `KEY_MISSING`: an account that waits for the shared
     /// key until its own key is accepted, or until it turns on encryption. `MEMBER_NEW`: the server
     /// says that an account is in something, and no device of the owner let it in. `UNFINISHED`: a
-    /// change of who can read something, which the next synchronization repeats. `WENT_BACK`: the
+    /// change of who can read something, which the next synchronization repeats.
+    /// `ASSIGNMENTS_PENDING`: departed people still listed on tasks. `WENT_BACK`: the
     /// server served older records than before.
     pub code: &'static str,
     pub target: Option<SpaceTargetDto>,
@@ -68,6 +69,15 @@ impl Problem {
 
     pub(crate) fn unfinished() -> Self {
         Self::plain("UNFINISHED")
+    }
+
+    pub(crate) fn assignments(target: SpaceTargetDto, title: Option<String>, count: usize) -> Self {
+        Self {
+            target: Some(target),
+            title,
+            count,
+            ..Self::plain("ASSIGNMENTS_PENDING")
+        }
     }
 
     pub(crate) fn went_back(private_copy: Option<Uuid>) -> Self {
