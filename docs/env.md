@@ -48,7 +48,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 
 With SSL on, connections use `verify-full`: the certificate must chain to a trusted root and match `DB_HOST`.
 
-The [homelab Compose deployment](./deployment-container.md) uses `MILESTONES_API_PORT` for the host loopback port (default `3000`). Its PostgreSQL service sets `POSTGRES_DB` and `POSTGRES_USER` to `milestones` and takes `POSTGRES_PASSWORD` from `DB_PASSWORD`. The app uses the same credentials on the private Compose network.
+The [homelab Compose deployment](./deployment-container.md) uses `MILESTONES_API_PORT` for the host loopback port (default `3000`). Its PostgreSQL service initializes the `milestones` database as `postgres` using `POSTGRES_ADMIN_PASSWORD`. It creates a separate `milestones` login for the API using `DB_PASSWORD`.
 
 Put API and authentication settings in the same private file you pass to Compose with `--env-file`. The base stack sets `ENVIRONMENT`, `HOST`, `PORT`, `WEB_ROOT`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_SSL`, and `ATTACHMENT_STORAGE_ROOT` to its image or service defaults. Change those through a deployment override if you are changing the stack itself. For an external PostgreSQL server with a private CA, mount the CA and set `DB_SSL_ROOT_CERT` in that override. The `DB_READONLY_USER` and `DB_READONLY_PASSWORD` settings apply to the standalone migration command.
 
@@ -70,7 +70,7 @@ For `openai` or `anthropic`, supply the model and API key. Milestones uses the p
 
 Keep the file outside Git and the web root. Make it readable only by the API operator or service account. Milestones backups exclude this file. Store it separately if you need to restore the configuration.
 
-For Docker Compose, add a read-only bind mount and the file path in your deployment override:
+For Docker Compose, set `MILESTONES_AI_FILE` to an absolute path outside the checkout in the private environment file. Add a read-only bind mount and the in-container file path in your deployment override:
 
 ```yaml
 services:
@@ -78,7 +78,7 @@ services:
     environment:
       AI_PROVIDER_CONFIG_FILE: /run/secrets/milestones-ai.json
     volumes:
-      - ./private/milestones-ai.json:/run/secrets/milestones-ai.json:ro
+      - ${MILESTONES_AI_FILE:?Set MILESTONES_AI_FILE to a file outside the checkout}:/run/secrets/milestones-ai.json:ro
 ```
 
 Each signed-in user can send one prompt at a time through the assistant UI using the configured provider. The client displays the destination and sends the confirmed prompt. On a project page, **Send With Project** also sends the project title, status, progress counts, and up to ten top-level task titles and statuses. For active projects it also shares the count of unfinished top-level tasks due before today in UTC. On a goal page, **Send With Goal** shares the goal title and counts of open, in-progress, and completed unarchived projects. In task details, **Send With Task** shares the current task’s saved title, status, start date, and due date. **Send With View** shares the view title, layout, and saved filter. Temporary filters stay in Milestones. Project owners can exclude a project from its Ask AI panel on web or Android. Excluded project details stay out of project, task, and view turns and out of goal project counts. The exclusion is kept on the server outside planning backups and applies when a backup restores the same project ID. **Send Prompt** sends only the text. Drafting a goal, project, or task title opens an editable creation form after review. The item is created when you confirm it in that form. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.

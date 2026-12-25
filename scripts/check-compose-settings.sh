@@ -8,6 +8,7 @@ fixture=$(mktemp)
 trap 'rm -f -- "$fixture"' EXIT
 cat > "$fixture" <<'ENV'
 DB_PASSWORD=fixture-password
+POSTGRES_ADMIN_PASSWORD=fixture-admin-password
 AUTH_ENCRYPTION_KEY=fixture-key
 AUTH_OPAQUE_SETUP=fixture-setup
 AUTH_SETUP_TOKEN=fixture-token
@@ -34,8 +35,12 @@ done < <(
 
 jq -e '
   .networks.default.ipam.config[0].gateway as $gateway
+  | .services.postgres.environment as $postgres
   | .services.api.environment
   | .AUTH_TRUSTED_PROXIES == $gateway
+    and $postgres.POSTGRES_PASSWORD == "fixture-admin-password"
+    and .DB_PASSWORD == "fixture-password"
+    and (has("POSTGRES_ADMIN_PASSWORD") | not)
     and .AUTH_LOCKOUT_THRESHOLD == null
     and .AUTH_LOCKOUT_MINUTES == null
     and .AUTH_LOCKOUT_MAX_MINUTES == null

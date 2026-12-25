@@ -344,4 +344,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
-        run: find packages -type f -print0 | xargs -0 gh release upload "$TAG" --clobber
+        run: |
+          find packages -type f -print0 | sort -z |
+            while IFS= read -r -d '' package; do
+              (cd -- "${package%/*}" && sha256sum -- "${package##*/}")
+            done > desktop-SHA256SUMS
+          test -s desktop-SHA256SUMS
+          find packages -type f -print0 | xargs -0 gh release upload "$TAG" desktop-SHA256SUMS --clobber

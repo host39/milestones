@@ -67,4 +67,5 @@ COPY --from=web /app/apps/web/dist/ /web/
 USER 10001:10001
 ENV HOST=0.0.0.0 PORT=3000 WEB_ROOT=/web
 EXPOSE 3000
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s CMD ["/server", "healthcheck"]
 ENTRYPOINT ["/server"]
