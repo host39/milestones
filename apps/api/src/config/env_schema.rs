@@ -45,6 +45,17 @@ impl AppConfig {
         let taskies_task_creates_enabled = parser.parse_or("TASKIES_TASK_CREATES_ENABLED", false);
         let taskies_task_deletions_enabled =
             parser.parse_or("TASKIES_TASK_DELETIONS_ENABLED", false);
+        if !taskies_links_enabled && taskies_reference_writes_enabled {
+            parser.reject("TASKIES_REFERENCE_WRITES_ENABLED");
+        }
+        if !taskies_links_enabled || !taskies_reference_writes_enabled {
+            if taskies_task_creates_enabled {
+                parser.reject("TASKIES_TASK_CREATES_ENABLED");
+            }
+            if taskies_task_deletions_enabled {
+                parser.reject("TASKIES_TASK_DELETIONS_ENABLED");
+            }
+        }
         let log_level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
         let cors_allowed_origins =
             parser
@@ -188,6 +199,36 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.fields, ["SEALED_OWNER_MAX_BYTES"]);
         }
+    }
+
+    #[test]
+    fn taskies_write_settings_require_links_and_reference_writes() {
+        let settings = [
+            ("ENVIRONMENT", "local"),
+            ("TASKIES_LINKS_ENABLED", "true"),
+            ("TASKIES_REFERENCE_WRITES_ENABLED", "true"),
+            ("TASKIES_TASK_CREATES_ENABLED", "true"),
+            ("TASKIES_TASK_DELETIONS_ENABLED", "true"),
+        ];
+        assert!(AppConfig::parse(&env(&settings)).is_ok());
+        let mut invalid = settings;
+        invalid[1].1 = "false";
+        assert_eq!(
+            AppConfig::parse(&env(&invalid)).unwrap_err().fields,
+            settings[2..]
+                .iter()
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+        );
+        invalid[1].1 = "true";
+        invalid[2].1 = "false";
+        assert_eq!(
+            AppConfig::parse(&env(&invalid)).unwrap_err().fields,
+            settings[3..]
+                .iter()
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+        );
     }
 
     #[test]

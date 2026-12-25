@@ -46,7 +46,7 @@ curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:3000/he
 
 Open the public origin and enter `AUTH_SETUP_TOKEN` from the private file when prompted to create the first administrator. Keep registration closed for a personal installation.
 
-`GET /health` checks the process. `GET /health/ready` also checks PostgreSQL and returns HTTP 503 during a database outage. See [Environment Variables](./env.md) for the host port, upload limit and account quota.
+`GET /health` checks the process. `GET /health/ready` checks PostgreSQL at most once per second and returns HTTP 503 during a database outage. See [Environment Variables](./env.md) for the host port, upload limit and account quota.
 
 The server closes a connection that has not sent its request headers within 10 seconds, holds at most 1,024 connections at once, and answers `408` when an ordinary API request takes longer than 30 seconds. Uploads, imports and model replies keep their own limits. Keep the proxy's timeouts at least as long.
 
@@ -168,6 +168,8 @@ docker compose --env-file "$HOME/.config/milestones/.env" \
 Set `TASKIES_LINKS_ENABLED=true` to connect Taskies and `TASKIES_REFERENCE_WRITES_ENABLED=true` to exchange approved changes, including imported time. Add the exact Taskies web origin to `CORS_ALLOWED_ORIGINS` when you use Taskies in a browser. Sign in to Milestones from Taskies, select the work to pair, and enable time sync on the paired task when you want its Taskies entries displayed in Milestones.
 
 Set `TASKIES_TASK_CREATES_ENABLED=true` to allow selected Taskies records to be copied into an owned Milestones project. Set `TASKIES_TASK_DELETIONS_ENABLED=true` to allow reviewed deletions of paired leaf tasks. Both controls default to off.
+
+The server refuses to start when Taskies writes are enabled without links, or when creation or deletion is enabled without reference writes.
 
 ## Account Exports
 
