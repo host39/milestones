@@ -1,4 +1,9 @@
-import type { GoalDto, ProjectDto, TaskDto } from "@milestones/contracts";
+import {
+  type GoalDto,
+  mcpActionSchema,
+  type ProjectDto,
+  type TaskDto,
+} from "@milestones/contracts";
 import { expect } from "@playwright/test";
 import {
   createGoal,
@@ -11,7 +16,11 @@ import {
   PlanningDataError,
   PlanningProjectArchivedError,
   patchTask,
+  readPage,
 } from "@web/api/planning";
+import { readShared } from "@web/api/sharing";
+import { listTaskComments } from "@web/api/task-comments";
+import { collect } from "@web/planning/data";
 import { test } from "./fixtures/test";
 
 const revision = "9007199254740993";
@@ -110,9 +119,81 @@ test("lists goals, projects and tasks with explicit pagination", async () => {
     { url: `${projectUrl}/tasks${query}`, response: Response.json(taskPage) }
   );
 
-  expect(await listGoals(page)).toEqual(goalPage);
-  expect(await listProjects({ ...page, archived: false })).toEqual(projectPage);
+  expect(await listGoals(page)).toEqual({ ...goalPage, omitted: 0 });
+  expect(await listProjects({ ...page, archived: false })).toEqual({ ...projectPage, omitted: 0 });
   expect(await listTasks(project.id, page)).toEqual(taskPage);
+  complete();
+});
+
+test("omitted rows advance the offset, including a completely invalid page", async () => {
+  const complete = expectFetch(
+    {
+      url: "/web/api/v1/projects?limit=100&offset=0",
+      response: Response.json({ items: [{ ...project, start: "-000001-01-01" }], total: 2 }),
+    },
+    {
+      url: "/web/api/v1/projects?limit=100&offset=1",
+      response: Response.json({ items: [project], total: 2 }),
+    }
+  );
+  const omitted: number[] = [];
+  const rows = await collect(listProjects, new AbortController().signal, (count) =>
+    omitted.push(count)
+  );
+  expect(rows).toEqual([project]);
+  expect(omitted).toEqual([1]);
+  complete();
+});
+
+test("bad shared projects, blank comments and invalid change IDs affect only their own rows", async () => {
+  const request = { owner: task.id, signal: new AbortController().signal };
+  const visible = { project, owner: "Robin", role: "editor" };
+  const invalid = { ...visible, project: { ...project, id: goal.id, title: "x".repeat(161) } };
+  const comment = {
+    id: goal.id,
+    authorId: project.id,
+    authorName: "Robin",
+    body: "Ready",
+    createdAt: date,
+  };
+  const change = {
+    id: goal.id,
+    tokenId: project.id,
+    recordId: null,
+    tool: "create_task",
+    outcome: "succeeded",
+    occurredAt: date,
+    canUndo: true,
+    undoneAt: null,
+  };
+  const complete = expectFetch(
+    {
+      url: "/web/api/v1/shared",
+      response: Response.json({ data: { goals: [], projects: [invalid, visible] } }),
+    },
+    {
+      url: `${projectUrl}/tasks/${task.id}/comments${query}`,
+      response: Response.json({ items: [{ ...comment, body: "\uFEFF" }, comment], total: 2 }),
+    }
+  );
+  expect(await readShared(request)).toEqual({
+    goals: [],
+    projects: [visible],
+    omitted: 1,
+    hidden: [{ id: goal.id, kind: "project", owner: "Robin", role: "editor" }],
+  });
+  const scope = { owner: request.owner, project: project.id, task: task.id };
+  expect(await listTaskComments(scope, page.limit, page.offset, request.signal)).toEqual({
+    items: [comment],
+    total: 2,
+    omitted: 1,
+  });
+  const actions = Response.json({ items: [{ ...change, recordId: "invalid" }, change], total: 2 });
+  expect(await readPage(actions, mcpActionSchema)).toEqual({
+    items: [change],
+    total: 2,
+    omitted: 1,
+  });
   complete();
 });
 
@@ -210,7 +291,7 @@ test("skips task creation if the current project is archived", async () => {
   complete();
 });
 
-test("rejects malformed JSON, invalid records, and mismatched project ETags", async () => {
+test("isolates invalid rows and rejects malformed JSON and mismatched project ETags", async () => {
   const complete = expectFetch(
     { url: `/web/api/v1/goals${query}`, response: new Response("<html>Wrong endpoint</html>") },
     {
@@ -224,7 +305,7 @@ test("rejects malformed JSON, invalid records, and mismatched project ETags", as
   );
 
   await expect(listGoals(page)).rejects.toThrow(PlanningDataError);
-  await expect(listProjects(page)).rejects.toThrow(PlanningDataError);
+  expect(await listProjects(page)).toEqual({ items: [], total: 1, omitted: 1 });
   await expect(createTask(project.id, { title: task.title })).rejects.toThrow(PlanningDataError);
   await expect(listTasks("../goals", page)).rejects.toThrow();
   await expect(createGoal({ title: "" })).rejects.toThrow();

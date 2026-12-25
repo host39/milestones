@@ -47,14 +47,14 @@ import {
   setRoadmapTaskDates,
   type TaskSelection,
 } from "@web/api/planning";
-import { canEdit, listMembers, readShared } from "@web/api/sharing";
+import { canEdit, type HiddenShare, listMembers, readShared, sessionEnded } from "@web/api/sharing";
 import type { usePlanningChanges } from "@web/planning/changes";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 type ReadPage<T> = (
   page: { limit: number; offset: number },
   signal: AbortSignal
-) => Promise<ListResponse<T>>;
+) => Promise<ListResponse<T> & { omitted?: number }>;
 
 export type ComparisonScope = { mode: "tasks" | "projects"; selection: TaskSelection };
 export type BoardColumns = Pick<BoardTasksDto, "fieldId" | "fieldRevision" | "items"> & {
@@ -68,6 +68,9 @@ export type WipData = ReadonlyMap<string, WipStatusDto> | "unavailable";
 export type SharedAccess = ReadonlyMap<string, Pick<SharedGoalDto, "owner" | "role">>;
 
 type PlanningData = {
+  omitted: number;
+  hidden: HiddenShare[];
+  sharedUnavailable: boolean;
   goals: GoalDto[];
   projects: ProjectDto[];
   shared: SharedAccess;
@@ -102,24 +105,32 @@ export function wipLaneKey(lane: WipLaneDto) {
 }
 
 // Offset pagination can skip or repeat rows if another client changes the list.
-export async function collect<T extends { id: string }>(read: ReadPage<T>, signal: AbortSignal) {
+export async function collect<T extends { id: string }>(
+  read: ReadPage<T>,
+  signal: AbortSignal,
+  skipped?: (count: number) => void
+) {
   const rows = new Map<string, T>();
   let total: number | undefined;
+  let offset = 0;
   do {
-    const page = await read({ limit: 100, offset: rows.size }, signal);
+    const page = await read({ limit: 100, offset }, signal);
     total ??= page.total;
+    const received = page.items.length + (page.omitted ?? 0);
     if (
       page.total !== total ||
-      page.items.length > 100 ||
-      rows.size + page.items.length > total ||
-      (!page.items.length && rows.size < total)
+      received > 100 ||
+      offset + received > total ||
+      (!received && offset < total)
     )
       throw new PlanningDataError();
     for (const item of page.items) {
       if (rows.has(item.id)) throw new PlanningDataError();
       rows.set(item.id, item);
     }
-  } while (rows.size < total);
+    offset += received;
+  } while (offset < total);
+  skipped?.(offset - rows.size);
   return [...rows.values()];
 }
 
@@ -197,6 +208,41 @@ function withShared(goals: GoalDto[], projects: ProjectDto[], shared: SharedDto)
   };
 }
 
+async function readDirectory(owner: string, signal: AbortSignal) {
+  let proven = true;
+  function checkOwner(value: string | null) {
+    if (value === null) proven = false;
+    else if (value !== owner) throw new OwnerMismatch();
+  }
+  let omitted = 0;
+  function skipped(count: number) {
+    omitted += count;
+  }
+  const others = readShared({ owner, signal }).catch((error: unknown) => {
+    if (sessionEnded(error) || error instanceof OwnerMismatch || signal.aborted) throw error;
+    return undefined;
+  });
+  const [ownGoals, active, archived, shared] = await Promise.all([
+    collect((page, signal) => listGoals(page, signal, checkOwner), signal, skipped),
+    collect((page, signal) => listProjects(page, signal, checkOwner), signal, skipped),
+    collect(
+      (page, signal) => listProjects({ ...page, archived: true }, signal, checkOwner),
+      signal,
+      skipped
+    ),
+    others,
+  ]);
+  omitted += shared?.omitted ?? 0;
+  const directory = {
+    ...withShared(ownGoals, [...active, ...archived], shared ?? { goals: [], projects: [] }),
+    omitted,
+    hidden: shared?.hidden ?? [],
+    sharedUnavailable: !shared,
+  };
+  if (omitted || !shared) proven = false;
+  return { directory, proven };
+}
+
 async function load(
   owner: string,
   projectId: string | undefined,
@@ -206,21 +252,7 @@ async function load(
   signal: AbortSignal,
   comparison: ComparisonScope | undefined
 ): Promise<PlanningData> {
-  let proven = true;
-  function checkOwner(value: string | null) {
-    if (value === null) proven = false;
-    else if (value !== owner) throw new OwnerMismatch();
-  }
-  const [ownGoals, active, archived, others] = await Promise.all([
-    collect((page, signal) => listGoals(page, signal, checkOwner), signal),
-    collect((page, signal) => listProjects(page, signal, checkOwner), signal),
-    collect(
-      (page, signal) => listProjects({ ...page, archived: true }, signal, checkOwner),
-      signal
-    ),
-    readShared({ owner, signal }),
-  ]);
-  const directory = withShared(ownGoals, [...active, ...archived], others);
+  const { directory, proven } = await readDirectory(owner, signal);
   const { projects } = directory;
   if (new Set(projects.map((item) => item.id)).size !== projects.length)
     throw new PlanningDataError();

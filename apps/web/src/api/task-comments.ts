@@ -1,11 +1,10 @@
 import {
   createTaskCommentSchema,
   detailsResponseSchema,
-  listResponseSchema,
   taskCommentSchema,
   taskSchema,
 } from "@milestones/contracts";
-import { decode, planningResponse, projectPath } from "@web/api/planning";
+import { decode, planningResponse, projectPath, readPage } from "@web/api/planning";
 
 export type CommentScope = {
   owner: string;
@@ -13,7 +12,6 @@ export type CommentScope = {
   task: string;
 };
 
-const thread = listResponseSchema(taskCommentSchema);
 const detail = detailsResponseSchema(taskCommentSchema);
 
 function threadPath({ project, task }: CommentScope) {
@@ -31,7 +29,7 @@ export async function listTaskComments(
     owner: scope.owner,
     signal,
   });
-  return decode(response, thread);
+  return readPage(response, taskCommentSchema);
 }
 
 export async function postTaskComment(scope: CommentScope, body: string, signal: AbortSignal) {

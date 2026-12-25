@@ -1,6 +1,5 @@
 import {
   detailsResponseSchema,
-  listResponseSchema,
   type McpSettingsDto,
   mcpActionSchema,
   mcpSettingsSchema,
@@ -8,12 +7,11 @@ import {
 } from "@milestones/contracts";
 import { accessTokenListBodySchema, authRoutes } from "@rsauth/contracts";
 import { ApiError } from "@web/api/errors";
-import { decode, planningResponse } from "@web/api/planning";
+import { decode, planningResponse, readPage } from "@web/api/planning";
 
 const path = "/v1/mcp/settings";
 const settingsDetails = detailsResponseSchema(mcpSettingsSchema);
 const undone = detailsResponseSchema(mcpUndoSchema);
-const actionList = listResponseSchema(mcpActionSchema);
 
 export async function readMcpSettings(owner: string, signal: AbortSignal) {
   return (await decode(await planningResponse(path, { owner, signal }), settingsDetails)).data;
@@ -36,7 +34,7 @@ export async function listMcpActions(
 ) {
   const query = new URLSearchParams({ limit: String(page.limit), offset: String(page.offset) });
   const response = await planningResponse(`/v1/mcp/actions?${query}`, { owner, signal });
-  return decode(response, actionList);
+  return readPage(response, mcpActionSchema);
 }
 
 /** Takes back what an AI app changed. The server refuses it when the record changed since. */

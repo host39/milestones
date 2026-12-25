@@ -610,6 +610,29 @@ function Page({
       {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
       {notice && <p role="alert">{notice}</p>}
       <EncryptionNotices refreshed={data} changed={() => void refresh()} />
+      {data?.sharedUnavailable && (
+        <p role="status">Couldn’t load shared goals and projects. Refresh to try again.</p>
+      )}
+      {data && data.omitted > 0 && (
+        <div role="status">
+          Couldn’t display {data.omitted} {data.omitted === 1 ? "item" : "items"} in your workspace.
+          {data.hidden.map((item) => (
+            <div key={item.id}>
+              Shared {item.kind} from <bdi>{item.owner}</bdi> ({item.id})
+              <ShareAction
+                item={{ kind: item.kind, id: item.id, title: item.id }}
+                role={item.role}
+                owner={account.id}
+                access={writeAccess}
+                disabled={disabled}
+                expire={expire}
+                changed={() => void refresh()}
+                left={() => void refresh()}
+              />
+            </div>
+          ))}
+        </div>
+      )}
       <PlanningStatus
         status={status}
         loaded={loaded}

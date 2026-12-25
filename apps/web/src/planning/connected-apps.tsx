@@ -315,6 +315,12 @@ function Changes({
     if (!data.total) return <p className="empty">No changes yet</p>;
     return (
       <>
+        {data.omitted > 0 && (
+          <p role="status">
+            Couldn’t display {data.omitted} {data.omitted === 1 ? "change" : "changes"} on this
+            page.
+          </p>
+        )}
         <ul className="token-list" aria-label="Recent changes">
           {data.items.map(({ id, tool, tokenId, outcome, occurredAt, canUndo, undoneAt }) => (
             <li key={id}>

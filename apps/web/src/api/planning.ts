@@ -52,7 +52,7 @@ import {
 } from "@milestones/contracts";
 import { type BrowserOptions, browserFetch } from "@web/api/browser";
 import { readError } from "@web/api/errors";
-import type { ZodType } from "zod";
+import { type ZodType, z } from "zod";
 
 type Page = {
   limit: number;
@@ -80,8 +80,7 @@ export class PlanningProjectArchivedError extends Error {
 
 const goals = "/v1/goals";
 const projects = "/v1/projects";
-const goalList = listResponseSchema(goalSchema);
-const projectList = listResponseSchema(projectSchema);
+const pageEnvelope = listResponseSchema(z.unknown());
 const projectDependencyList = listResponseSchema(dependencySchema);
 const taskList = listResponseSchema(taskSchema);
 const progressList = listResponseSchema(projectProgressSchema);
@@ -145,10 +144,27 @@ export async function decode<T>(response: Response, schema: ZodType<T>): Promise
 
 type CheckOwner = (owner: string | null) => void;
 
+/** A bad row does not invalidate its neighbours. Only use this for independent records. */
+export function readItems<T>(rows: unknown[], schema: ZodType<T>, reject?: (row: unknown) => void) {
+  const items: T[] = [];
+  for (const row of rows) {
+    const result = schema.safeParse(row);
+    if (result.success) items.push(result.data);
+    else reject?.(row);
+  }
+  return items;
+}
+
+export async function readPage<T>(response: Response, schema: ZodType<T>) {
+  const page = await decode(response, pageEnvelope);
+  const items = readItems(page.items, schema);
+  return { items, total: page.total, omitted: page.items.length - items.length };
+}
+
 export async function listGoals(page: Page, signal?: AbortSignal, checkOwner?: CheckOwner) {
   const response = await planningResponse(`${goals}?${pageQuery(page)}`, { signal });
   checkOwner?.(response.headers.get("X-Milestones-Owner"));
-  return decode(response, goalList);
+  return readPage(response, goalSchema);
 }
 
 function selectedIds(ids: string[], schema: ZodType<string>) {
@@ -167,7 +183,7 @@ export async function listProjects(
   if (page.archived !== undefined) query.set("archived", String(page.archived));
   const response = await planningResponse(`${projects}?${query}`, { signal });
   checkOwner?.(response.headers.get("X-Milestones-Owner"));
-  return decode(response, projectList);
+  return readPage(response, projectSchema);
 }
 
 export async function listTasks(projectId: string, page: Page, signal?: AbortSignal) {

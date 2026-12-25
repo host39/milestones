@@ -15,15 +15,33 @@ import {
   taskSchema,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { decode, planningResponse, taskETag, taskPath } from "@web/api/planning";
+import { decode, planningResponse, readItems, taskETag, taskPath } from "@web/api/planning";
+import { z } from "zod";
 
 /** A goal or project that people share. */
 export type SharedItem = { kind: SharedKindDto; id: string; title: string };
+export type HiddenShare = {
+  kind: SharedKindDto;
+  id: string;
+  owner: string;
+  role: "editor" | "viewer";
+};
 type Request = { owner: string; signal: AbortSignal };
 
 const memberList = listResponseSchema(memberSchema);
 const invitationList = listResponseSchema(invitationSchema);
-const shared = detailsResponseSchema(sharedSchema);
+const shared = detailsResponseSchema(
+  sharedSchema.extend({
+    goals: z.array(z.unknown()),
+    projects: z.array(z.unknown()),
+  })
+);
+const identity = z.object({ id: z.uuidv7() });
+const membership = { owner: z.string(), role: z.enum(["viewer", "editor"]) };
+const sharedIdentity = {
+  goal: z.object({ goal: identity, ...membership }),
+  project: z.object({ project: identity, ...membership }),
+};
 const task = detailsResponseSchema(taskSchema);
 
 function membersPath({ kind, id }: Pick<SharedItem, "kind" | "id">) {
@@ -57,7 +75,34 @@ export async function removeMember(item: SharedItem, account: string, request: R
 
 /** The goals and projects others share with this account. */
 export async function readShared(request: Request) {
-  return (await decode(await planningResponse("/v1/shared", request), shared)).data;
+  const { data } = await decode(await planningResponse("/v1/shared", request), shared);
+  const hidden: HiddenShare[] = [];
+  const goals = readItems(data.goals, sharedSchema.shape.goals.element, (row) => {
+    const parsed = sharedIdentity.goal.safeParse(row);
+    if (parsed.success)
+      hidden.push({
+        kind: "goal",
+        id: parsed.data.goal.id,
+        owner: parsed.data.owner,
+        role: parsed.data.role,
+      });
+  });
+  const projects = readItems(data.projects, sharedSchema.shape.projects.element, (row) => {
+    const parsed = sharedIdentity.project.safeParse(row);
+    if (parsed.success)
+      hidden.push({
+        kind: "project",
+        id: parsed.data.project.id,
+        owner: parsed.data.owner,
+        role: parsed.data.role,
+      });
+  });
+  return {
+    goals,
+    projects,
+    hidden,
+    omitted: data.goals.length + data.projects.length - goals.length - projects.length,
+  };
 }
 
 export async function listInvitations(request: Request) {
