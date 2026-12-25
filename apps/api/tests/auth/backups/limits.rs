@@ -1,6 +1,10 @@
+use milestones_backup::Writer;
+use milestones_client::BackupChoice;
+use milestones_core::MAX_BACKUP_ROWS;
 use milestones_device::Store;
 
 use super::*;
+use crate::encrypted::{create, line, start};
 
 // The compact rows exceed 16 MiB. Fully indenting every activity flag would
 // also exceed the 64 MiB import limit. The export must preserve every revision.
@@ -9,49 +13,38 @@ use super::*;
 async fn full_history_at_the_row_limit_restores_into_an_empty_store(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = tempfile::tempdir()?;
-    let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
-    let (router, user, _) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
-    let owner = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let goal = Uuid::parse_str(&crate::projects::goal(&owner).await)?;
-    let seeded = sqlx::query(
-        "WITH changed AS (
-            UPDATE records SET revision=99999, updated_at=created_at+99998
-            WHERE id=$1 AND kind='goal' AND revision=1 RETURNING owner_id, id, created_at
-         )
-         INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, title)
-         SELECT owner_id, id, 'goal', owner_id, n, created_at+n-1, true
-         FROM changed CROSS JOIN generate_series(2, 99999) n",
-    )
-    .bind(goal)
-    .execute(&pool)
-    .await?;
-    assert_eq!(seeded.rows_affected(), 99_998);
-    let queued = owner.write("POST", PATH, None, json!({})).await;
-    assert_eq!(queued.status, StatusCode::ACCEPTED);
-    let path = queued.headers[LOCATION].to_str()?;
-    wait_for_export(
-        pool,
-        storage,
-        &owner,
-        path,
-        "ready",
-        Duration::from_secs(280),
-    )
-    .await?;
-    let request = request("GET", &format!("{path}/download"))
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .body(Body::empty())?;
-    let response = router.oneshot(request).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = response.into_body().collect().await?.to_bytes();
+    let (router, user, _) = crate::resources::sessions(pool).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let id = create(&owner, "/api/v1/goals", json!({"title":"History"})).await;
+    let goal = id.parse::<Uuid>()?;
+    let sample = owner
+        .back_up(
+            &BackupChoice {
+                projects: None,
+                include_attachments: true,
+            },
+            None,
+        )
+        .await
+        .expect("seed archive");
+    let sample = super::replace::rows(&sample)?;
+    let mut record = sample["goals"][0].clone();
+    let occurred = record["createdAt"].as_i64().expect("timestamp");
+    let revisions = i64::try_from(MAX_BACKUP_ROWS - 1)?;
+    record["revision"] = json!(revisions.to_string());
+    record["updatedAt"] = json!(occurred + revisions - 1);
+    let mut activity = sample["activity"][0].clone();
+    let entries =
+        std::iter::once(Ok(("goals", record.to_string()))).chain((1..=revisions).map(|revision| {
+            activity["revision"] = json!(revision.to_string());
+            activity["occurredAt"] = json!(occurred + revision - 1);
+            Ok(("activity", activity.to_string()))
+        }));
+    let bytes = Writer::new(Cursor::new(Vec::new()))
+        .finish_rows(entries, None, true)?
+        .into_inner();
     {
-        let mut zip = ZipArchive::new(Cursor::new(&bytes[..]))?;
+        let mut zip = ZipArchive::new(Cursor::new(&bytes))?;
         let mut json = zip.by_name("data.json")?;
         assert!(json.size() > 16 * 1024 * 1024 && json.size() <= 64 * 1024 * 1024);
         let mut prefix = [0; 5];
@@ -64,12 +57,14 @@ async fn full_history_at_the_row_limit_restores_into_an_empty_store(
         milestones_backup::merge::plan(Cursor::new(bytes), destination, |_, _| {
             panic!("this account has no attachments")
         })
-        .expect("the published ZIP passes the import planner");
+        .expect("the device ZIP passes the import planner");
     assert_eq!(preview.goals, 1);
-    assert_eq!(plan.data().history.len(), 99_999);
+    assert_eq!(plan.data().history.len(), MAX_BACKUP_ROWS - 1);
     let store = Store::default();
-    store.restore(&plan, &Default::default(), false)?;
+    store.restore(&plan, &Default::default(), false, false)?;
     assert!(store.has("goal", goal));
-    assert_eq!(store.placed().len(), 100_000);
+    assert_eq!(store.placed().len(), MAX_BACKUP_ROWS);
+    let exported = store.back_up(destination, None, true)?;
+    assert_eq!(exported.rows["activity"].len(), MAX_BACKUP_ROWS - 1);
     Ok(())
 }
