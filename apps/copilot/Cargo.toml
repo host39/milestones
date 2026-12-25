@@ -1,0 +1,40 @@
+[package]
+name = "milestones-copilot"
+description = "Read Milestones planning records on the device running Copilot."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+milestones-tools = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+async-trait = { workspace = true }
+copilot-plugin = { git = "https://github.com/host39/copilot", rev = "476c9d5211aa70d998841d917f148b340cb53f2f" }
+getrandom = { workspace = true }
+getrandom-legacy = { package = "getrandom", version = "0.2.17", features = ["custom"] }
+http = "1.4"
+jiff = { workspace = true }
+milestones-client = { workspace = true }
+milestones-core = { workspace = true }
+milestones-tools = { workspace = true }
+rsauth = { workspace = true, features = ["crypto", "opaque", "vault"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true, features = ["rng-getrandom"] }
+zeroize = { version = "1.8", features = ["serde"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+allow_attributes = "deny"
+cognitive_complexity = "warn"
+dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+todo = "warn"

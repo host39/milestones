@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/api", "apps/mcp", "packages/*"]
+members = ["apps/api", "apps/copilot", "apps/mcp", "packages/*"]
 # The Tauri apps and `packages/native` are their own workspace (`packages/native/README.md`).
 exclude = ["apps/apk", "apps/dca", "packages/native"]
 
@@ -98,3 +98,17 @@ codegen-units = 1
 lto = "fat"
 opt-level = "s"
 strip = false
+
+# A standalone WebAssembly plugin, loaded directly by Copilot.
+[profile.plugin]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.plugin.package.argon2]
+opt-level = 3
+
+[profile.plugin.package.blake2]
+opt-level = 3

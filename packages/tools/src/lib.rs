@@ -71,6 +71,11 @@ impl Tool {
     }
 }
 
+/// The public tool definitions, for clients that generate their own manifests.
+pub fn catalog() -> &'static [Tool] {
+    TOOLS
+}
+
 fn schema<T: JsonSchema>() -> Value {
     let mut schema = SchemaSettings::draft2020_12()
         .with(|settings| settings.inline_subschemas = true)
@@ -78,6 +83,17 @@ fn schema<T: JsonSchema>() -> Value {
         .into_root_schema_for::<T>();
     schema.remove("title");
     schema.into()
+}
+
+macro_rules! read_tool {
+    (Read, $toolbox:ident, $name:ident, $arguments:ident, $method:ident) => {
+        if $name == stringify!($method) {
+            return Box::pin($toolbox.$method(parse($arguments)?))
+                .await
+                .map(Answer::from);
+        }
+    };
+    ($access:ident, $toolbox:ident, $name:ident, $arguments:ident, $method:ident) => {};
 }
 
 macro_rules! tools {
@@ -90,6 +106,12 @@ macro_rules! tools {
         }),*];
 
         impl Toolbox<'_> {
+            /// Calls a planning read without bringing any editing tools into the client.
+            pub async fn read(&self, name: &str, arguments: Value) -> Result<Answer, CallError> {
+                $(read_tool!($access, self, name, arguments, $name);)*
+                Err(CallError::UnknownTool)
+            }
+
             async fn run(&self, name: &str, arguments: Value) -> Result<Answer, CallError> {
                 match name {
                     $(stringify!($name) => {
