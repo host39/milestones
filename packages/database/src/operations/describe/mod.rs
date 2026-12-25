@@ -21,6 +21,36 @@ pub const SCHEMA_OVERVIEW: &str = "Planning items, attachments, labels, assignme
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
+        name: "mcp_connections",
+        summary: "Private AI app authorization",
+        omitted_columns: &[
+            OmittedColumn {
+                name: "expires_at",
+                reason: "Private connection expiry",
+            },
+            OmittedColumn {
+                name: "token_id",
+                reason: "Private token identifier",
+            },
+            OmittedColumn {
+                name: "owner_id",
+                reason: "Private connection owner",
+            },
+            OmittedColumn {
+                name: "disconnected",
+                reason: "Private connection state",
+            },
+            OmittedColumn {
+                name: "allow_destructive",
+                reason: "Private assigned permissions",
+            },
+            OmittedColumn {
+                name: "project_ids",
+                reason: "Private assigned projects",
+            },
+        ],
+    },
+    TableDoc {
         name: "ai_providers",
         summary: "Private owner provider settings",
         omitted_columns: &[

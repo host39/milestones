@@ -241,26 +241,15 @@ impl<T: Terminal> Commands<T> {
     /// The server runs the tools and enforces the access, so all that is needed is a token.
     async fn connect_plain(&mut self, http: &Http, profile: &mut Profile) -> Result<()> {
         let access = &profile.access;
-        let (_, settings) = http
-            .json("GET", "/api/v1/mcp/settings", &Value::Null)
+        let request = json!({
+            "name": "Local AI apps (MCP)",
+            "write": access.write,
+            "allowDestructive": access.destructive,
+            "projectIds": access.projects,
+        });
+        let (_, issued) = http
+            .json("POST", "/api/v1/mcp/connections", &request)
             .await?;
-        if settings["data"]["enabled"] == true {
-            self.terminal.say(
-                "Connected AI Apps in the settings of Milestones already has deletion and projects chosen, so those options change nothing here.",
-            );
-        } else {
-            let settings = json!({
-                "enabled": true, "allowDestructive": access.destructive, "projectIds": access.projects,
-            });
-            http.json("PUT", "/api/v1/mcp/settings", &settings).await?;
-        }
-        let scopes: &[&str] = if access.write {
-            &["read", "write"]
-        } else {
-            &["read"]
-        };
-        let request = json!({"name": "Local AI apps (MCP)", "scopes": scopes, "expiresInDays": 90});
-        let (_, issued) = http.json("POST", "/api/auth/tokens", &request).await?;
         let token = issued["data"]["token"].as_str().ok_or(Error::Answer)?;
         profile.token = Some(token.to_owned());
         self.location.save(profile)?;
@@ -343,7 +332,7 @@ impl<T: Terminal> Commands<T> {
         let mut profile = self.profile()?;
         if !profile.encrypted {
             return Err(Error::refused(
-                "Choose the access in Milestones, under Settings and Connected AI Apps. To change between reading and writing, run `milestones-mcp login` again.",
+                "Run `milestones-mcp login` to create a connection with the new limits. Disconnect the previous one in Milestones under Settings and Connected AI Apps.",
             ));
         }
         profile.access = access;

@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use milestones_core::domains::mcp::McpSettings;
-use milestones_middleware::{Connections, WebSession};
+use milestones_middleware::Connections;
 use rsauth::AuthError;
 use serde::Deserialize;
 use serde_json::json;
@@ -24,6 +24,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::config::AppState;
+use crate::routes::mcp::connections::listed;
 use crate::routes::mcp::oauth::client::{Client, Registration};
 use crate::routes::mcp::oauth::codes::{Approved, Codes, proves};
 use crate::routes::mcp::oauth::page::{consent, problem};
@@ -281,17 +282,27 @@ async fn ask(
         Ok(session) => session,
         Err(error) => return refused(&error, &redirect),
     };
-    match settings(&state, session.user_id()).await {
-        Ok(settings) => consent(
-            &request,
-            &client,
-            &redirect,
-            session.username(),
-            session.user_id(),
-            &settings,
-        ),
-        Err(response) => response,
-    }
+    let settings = match settings(&state, session.user_id()).await {
+        Ok(settings) => settings,
+        Err(response) => return response,
+    };
+    let paused = if settings.enabled {
+        Vec::new()
+    } else {
+        match listed(&state.mcp, session.principal()).await {
+            Ok(tokens) => tokens.into_iter().map(|token| token.name).collect(),
+            Err(error) => return error.into_response(),
+        }
+    };
+    consent(
+        &request,
+        &client,
+        &redirect,
+        session.username(),
+        session.user_id(),
+        &settings,
+        &paused,
+    )
 }
 
 #[derive(Deserialize)]
@@ -357,13 +368,33 @@ async fn decide(
         );
     }
     let name = format!("{} (MCP)", client.name);
+    let limits = match settings(&state, session.user_id()).await {
+        Ok(limits) => limits,
+        Err(response) => return response,
+    };
     let connection = match connections.connect(&session, &name, write.is_some()).await {
         Ok(connection) => connection,
         Err(error) => return refused(&error, &redirect),
     };
-    if let Err(response) = turn_on(&state, &session).await {
+    if let Err(error) = state
+        .mcp
+        .access
+        .record_connection(
+            session.user_id(),
+            connection.id(),
+            connection.expires_at,
+            &limits,
+            true,
+        )
+        .await
+    {
         connections.disconnect(&connection).await;
-        return response;
+        tracing::warn!(error = %error, "api.mcp.oauth.connection.failed");
+        return problem(
+            StatusCode::CONFLICT,
+            "Couldn’t save this connection. Check your AI app settings and start again from the app.",
+            Some(redirect.as_str()),
+        );
     }
     let approved = Approved {
         client_id: request.client_id.clone(),
@@ -381,29 +412,6 @@ async fn decide(
             )
         }
     }
-}
-
-/// The consent page announced this. The account's other choices stay as they are.
-async fn turn_on(state: &AppState, session: &WebSession) -> Result<(), Response> {
-    let settings = settings(state, session.user_id()).await?;
-    if settings.enabled {
-        return Ok(());
-    }
-    let settings = McpSettings {
-        enabled: true,
-        ..settings
-    };
-    let access = &state.mcp.access;
-    access
-        .save_settings(session.user_id(), &settings)
-        .await
-        .map_err(|_| {
-            problem(
-                StatusCode::CONFLICT,
-                "Your MCP settings name a project that no longer exists. Update them in Milestones, and then start again from the app.",
-                None,
-            )
-        })
 }
 
 #[derive(Deserialize)]

@@ -9,7 +9,7 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::{DomainError, DomainResult, PaginatedResult, PaginationOptions};
 
-/// One account's choice. An account without a saved choice has MCP off.
+/// One account's pause state and defaults for new OAuth connections.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct McpSettings {
     pub enabled: bool,
@@ -105,7 +105,19 @@ pub trait McpRepository: Send + Sync {
     async fn settings(&self, owner: Uuid) -> DomainResult<Option<McpSettings>>;
     /// Returns false, and saves nothing, when a selected project is not a live project of the owner.
     async fn save_settings(&self, owner: Uuid, settings: &McpSettings) -> DomainResult<bool>;
-    async fn grant(&self, owner: Uuid) -> DomainResult<Option<McpGrant>>;
+    async fn grant(&self, owner: Uuid, token: Uuid) -> DomainResult<Option<McpGrant>>;
+    async fn record_connection(
+        &self,
+        owner: Uuid,
+        token: Uuid,
+        expires_at: i64,
+        limits: &McpSettings,
+        resume: bool,
+    ) -> DomainResult<bool>;
+    async fn connection_ids(&self, owner: Uuid) -> DomainResult<Vec<Uuid>>;
+    async fn connected(&self, owner: Uuid, token: Uuid) -> DomainResult<bool>;
+    async fn disconnect(&self, owner: Uuid, token: Option<Uuid>) -> DomainResult<Vec<Uuid>>;
+    async fn forget_connection(&self, owner: Uuid, token: Uuid) -> DomainResult<()>;
     /// Every live project, for a change by the account itself.
     async fn own_projects(&self, owner: Uuid) -> DomainResult<Vec<Uuid>>;
     async fn start_action(&self, owner: Uuid, action: &McpAction) -> DomainResult<()>;
@@ -154,8 +166,42 @@ impl McpService {
     }
 
     /// None while the account has MCP off.
-    pub async fn grant(&self, owner: Uuid) -> DomainResult<Option<McpGrant>> {
-        self.repository.grant(owner).await
+    pub async fn grant(&self, owner: Uuid, token: Uuid) -> DomainResult<Option<McpGrant>> {
+        self.repository.grant(owner, token).await
+    }
+
+    pub async fn record_connection(
+        &self,
+        owner: Uuid,
+        token: Uuid,
+        expires_at: i64,
+        limits: &McpSettings,
+        resume: bool,
+    ) -> DomainResult<()> {
+        if self
+            .repository
+            .record_connection(owner, token, expires_at, limits, resume)
+            .await?
+        {
+            return Ok(());
+        }
+        Err(DomainError::validation("Choose projects that you own.").with_field("projectIds"))
+    }
+
+    pub async fn connection_ids(&self, owner: Uuid) -> DomainResult<Vec<Uuid>> {
+        self.repository.connection_ids(owner).await
+    }
+
+    pub async fn connected(&self, owner: Uuid, token: Uuid) -> DomainResult<bool> {
+        self.repository.connected(owner, token).await
+    }
+
+    pub async fn disconnect(&self, owner: Uuid, token: Option<Uuid>) -> DomainResult<Vec<Uuid>> {
+        self.repository.disconnect(owner, token).await
+    }
+
+    pub async fn forget_connection(&self, owner: Uuid, token: Uuid) -> DomainResult<()> {
+        self.repository.forget_connection(owner, token).await
     }
 
     /// What the account itself may do.

@@ -262,8 +262,8 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
     actions[1] = { ...actions[1], canUndo: false, undoneAt: date };
     return route.fulfill({ json: { data: { skipped: 1 } } });
   });
-  await page.route("**/web/api/auth/tokens", (route) => route.fulfill(list(tokens)));
-  await page.route(`**/web/api/auth/tokens/${tokens[0].id}`, (route) => {
+  await page.route("**/web/api/v1/mcp/connections", (route) => route.fulfill(list(tokens)));
+  await page.route(`**/web/api/v1/mcp/connections/${tokens[0].id}`, (route) => {
     expect(route.request().method()).toBe("DELETE");
     expect(route.request().headers()["x-milestones-csrf"]).toBe("1");
     tokens = [];
@@ -289,6 +289,9 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
   await expect(dialog.getByRole("alert")).toBeHidden();
   await expect(dialog.getByText("1 task was changed again since")).toBeVisible();
   await expect(dialog.getByRole("button", { name: /^Undo/ })).toHaveCount(1);
+  await dialog.getByLabel("Let AI Apps Connect").uncheck();
+  await dialog.getByRole("button", { name: "Save Access" }).click();
+  await expect(dialog.getByText("Access is paused. Existing connections are saved.")).toBeVisible();
   await dialog.getByRole("button", { name: "Disconnect Planner (MCP)" }).click();
   await expect(dialog.getByText("No connected apps")).toBeVisible();
 });

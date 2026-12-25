@@ -29,6 +29,105 @@ struct Page {
     text: String,
 }
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn reconnecting_oauth_and_the_local_connector_does_not_restore_revoked_tokens(pool: DbPool) {
+    migrate::prepare(&pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let mut configuration = config();
+    configuration.web_origin = Some(SITE.parse().unwrap());
+    let app = app_with_storage(pool, &auth, None, configuration);
+    let root = register(&app, "root", Some(setup.expose())).await;
+    let session = data(&root, "token");
+    let account = root["data"]["user"]["id"].as_str().unwrap();
+    let cookie = format!("__Host-milestones={session}");
+    let owner = crate::resources::Client {
+        router: &app,
+        token: session,
+    };
+    let approve = async |name: &str| {
+        let client = post(
+            &app,
+            "/oauth/register",
+            json!({"client_name":name, "redirect_uris":[CALLBACK]}),
+            StatusCode::CREATED,
+        )
+        .await;
+        let id = client["client_id"].as_str().unwrap();
+        let fields = vec![
+            ("client_id", id),
+            ("redirect_uri", CALLBACK),
+            ("response_type", "code"),
+            ("code_challenge", CHALLENGE),
+            ("code_challenge_method", "S256"),
+            ("account", account),
+        ];
+        let consent = ask(&app, &cookie, &fields).await;
+        assert_eq!(consent.status, StatusCode::OK);
+        let accepted = decide(&app, &cookie, SITE, &with(&fields, "decision", "allow")).await;
+        let code = accepted.answer("code").unwrap();
+        let (status, received) = exchange(
+            &app,
+            &vec![
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", id),
+                ("redirect_uri", CALLBACK),
+                ("code_verifier", VERIFIER),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        (
+            received["access_token"].as_str().unwrap().to_owned(),
+            consent.text,
+        )
+    };
+
+    let (old, _) = approve("Old planner").await;
+    owner
+        .write(
+            "PUT",
+            "/api/v1/mcp/settings",
+            None,
+            json!({"enabled":false, "allowDestructive":false, "projectIds":null}),
+        )
+        .await;
+    let (paused, consent) = approve("Second planner").await;
+    assert!(consent.contains("Old planner (MCP)"));
+    let revoked = owner
+        .write("DELETE", "/api/v1/mcp/connections", None, Value::Null)
+        .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+    let (new, consent) = approve("New planner").await;
+    assert!(!consent.contains("Old planner (MCP)"));
+    let local = owner.write(
+        "POST",
+        "/api/v1/mcp/connections",
+        None,
+        json!({"name":"Local AI apps (MCP)", "write":true, "allowDestructive":false, "projectIds":null}),
+    ).await;
+    assert_eq!(local.status, StatusCode::CREATED);
+
+    for (token, status) in [
+        (old.as_str(), StatusCode::UNAUTHORIZED),
+        (paused.as_str(), StatusCode::UNAUTHORIZED),
+        (new.as_str(), StatusCode::OK),
+        (data(&local.body, "token"), StatusCode::OK),
+    ] {
+        let reply = rpc(
+            &app,
+            Some(token),
+            MCP,
+            message("tools/list", json!({})),
+            &[],
+        )
+        .await;
+        assert_eq!(reply.status, status);
+    }
+}
+
 impl Page {
     /// A value that the redirect hands to the client.
     fn answer(&self, name: &str) -> Option<String> {

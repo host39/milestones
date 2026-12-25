@@ -1,5 +1,6 @@
 //! Stateless MCP over Streamable HTTP for personal access tokens.
 
+mod connections;
 mod files;
 pub(crate) mod oauth;
 pub(crate) mod settings;
@@ -17,12 +18,12 @@ use axum::{Json, Router, routing::post};
 use milestones_core::domains::mcp::{McpGrant, McpOutcome, McpService};
 use milestones_core::{BackupProjects, DomainError, DomainResult};
 use milestones_database::repositories::Backup;
-use milestones_middleware::TokenCaller;
+use milestones_middleware::{HttpError, TokenCaller};
 use milestones_tools::rpc::{
     Connection, MAX_REQUEST_BYTES, Message, RpcError, VERSIONS, explain, respond,
 };
 use milestones_tools::{BackupState, Backups, ChangeLog, Claimed, Limiter, Services, Step};
-use rsauth::{RsAuth, Scope};
+use rsauth::{AccessTokenService, AuthError, RsAuth, Scope};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -39,15 +40,25 @@ pub(crate) struct Mcp {
     encryption: Arc<Encryption>,
     services: Services,
     limiter: Limiter,
+    tokens: Option<Arc<AccessTokenService>>,
+    token_days: u32,
 }
 
 impl Mcp {
-    pub fn new(access: McpService, encryption: Arc<Encryption>, services: Services) -> Self {
+    pub fn new(
+        access: McpService,
+        encryption: Arc<Encryption>,
+        services: Services,
+        auth: &RsAuth,
+    ) -> Self {
         Self {
             access,
             encryption,
             services,
             limiter: Limiter::default(),
+            tokens: auth.access_tokens().cloned(),
+            token_days: u32::try_from(auth.config().access_token_max().as_hours() / 24)
+                .unwrap_or(1),
         }
     }
 }
@@ -191,9 +202,12 @@ impl Connection for Caller<'_> {
             .require_plaintext(self.owner)
             .await
             .map_err(|error| RpcError::turned_off(&explain(&error.into())))?;
+        let token = self
+            .token
+            .ok_or_else(|| RpcError::turned_off("This request has no AI connection."))?;
         self.mcp
             .access
-            .grant(self.owner)
+            .grant(self.owner, token)
             .await
             .map_err(RpcError::internal)?
             .ok_or_else(|| {
@@ -209,6 +223,16 @@ async fn receive(
     caller: TokenCaller,
     request: Result<Json<Value>, JsonRejection>,
 ) -> Response {
+    match state
+        .mcp
+        .access
+        .connected(caller.user_id, caller.token_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return HttpError::from(AuthError::Unauthorized).into_response(),
+        Err(error) => return HttpError::from(error).into_response(),
+    }
     if let Err(wait) = state.mcp.limiter.admit(caller.token_id, Instant::now()) {
         let seconds = wait.as_secs() + 1;
         return (

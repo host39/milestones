@@ -43,6 +43,7 @@ pub(super) fn consent(
     username: &str,
     account: Uuid,
     settings: &McpSettings,
+    paused: &[String],
 ) -> Response {
     let hidden: String = request
         .fields()
@@ -69,9 +70,14 @@ pub(super) fn consent(
         ""
     };
     let first = if settings.enabled {
-        ""
+        String::new()
+    } else if paused.is_empty() {
+        "<li>This turns on AI access (MCP) for your account.</li>".to_owned()
     } else {
-        "<li>This turns on AI access (MCP) for your account.</li>"
+        format!(
+            "<li>This resumes access for these paused connections: {}.</li>",
+            escape(&paused.join(", "))
+        )
     };
     let checked = if request.asks(WRITE) { " checked" } else { "" };
     let body = format!(

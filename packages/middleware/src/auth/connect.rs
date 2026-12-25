@@ -36,6 +36,10 @@ impl WebSession {
     pub fn username(&self) -> &str {
         self.0.username.as_str()
     }
+
+    pub fn principal(&self) -> &Principal {
+        &self.0
+    }
 }
 
 /// A personal access token made for a connection.
@@ -43,8 +47,15 @@ pub struct Connection {
     pub secret: SessionToken,
     pub writable: bool,
     pub expires_in_seconds: i64,
+    pub expires_at: i64,
     id: AccessTokenId,
     owner: WebSession,
+}
+
+impl Connection {
+    pub fn id(&self) -> Uuid {
+        self.id.as_uuid()
+    }
 }
 
 impl Connections {
@@ -98,6 +109,7 @@ impl Connections {
             secret: created.token,
             writable,
             expires_in_seconds: days * 24 * 60 * 60,
+            expires_at: created.access_token.expires_at.as_microsecond(),
             id: created.access_token.id,
             owner: session.clone(),
         })

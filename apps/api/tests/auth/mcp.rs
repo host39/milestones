@@ -54,7 +54,7 @@ fn hello(version: &str) -> Value {
     )
 }
 
-async fn token(client: &Client<'_>, scope: &str) -> (String, String) {
+async fn personal_token(client: &Client<'_>, scope: &str) -> (String, String) {
     let issued = client
         .write(
             "POST",
@@ -66,6 +66,29 @@ async fn token(client: &Client<'_>, scope: &str) -> (String, String) {
         )
         .await;
     assert_eq!(issued.status, StatusCode::CREATED);
+    let id = issued.body["data"]["accessToken"]["id"].as_str().unwrap();
+    (data(&issued.body, "token").to_string(), id.to_string())
+}
+
+async fn connection(
+    client: &Client<'_>,
+    name: &str,
+    write: bool,
+    destructive: bool,
+    projects: Option<Vec<Uuid>>,
+) -> (String, String) {
+    let issued = client
+        .write(
+            "POST",
+            "/api/v1/mcp/connections",
+            None,
+            json!({
+                "name": name, "write": write, "allowDestructive": destructive,
+                "projectIds": projects, "expiresInDays": 1
+            }),
+        )
+        .await;
+    assert_eq!(issued.status, StatusCode::CREATED, "{}", issued.body);
     let id = issued.body["data"]["accessToken"]["id"].as_str().unwrap();
     (data(&issued.body, "token").to_string(), id.to_string())
 }
@@ -224,8 +247,14 @@ async fn remote_mcp_requires_read_tokens_and_selected_projects(pool: DbPool) {
     let selected = project(&root, "Selected").await;
     let outside = project(&root, "Outside selection").await;
     let foreign = project(&user, "Foreign project").await;
-    let (read_token, token_id) = token(&root, "read").await;
-    let (write_token, _) = token(&root, "write").await;
+    let (read_token, token_id) =
+        connection(&root, "Project reader", false, false, Some(vec![selected])).await;
+    let (write_token, _) = personal_token(&root, "write").await;
+    settings(
+        &root,
+        json!({"enabled":false, "allowDestructive":false, "projectIds":null}),
+    )
+    .await;
 
     let list = message("tools/list", json!({}));
     let off = rpc(&app, Some(&read_token), MCP, list, &[]).await;
@@ -312,7 +341,7 @@ async fn remote_mcp_requires_read_tokens_and_selected_projects(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn mcp_changes_follow_the_settings_and_are_recorded(pool: DbPool) {
+async fn mcp_changes_follow_connection_limits_and_are_recorded(pool: DbPool) {
     migrate::prepare(&pool, true).await.unwrap();
     let setup = RandomTokens.issue().0;
     let auth = tokens(&pool, setup.expose(), true).await;
@@ -336,29 +365,28 @@ async fn mcp_changes_follow_the_settings_and_are_recorded(pool: DbPool) {
         settings(&root, access(false)).await.body["data"],
         access(false)
     );
-    let issued = root
-        .write(
-            "POST",
-            "/api/auth/tokens",
-            None,
-            json!({"name":"Planner", "scopes":["read", "write"], "expiresInDays":1}),
-        )
-        .await;
-    let token = data(&issued.body, "token");
-    let token_id = &issued.body["data"]["accessToken"]["id"];
+    let (limited, limited_id) = connection(&root, "Planner", true, false, None).await;
 
-    let project = call(&app, token, "create_project", json!({"title":"Launch"}))
+    let project = call(&app, &limited, "create_project", json!({"title":"Launch"}))
         .await
         .unwrap();
     let id = &project["id"];
     let edit = json!({"projectId":id, "revision":project["revision"]});
     assert_eq!(
-        call(&app, token, "delete_project", edit.clone())
+        call(&app, &limited, "delete_project", edit.clone())
             .await
             .unwrap_err(),
         "Unknown tool."
     );
     settings(&root, access(true)).await;
+    let (token, token_id) = connection(&root, "Administrator", true, true, None).await;
+    let token = token.as_str();
+    assert_eq!(
+        call(&app, &limited, "delete_project", edit.clone())
+            .await
+            .unwrap_err(),
+        "Unknown tool."
+    );
     let stale = json!({"projectId":id, "revision":99});
     call(&app, token, "delete_project", stale)
         .await
@@ -372,7 +400,12 @@ async fn mcp_changes_follow_the_settings_and_are_recorded(pool: DbPool) {
         .unwrap()
         .iter()
         .map(|entry| {
-            assert_eq!(&entry["tokenId"], token_id);
+            let expected_token = if entry["tool"] == "create_project" {
+                &limited_id
+            } else {
+                &token_id
+            };
+            assert_eq!(entry["tokenId"], expected_token.as_str());
             assert_eq!(&entry["recordId"], id);
             (
                 entry["tool"].as_str().unwrap(),
@@ -452,6 +485,123 @@ async fn mcp_changes_follow_the_settings_and_are_recorded(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn paused_connections_keep_their_limits_and_disconnected_tokens_stay_revoked(pool: DbPool) {
+    migrate::prepare(&pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let mut configuration = config();
+    configuration.web_origin = Some("https://browser.example.org".parse().unwrap());
+    let app = app_with_storage(pool, &auth, None, configuration);
+    let signed = register(&app, "root", Some(setup.expose())).await;
+    let root = Client {
+        router: &app,
+        token: data(&signed, "token"),
+    };
+    let holiday = project(&root, "Holiday").await;
+    let diary = project(&root, "Private diary").await;
+    let (unrelated, unrelated_id) = personal_token(&root, "read").await;
+    let browser_issue = request("POST", "/web/api/v1/mcp/connections")
+        .header("Cookie", format!("__Host-milestones={}", root.token))
+        .header("Origin", "https://browser.example.org")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Milestones-CSRF", "1")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"name":"Browser", "write":false, "allowDestructive":false, "projectIds":null})
+                .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        send(&app, browser_issue).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let (first, first_id) =
+        connection(&root, "Holiday planner", true, false, Some(vec![holiday])).await;
+    let defaults = |enabled| json!({"enabled":enabled, "allowDestructive":true, "projectIds":null});
+    assert_eq!(
+        settings(&root, defaults(false)).await.status,
+        StatusCode::OK
+    );
+    let listed = read(&app, "/api/v1/mcp/connections", Some(root.token)).await;
+    assert_eq!(listed.body["total"], 1);
+    assert_eq!(listed.body["items"][0]["id"], first_id);
+    let (second, _) = connection(&root, "Local AI apps", true, true, Some(vec![diary])).await;
+    for token in [&first, &second] {
+        let paused = rpc(
+            &app,
+            Some(token),
+            MCP,
+            message("tools/list", json!({})),
+            &[],
+        )
+        .await;
+        assert_eq!(paused.body["error"]["code"], -32001);
+    }
+
+    assert_eq!(settings(&root, defaults(true)).await.status, StatusCode::OK);
+    assert!(
+        call(&app, &first, "get_project", json!({"projectId":holiday}))
+            .await
+            .is_ok()
+    );
+    assert!(
+        call(&app, &first, "get_project", json!({"projectId":diary}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(&app, &second, "get_project", json!({"projectId":diary}))
+            .await
+            .is_ok()
+    );
+    let tools = rpc(
+        &app,
+        Some(&first),
+        MCP,
+        message("tools/list", json!({})),
+        &[],
+    )
+    .await;
+    assert!(
+        !tools.body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "delete_project")
+    );
+
+    let unrelated_disconnect = root
+        .write(
+            "DELETE",
+            &format!("/api/v1/mcp/connections/{unrelated_id}"),
+            None,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(unrelated_disconnect.status, StatusCode::NOT_FOUND);
+    let revoked = root
+        .write("DELETE", "/api/v1/mcp/connections", None, Value::Null)
+        .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+    let (new, _) = connection(&root, "New planner", false, false, None).await;
+    let remaining = read(&app, "/api/auth/tokens", Some(root.token)).await;
+    assert_eq!(remaining.body["total"], 2);
+    assert!(
+        remaining.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|token| token["id"] == unrelated_id)
+    );
+    for token in [&first, &second, &unrelated] {
+        sign_in_needed(&rpc(&app, Some(token), MCP, hello(VERSION), &[]).await);
+    }
+    let active = rpc(&app, Some(&new), MCP, hello(VERSION), &[]).await;
+    assert_eq!(active.body["result"]["protocolVersion"], VERSION);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_change_is_undone_once_by_its_client_or_by_the_account(pool: DbPool) {
     migrate::prepare(&pool, true).await.unwrap();
     let setup = RandomTokens.issue().0;
@@ -473,15 +623,8 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(pool: DbPool) {
     settings(&root, on(true)).await;
     let mut clients = Vec::new();
     for name in ["Planner", "Other"] {
-        let issued = root
-            .write(
-                "POST",
-                "/api/auth/tokens",
-                None,
-                json!({"name":name, "scopes":["read", "write"], "expiresInDays":1}),
-            )
-            .await;
-        clients.push(data(&issued.body, "token").to_owned());
+        let (token, _) = connection(&root, name, true, false, None).await;
+        clients.push(token);
     }
     let project = project(&root, "Launch").await;
     let rename = async |title: &str| {
