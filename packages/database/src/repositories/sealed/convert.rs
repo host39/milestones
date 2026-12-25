@@ -10,7 +10,10 @@ use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::sealed::{Columns, IS_ENCRYPTED, invalid, notify, quota, write};
+use crate::repositories::record::reserved;
+use crate::repositories::sealed::{
+    Columns, IS_ENCRYPTED, id_reserved, invalid, notify, quota, write,
+};
 use crate::repositories::search::terms;
 
 const BATCH: usize = 2000;
@@ -155,7 +158,8 @@ const SHARES_SEALED: &str = "SELECT
 const POSITION: &str =
     "SELECT seq FROM sealed_spaces WHERE id = $1 AND kind = 'account' FOR UPDATE";
 
-const CLEAR_SEALED: [&str; 6] = [
+const CLEAR_SEALED: [&str; 7] = [
+    "SELECT set_config('milestones.replace_owner', $1::uuid::text, true)",
     "DELETE FROM sealed_members WHERE account_id = $1",
     "DELETE FROM sealed_records WHERE space_id = $1",
     "INSERT INTO retired_attachments (owner_id, file_id)
@@ -408,6 +412,11 @@ impl Conversion {
 
 /// The records contradict each other, for example a task without its project.
 fn refused(error: sqlx::Error) -> DomainError {
+    if reserved(&error)
+        || error.as_database_error().and_then(|db| db.constraint()) == Some("records_pkey")
+    {
+        return id_reserved();
+    }
     let sqlstate = error.as_database_error().and_then(|error| error.code());
     if !sqlstate
         .as_ref()

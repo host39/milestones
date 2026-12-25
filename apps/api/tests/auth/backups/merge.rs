@@ -25,8 +25,10 @@ use crate::backups::{
     sprints, team_options,
 };
 use crate::resources::{Client, FIRST, hidden, sessions_with_storage};
+use crate::sealed::Device;
+use crate::sharing::{account, join};
 use crate::tasks::{SECOND, create_item};
-use crate::{Reply, data, request, send};
+use crate::{Reply, data, register, request, send};
 
 pub(super) async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
     let goal = crate::projects::goal(owner).await;
@@ -731,6 +733,62 @@ async fn check_attachment_rollback(
     .fetch_one(pool)
     .await?;
     assert!(empty);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn encrypted_planning_ids_survive_import_attempts_by_other_accounts(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    let (folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let owner = Device::new(&router, &user).await;
+    let viewer = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let additional = register(&router, "second", None).await;
+    let second = Client {
+        router: &router,
+        token: data(&additional, "token"),
+    };
+    let project = crate::tasks::project(&owner.client).await;
+    let (task, _) = create_item(
+        &owner.client,
+        &format!("{project}/tasks"),
+        FIRST,
+        json!({"title":"Preserved"}),
+    )
+    .await;
+    join(&owner.client, &viewer, &project, "root", "viewer").await;
+    assert_eq!(viewer.get(&task).await.status, StatusCode::OK);
+    let member = format!("{project}/members/{}", account(&admin));
+    let revoke = owner
+        .client
+        .write("DELETE", &member, None, Value::Null)
+        .await;
+    assert_eq!(revoke.status, StatusCode::NO_CONTENT);
+    let archive = export(&pool, &storage, &owner.client, json!({})).await?;
+    owner.turn_on().await;
+    for other in [&viewer, &second] {
+        let before = other.get("/api/v1/changes").await.body;
+        let refused = merge(other, &archive).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(refused.body["code"], "BACKUP_CONFLICT");
+        assert_eq!(other.get("/api/v1/changes").await.body, before);
+        assert_eq!(other.get(&task).await.status, StatusCode::NOT_FOUND);
+    }
+    let disabled = owner.turn_off().await;
+    assert_eq!(disabled.status, StatusCode::NO_CONTENT, "{}", disabled.body);
+    assert_eq!(
+        data(&owner.client.get(&task).await.body, "title"),
+        "Preserved"
+    );
+    join(&owner.client, &viewer, &project, "root", "viewer").await;
+    assert_eq!(viewer.get(&task).await.status, StatusCode::OK);
+    tokio::fs::remove_dir_all(folder).await?;
     Ok(())
 }
 

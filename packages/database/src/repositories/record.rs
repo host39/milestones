@@ -3,6 +3,11 @@ use milestones_core::{DomainError, DomainResult, Presentation, Record};
 pub(crate) use milestones_core::{stale, validate_create, validate_save};
 use uuid::Uuid;
 
+/// The trigger and its concurrent-insert unique index report the same constraint.
+pub(crate) fn reserved(error: &sqlx::Error) -> bool {
+    error.as_database_error().and_then(|db| db.constraint()) == Some("record_reservations_id")
+}
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct HeaderRow {
     id: Uuid,

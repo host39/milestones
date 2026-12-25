@@ -180,7 +180,7 @@ impl<'a> Device<'a> {
         reply.body["data"].clone()
     }
 
-    async fn turn_off(&self) -> Reply {
+    pub(crate) async fn turn_off(&self) -> Reply {
         let mut records = Vec::new();
         let mut seq = json!(0);
         for record in self.records(&self.account).await {
@@ -883,6 +883,21 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
     assert_eq!(records[0]["content"], Value::Null);
     assert_eq!(records[0]["seq"], json!(2));
 
+    // A record created while encrypted stays reserved after deletion. A
+    // collision also rolls back the unrelated new record in the same request.
+    let add = |id: &str| {
+        let content = seal(&stranger.keys, &stranger.account, "goal", id, 1, &json!({}));
+        json!({"spaceId":stranger.account,"kind":"goal","id":id,"version":1,"content":content,"fileId":null})
+    };
+    let blocked = stranger.save(json!([add(&other), add(&id)])).await;
+    failure(
+        &blocked,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "RECORD_ID_RESERVED",
+    );
+    assert!(stranger.records(&stranger.account).await.is_empty());
+    done(&stranger.save(json!([add(&other)])).await);
+
     // Turning off needs the newest position.
     let body = json!({"seq":1,"records":[]});
     let path = format!("{SEALED}/disable");
@@ -1096,6 +1111,14 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     );
     done(&owner.client.write("PATCH", &place, None, role).await);
     done(&member.save(new_work).await);
+    let reserved_for: Uuid = sqlx::query_scalar(
+        "SELECT owner_id FROM record_reservations WHERE id = $1 AND kind = 'work'",
+    )
+    .bind(Uuid::parse_str(&work).expect("work ID"))
+    .fetch_one(&pool)
+    .await
+    .expect("shared work reservation");
+    assert_eq!(reserved_for.to_string(), owner.account);
     let field = Uuid::now_v7().to_string();
     failure(
         &member

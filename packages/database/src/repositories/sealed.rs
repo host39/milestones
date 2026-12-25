@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::repositories::attachments::{exceeded, release};
 use crate::repositories::owner::OwnerWrite;
+use crate::repositories::record::reserved;
 
 mod convert;
 mod quota;
@@ -161,7 +162,17 @@ const RETIRE_FILES: &str = "WITH unused AS (
      INSERT INTO retired_attachments (file_id, owner_id) SELECT id, owner_id FROM unused";
 
 fn failed(error: sqlx::Error) -> DomainError {
+    if reserved(&error) {
+        return id_reserved();
+    }
     DomainError::internal("database.sealed.failed", error)
+}
+
+fn id_reserved() -> DomainError {
+    DomainError::business_rule(
+        "A record ID is already in use. No planning records were changed.",
+        "RECORD_ID_RESERVED",
+    )
 }
 
 fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
