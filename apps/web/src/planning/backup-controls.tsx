@@ -1,18 +1,15 @@
-import type { BackupDto, BackupPreviewDto, ExportRequest } from "@milestones/contracts";
+import type { BackupPreviewDto, ExportRequest } from "@milestones/contracts";
 import { type ReactNode, useState } from "react";
 
 export function Selection({
   projects,
   filter,
   prepare,
-  resume,
 }: {
   projects: { id: string; title: string; archived?: boolean }[];
   /** Set when `projects` is only the filtered part of the list, so ticks outside it stay. */
   filter?: ReactNode;
   prepare: (selection: ExportRequest) => void;
-  /** Opens the last backup on the server. Without it, this device writes the backup. */
-  resume?: () => void;
 }) {
   const [selected, setSelected] = useState(false);
   const [ids, setIds] = useState<string[]>([]);
@@ -68,11 +65,7 @@ export function Selection({
         />
         Include Attachments
       </label>
-      <p>
-        {resume
-          ? "When ready, this unencrypted ZIP replaces the previous backup on the server, even for selected projects. You can encrypt the download."
-          : "This device writes the backup. The server gets nothing of it. Comments and status updates are not in a backup."}
-      </p>
+      <p>The device writes the backup. Comments and status updates are excluded.</p>
       <button
         type="button"
         className="primary"
@@ -81,13 +74,8 @@ export function Selection({
           prepare({ includeAttachments: attachments, ...(selected && { projectIds: checkedIds }) })
         }
       >
-        {resume ? "Prepare Backup" : "Next"}
+        Next
       </button>
-      {resume && (
-        <button type="button" className="control" onClick={resume}>
-          Open Existing Backup
-        </button>
-      )}
     </>
   );
 }
@@ -118,7 +106,6 @@ export function Password({
 }
 
 export type Encryption = { encrypt: boolean; setEncrypt: (value: boolean) => void };
-const exportTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function Download({
   backup,
@@ -126,26 +113,15 @@ export function Download({
   encrypt,
   setEncrypt,
 }: Encryption & {
-  /** This device writes a backup without `requestedAt` when it is saved. */
-  backup: Pick<BackupDto, "selectedProjects" | "includeAttachments"> & { requestedAt?: string };
+  backup: { selectedProjects: number | null; includeAttachments: boolean };
   save: (password?: string) => void;
 }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const { requestedAt } = backup;
   const tooLong = Array.from(password).length > 1024;
   return (
     <>
-      {requestedAt && <p role="status">Backup ready.</p>}
       <dl className="detail-fields">
-        {requestedAt && (
-          <div>
-            <dt>Export Requested</dt>
-            <dd>
-              <time dateTime={requestedAt}>{exportTime.format(new Date(requestedAt))}</time>
-            </dd>
-          </div>
-        )}
         <div>
           <dt>Scope</dt>
           <dd>
@@ -173,19 +149,14 @@ export function Download({
       </label>
       {encrypt && (
         <>
-          <p>
-            {requestedAt && "The server uses your password to encrypt the download. "}A lost
-            password makes this backup unreadable.
-          </p>
+          <p>A lost password makes this backup unreadable.</p>
           <Password label="Backup Password" value={password} change={setPassword} />
           <Password label="Confirm Password" value={confirm} change={setConfirm} />
           {tooLong && <p role="alert">Use up to 1024 characters.</p>}
           {confirm && confirm !== password && <p role="alert">Passwords don’t match.</p>}
         </>
       )}
-      {!encrypt && !requestedAt && (
-        <p role="alert">Anyone who gets this file can read everything in it.</p>
-      )}
+      {!encrypt && <p role="alert">Anyone who gets this file can read everything in it.</p>}
       <button
         type="button"
         className="primary"
