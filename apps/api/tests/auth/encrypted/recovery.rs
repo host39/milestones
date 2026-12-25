@@ -93,29 +93,41 @@ async fn interrupted(pool: DbPool, with_subtask: bool) {
     assert!(next.assistant_projects().is_empty());
     let problems = next.problems().await;
     assert_eq!(problems.len(), 1);
-    let archived = format!("{PROJECTS}?archived=true");
     if with_subtask {
         assert_eq!((problems[0].code, problems[0].count), ("TASKS_ORPHANED", 2));
-        assert_eq!(code(next.back_up(&ALL, None).await), "BACKUP_INCOMPLETE");
-        assert_eq!(code(next.disable().await), "TASKS_ORPHANED");
-        assert!(titles(&next, &archived).await.is_empty());
+        refuses_incomplete_recovery(&next).await;
         assert_eq!(open().await.problems().await[0].count, 2);
-        return;
+    } else {
+        assert_eq!(
+            (problems[0].code, problems[0].count),
+            ("TASKS_RECOVERED", 1)
+        );
+        let fresh = open().await;
+        preserves_recovered_tasks(&fresh, &project, survivor).await;
     }
-    assert_eq!(
-        (problems[0].code, problems[0].count),
-        ("TASKS_RECOVERED", 1)
+}
+
+async fn refuses_incomplete_recovery(device: &Engine<Line>) {
+    assert_eq!(code(device.back_up(&ALL, None).await), "BACKUP_INCOMPLETE");
+    assert_eq!(code(device.disable().await), "TASKS_ORPHANED");
+    assert!(
+        titles(device, &format!("{PROJECTS}?archived=true"))
+            .await
+            .is_empty()
     );
-    let fresh = open().await;
-    assert_eq!(fresh.problems().await, []);
-    assert_eq!(titles(&fresh, &archived).await, ["Recovered tasks"]);
-    let projects = get(&fresh, &archived).await;
+}
+
+async fn preserves_recovered_tasks(device: &Engine<Line>, original: &str, survivor: &str) {
+    let archived = format!("{PROJECTS}?archived=true");
+    assert_eq!(device.problems().await, []);
+    assert_eq!(titles(device, &archived).await, ["Recovered tasks"]);
+    let projects = get(device, &archived).await;
     let id = projects["items"][0]["id"].as_str().expect("new ID");
-    assert_ne!(id, project);
-    let work = get(&fresh, &format!("{PROJECTS}/{id}/tasks/{survivor}")).await;
+    assert_ne!(id, original);
+    let work = get(device, &format!("{PROJECTS}/{id}/tasks/{survivor}")).await;
     assert_eq!(data(&work, "title"), "Still here");
-    let archive = fresh.back_up(&ALL, None).await.expect("restorable");
-    let preview = fresh
+    let archive = device.back_up(&ALL, None).await.expect("restorable");
+    let preview = device
         .preview_backup(archive, None)
         .await
         .expect("valid archive");
