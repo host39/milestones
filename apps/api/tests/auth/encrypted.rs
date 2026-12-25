@@ -125,6 +125,13 @@ impl Server for Line {
     async fn drop_kept(&self, space: uuid::Uuid) {
         self.copies.borrow_mut().remove(&space);
     }
+
+    async fn forget_reviewed(&self, space: uuid::Uuid, expected: &[SealedRecordDto]) -> bool {
+        if self.kept(space).await != expected {
+            return false;
+        }
+        self.copies.borrow_mut().remove(&space).is_some()
+    }
 }
 
 pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Line {

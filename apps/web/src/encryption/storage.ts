@@ -145,6 +145,24 @@ export function recordCache(account: string) {
         leases.delete(space);
       }
     },
+    async forgetReviewed(space: string, expected: string) {
+      const session = leases.get(space);
+      if (account !== space || !session || session.replace) return false;
+      let removed = false;
+      await access(space, (store, rows, marker) => {
+        if (marker?.lease !== session.lease || marker.complete?.identity !== identity) return;
+        const request: IDBRequest<Row[]> = store.getAll(rows);
+        request.onsuccess = () => {
+          const current = request.result.sort((a, b) => a.seq - b.seq);
+          if (!current.length || `[${current.map((row) => row.record).join(",")}]` !== expected)
+            return;
+          store.delete(under(account, space));
+          removed = true;
+        };
+      });
+      if (removed) leases.delete(space);
+      return removed;
+    },
     async dropKept(space: string) {
       const session = leases.get(space);
       leases.delete(space);

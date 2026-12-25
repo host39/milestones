@@ -15,6 +15,7 @@ mod files;
 mod folder;
 mod keys;
 mod problem;
+mod recovery;
 mod server;
 mod share;
 mod state;

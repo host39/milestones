@@ -383,7 +383,11 @@ impl<S: Server> Engine<S> {
                 self.store.orphaned_tasks(self.account),
             ))
             .chain(state.missing_files(&self.store))
-            .chain(state.went_back.then(Problem::went_back))
+            .chain(
+                state
+                    .went_back
+                    .then(|| Problem::went_back(state.private_fork().map(|_| self.account))),
+            )
             .chain(state.closed.iter().cloned())
             .chain(state.invitation_problems.iter().cloned())
             .chain(state.waiting.iter().cloned())

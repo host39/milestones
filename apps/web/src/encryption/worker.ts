@@ -114,6 +114,8 @@ const calls = {
     return device().restoreBackup(await read(file), password, replacement);
   },
   problems: () => device().problems(),
+  previousBackup: () => device().previousBackup(),
+  acceptServerCopy: (receipt: string) => device().acceptServerCopy(receipt),
   keyOf: (account: string) => device().keyOf(account),
   acceptKey: (account: string, code: string, verified: boolean) =>
     device().acceptKey(account, code, verified),

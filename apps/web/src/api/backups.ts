@@ -161,8 +161,11 @@ function checkSize(minimum: number, maximum: number, buffered = false) {
 
 /** Asks where the backup goes, while the click still allows that. A browser without that question
  * collects the backup in memory and puts it into its downloads. */
-export async function chooseTarget(encrypted: boolean) {
-  const suggestedName = `milestones-backup-${new Date().toISOString().slice(0, 10)}.zip${encrypted ? ".age" : ""}`;
+export async function chooseTarget(
+  encrypted: boolean,
+  kind: "backup" | "earlier-private" = "backup"
+) {
+  const suggestedName = `milestones-${kind}-${new Date().toISOString().slice(0, 10)}.zip${encrypted ? ".age" : ""}`;
   const browser: Window & {
     showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
   } = window;
