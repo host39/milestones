@@ -100,6 +100,7 @@ struct Reader<'a> {
     owner: Uuid,
     /// `None` for the whole account.
     selected: Option<&'a BTreeSet<Uuid>>,
+    include_attachments: bool,
     /// Entries of each record in the order they were made.
     history: HashMap<Uuid, Vec<&'a Event>>,
     rows: BTreeMap<&'static str, Vec<String>>,
@@ -474,15 +475,33 @@ impl<'a> Reader<'a> {
                 self.push_record("dependencies", dependency.record(), row);
             }
         }
+        if !self.include_attachments {
+            return;
+        }
         for AttachmentRow { item, .. } in data.attachments.values() {
+            if !is_live(item.record(), self.owner) {
+                continue;
+            }
             let target = target_id(item.target());
             let (goal, work) = match item.target() {
                 // The server leaves the files of goals out of a selection.
-                AttachmentTarget::Goal(id) if self.selected.is_none() => (Some(id), None),
+                AttachmentTarget::Goal(id) if self.selected.is_none() => {
+                    if data.goals.get(id).is_some_and(|goal| {
+                        goal.id() == id
+                            && goal.record().owner() == self.owner
+                            && goal.record().is_deleted()
+                    }) {
+                        // Keep a file that arrived after a different device deleted
+                        // its goal. The archive cannot restore it to that target.
+                        self.omissions.insert((RecordKind::Attachment, item.id()));
+                        continue;
+                    }
+                    (Some(id), None)
+                }
                 AttachmentTarget::Goal(_) => continue,
                 _ => (None, work.get(&target)),
             };
-            if !is_live(item.record(), self.owner) || goal.is_none() && work.is_none() {
+            if goal.is_none() && work.is_none() {
                 continue;
             }
             let row = json!({
@@ -852,26 +871,17 @@ impl Store {
                 data,
                 owner,
                 selected,
+                include_attachments,
                 history,
                 rows: BTreeMap::new(),
                 files: Vec::new(),
                 omissions: BTreeSet::new(),
             };
             reader.read_all()?;
-            let Reader {
-                mut rows,
-                mut files,
-                omissions,
-                ..
-            } = reader;
-            if !include_attachments {
-                rows.remove("attachments");
-                files.clear();
-            }
             Ok(Backup {
-                rows,
-                files,
-                omissions,
+                rows: reader.rows,
+                files: reader.files,
+                omissions: reader.omissions,
             })
         })
     }
