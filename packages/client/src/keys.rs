@@ -179,12 +179,13 @@ impl Circle {
         Ok(())
     }
 
+    pub fn fingerprint(&self) -> Result<String, VaultError> {
+        self.identity.public().fingerprint(self.identity.account())
+    }
+
     pub fn seen(&self) -> Result<SeenSharing, VaultError> {
         Ok(SeenSharing {
-            key: self
-                .identity
-                .public()
-                .fingerprint(self.identity.account())?,
+            key: self.fingerprint()?,
             revision: self.revision,
         })
     }

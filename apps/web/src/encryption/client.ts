@@ -311,9 +311,13 @@ export function wasEncrypted(account: Account) {
   return memoriesOf(account).length > 0;
 }
 
-/** Only when the person says that encryption is off. */
-export function forgetEncryption(account: Account) {
-  for (const [key] of memoriesOf(account)) localStorage.removeItem(key);
+/** Only when the person says that encryption is off. The account ID may have changed. */
+export async function forgetEncryption(account: Account) {
+  const memories = memoriesOf(account);
+  const ids = new Set([account.id, ...memories.map(([key]) => key.slice(memoryPrefix.length))]);
+  const removed = await Promise.all([...ids].map(forget));
+  if (!removed.every(Boolean)) throw new Error("Could not clear the encrypted cache.");
+  for (const [key] of memories) localStorage.removeItem(key);
   localStorage.removeItem(nameKey);
 }
 
@@ -387,9 +391,11 @@ export async function turnOff(account: Account) {
     await call("disable");
   });
   lock();
-  forgetEncryption(account);
-  await forget(account.id);
-  onSwitched?.();
+  try {
+    await forgetEncryption(account);
+  } finally {
+    onSwitched?.();
+  }
 }
 
 export async function replaceKey(account: Account, ways: Way[]) {

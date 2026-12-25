@@ -61,6 +61,7 @@ impl<S: Server> Engine<S> {
             ring.retire();
         }
         let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref()).await?;
+        server.bind_cache(&circle.fingerprint()?);
         let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
         let (router, _) = milestones_planning::router()

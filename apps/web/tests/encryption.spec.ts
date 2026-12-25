@@ -343,8 +343,10 @@ for (const { name, key, username, typed } of [
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Encryption Is Off" })).toBeVisible();
     await expect(menu(page)).toHaveCount(0);
+    expect(await cacheCounts(page, true)).toEqual([1, 1]);
     await page.getByRole("button", { name: "I Turned It Off" }).click();
     await expect(menu(page)).toBeVisible();
+    expect(await cacheCounts(page)).toEqual([0, 0]);
     await page.reload();
     await expect(menu(page)).toBeVisible();
   });

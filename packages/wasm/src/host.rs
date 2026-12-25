@@ -20,6 +20,9 @@ extern "C" {
         body: JsValue,
     ) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(method, js_name = bindCache)]
+    fn bind(this: &Host, identity: &str);
+
     /// The kept records of a space as a JSON list.
     #[wasm_bindgen(method, catch)]
     async fn kept(this: &Host, space: String) -> Result<JsValue, JsValue>;
@@ -71,6 +74,10 @@ impl Server for Host {
     async fn send(&self, call: Call) -> Option<Reply> {
         let answer = Host::send(self, call.method, call.path, body(call.payload));
         read(&answer.await.ok()?)
+    }
+
+    fn bind_cache(&self, identity: &str) {
+        Host::bind(self, identity);
     }
 
     async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {

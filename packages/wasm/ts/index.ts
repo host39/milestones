@@ -23,6 +23,7 @@ export type Input = string | Uint8Array | undefined;
 export type Host = {
   /** Nothing when the server did not answer. */
   send(method: string, path: string, body: Input): Promise<Answer | undefined>;
+  bindCache(identity: string): void;
   kept(space: string): Promise<string>;
   keep(space: string, records: string): Promise<void>;
   dropKept(space: string): Promise<void>;

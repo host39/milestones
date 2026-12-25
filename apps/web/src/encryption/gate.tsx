@@ -34,7 +34,7 @@ type State =
   | { kind: "asking" }
   | { kind: "locked"; vault: Vault }
   /** This browser saw the account encrypted, and the server says that it is not. */
-  | { kind: "off" }
+  | { kind: "off"; busy?: boolean }
   /** The server has an older vault than this browser saw. */
   | { kind: "older" }
   | { kind: "failed"; message: string };
@@ -155,10 +155,15 @@ export function Gate({ account, signOut, logoutFailed, children }: Props) {
         {state.kind === "off" && (
           <EncryptionOff
             device="browser"
-            confirm={() => {
-              forgetEncryption(account);
-              trustServer();
-              setState({ kind: "open", encrypted: false });
+            busy={state.busy}
+            confirm={async () => {
+              setState({ kind: "off", busy: true });
+              try {
+                await forgetEncryption(account);
+                again();
+              } catch {
+                setState({ kind: "failed", message: "Could not clear the encrypted cache." });
+              }
             }}
           />
         )}
