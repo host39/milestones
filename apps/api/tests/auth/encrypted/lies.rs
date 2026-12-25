@@ -387,6 +387,44 @@ async fn restore(pool: &DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_tab_cannot_overwrite_a_restored_history_before_its_first_pull(pool: DbPool) {
+    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let wire = line(&router, &user, false);
+    let (tab, _) = start(&wire, &user).await;
+    let (beds, _) = project(&tab, "Beds", "Plant").await;
+    tab.sync().await.expect("saved");
+    let all = milestones_client::BackupChoice {
+        projects: None,
+        include_attachments: true,
+    };
+    let archive = tab.back_up(&all, None).await.expect("complete backup");
+    let token = tab
+        .preview_backup(archive.clone(), None)
+        .await
+        .expect("preview")
+        .replacement_token;
+    assert!(token.is_some());
+    let path = format!("{PROJECTS}/{beds}");
+    let tag = data(&get(&tab, &path).await, "revision").to_owned();
+    let before = wire.kept(me(&user).id).await;
+    // Same sequence, same versions, and a valid signed-in session in the tab.
+    run(&pool, "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
+    let reply = try_ask(&tab, "PATCH", &path, &tag, json!({"title":"Stale"})).await;
+    assert_eq!(reply.status, 409);
+    assert_eq!(reply.code(), Some("SEALED_HISTORY_CHANGED"));
+    assert_eq!(wire.kept(me(&user).id).await, before);
+    tab.sync().await.expect("reload after restore");
+    assert_eq!(data(&get(&tab, &path).await, "title"), "Beds");
+    assert_eq!(
+        code(tab.restore_backup(archive, None, token).await),
+        "BACKUP_REPLACE_CONFLICT"
+    );
+    ask(&tab, "PATCH", &path, &tag, json!({"title":"Reviewed"})).await;
+    assert_eq!(data(&get(&tab, &path).await, "title"), "Reviewed");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
     let (router, user, _) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;

@@ -22,15 +22,17 @@ mod tests;
 
 /// Another device changed a record first, or the caller's role changed.
 pub const SEALED_CONFLICT: &str = "SEALED_CONFLICT";
+pub const SEALED_HISTORY_CHANGED: &str = "SEALED_HISTORY_CHANGED";
 /// The account is encrypted, so the routes that read or write plaintext are closed to it.
 pub const ACCOUNT_ENCRYPTED: &str = "ACCOUNT_ENCRYPTED";
 /// The account is not encrypted.
 pub const ACCOUNT_NOT_ENCRYPTED: &str = "ACCOUNT_NOT_ENCRYPTED";
 
-/// Codes that say that the device is behind: it reads the server again and repeats its change. The
-/// last three are RSAuth's.
-pub const CONFLICTS: [&str; 6] = [
+/// HTTP conflicts. A changed history requires a fresh decision, never an automatic retry.
+/// The last three are RSAuth's.
+pub const CONFLICTS: [&str; 7] = [
     SEALED_CONFLICT,
+    SEALED_HISTORY_CHANGED,
     ACCOUNT_ENCRYPTED,
     ACCOUNT_NOT_ENCRYPTED,
     "ENCRYPTION_REQUIRED",
@@ -233,6 +235,8 @@ pub struct SealedRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SealedChange {
     pub space: Uuid,
+    /// Absent only while creating an account's first encrypted space from plaintext.
+    pub history: Option<Uuid>,
     pub kind: RecordKind,
     pub id: Uuid,
     /// One more than the version it replaces.
@@ -289,7 +293,13 @@ pub trait SealedRepository: Send + Sync {
 
     /// Adds a space for a goal or project, or moves a project's space to another goal. `false`
     /// when the ID or the goal or project has a different space already.
-    async fn save_space(&self, owner: Uuid, id: Uuid, scope: SpaceScope) -> DomainResult<bool>;
+    async fn save_space(
+        &self,
+        owner: Uuid,
+        account_history: Uuid,
+        id: Uuid,
+        scope: SpaceScope,
+    ) -> DomainResult<Option<Uuid>>;
 
     /// `false` while it still has records.
     async fn delete_space(&self, owner: Uuid, id: Uuid) -> DomainResult<bool>;
@@ -331,6 +341,13 @@ fn conflict() -> DomainError {
     DomainError::business_rule(
         "Another device changed this first. Load the changes and try again.",
         SEALED_CONFLICT,
+    )
+}
+
+pub fn history_changed() -> DomainError {
+    DomainError::business_rule(
+        "The server history changed. Reload and check the restored records before trying again.",
+        SEALED_HISTORY_CHANGED,
     )
 }
 
@@ -470,6 +487,9 @@ impl SealedService {
                     _ => "Only the owner can do this.",
                 }));
             }
+            if change.history != Some(space.history) {
+                return Err(history_changed());
+            }
         }
         let touched: HashSet<Uuid> = changes.iter().map(|change| change.space).collect();
         known.retain(|id, _| touched.contains(id));
@@ -490,12 +510,17 @@ impl SealedService {
         }
     }
 
-    pub async fn save_space(&self, owner: Uuid, id: Uuid, scope: SpaceScope) -> DomainResult<()> {
-        if self.repository.save_space(owner, id, scope).await? {
-            Ok(())
-        } else {
-            Err(conflict())
-        }
+    pub async fn save_space(
+        &self,
+        owner: Uuid,
+        account_history: Uuid,
+        id: Uuid,
+        scope: SpaceScope,
+    ) -> DomainResult<Uuid> {
+        self.repository
+            .save_space(owner, account_history, id, scope)
+            .await?
+            .ok_or_else(conflict)
     }
 
     /// The records go back to the account's own space first.

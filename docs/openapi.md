@@ -46,6 +46,7 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 - `PATCH .../members/{accountId}` changes a role and `DELETE` removes a person. Members can only delete their own membership.
 - `GET /api/v1/invitations` lists pending invitations, oldest first. An account can receive up to 32 at a time (`422`, `TOO_MANY_INVITATIONS`). Older accounts above the limit can answer the first 32 to see the rest.
 - Encrypted devices read `GET /api/v1/sealed/invitations` separately from `GET /api/v1/sealed/spaces`. Each invitation can include a separately encrypted title of at most 960 base64url bytes. A missing or unreadable title uses a generic label and the invitation can still be declined. Direct encrypted invitations have the same limit of 20 in 10 minutes as account lookups. The server withholds planning records until acceptance.
+- Each change sent to `POST /api/v1/sealed/changes` or `POST /api/v1/sealed/restore` includes the `history` read with that space. Turning encryption off requires the private space’s `history` and `seq`. To create or move a shared space, send the private space’s `accountHistory` with the target. A successful `PUT /api/v1/sealed/spaces/{spaceId}` returns HTTP 200 with the shared space’s `data.history` for its first edit. On HTTP 409 with `SEALED_HISTORY_CHANGED`, reload and review the restored records before editing again.
 - `GET /api/v1/shared` lists the goals and projects shared with the account, with the owner and the role.
 - Without access, every route answers `404`, as if the goal or project did not exist.
 

@@ -219,6 +219,7 @@ async fn enable(
         admit(Some(&vault), Some(&content.kid)).map_err(crate::sealed::refused)?;
         changes.push(SealedChange {
             space: caller.user_id,
+            history: None,
             kind,
             id,
             version: 1,
@@ -268,7 +269,7 @@ async fn enable(
         (status = 204, description = "The account is not encrypted anymore"),
         (status = 400, description = "Invalid records", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "SEALED_CONFLICT when something changed since the records were read, or ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT when something changed since the records were read, or ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "SHARING_ACTIVE, FILE_MISSING or RECORD_ID_RESERVED", body = ErrorResponse),
@@ -310,7 +311,9 @@ async fn disable(
     })
     .await?;
     let conversion = encryption.conversion.begin(owner).await?;
-    conversion.decrypt(input.seq, sent, &tables).await?;
+    conversion
+        .decrypt(input.history, input.seq, sent, &tables)
+        .await?;
     tracing::info!(user_id = %owner, "api.sealed.disabled");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -327,7 +330,7 @@ async fn disable(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "FILE_MISSING, RECORD_ID_RESERVED or SEALED_QUOTA_EXCEEDED", body = ErrorResponse),

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use futures_util::TryStreamExt;
 use milestones_core::domains::sealed::{
-    ACCOUNT_ENCRYPTED, RecordKind, SEALED_CONFLICT, SealedChange,
+    ACCOUNT_ENCRYPTED, RecordKind, SEALED_CONFLICT, SealedChange, history_changed,
 };
 use milestones_core::{DomainError, DomainResult};
 use sqlx::types::{Json, JsonValue};
@@ -159,7 +159,7 @@ const SHARES_SEALED: &str = "SELECT
        OR EXISTS (SELECT FROM sealed_members WHERE account_id = $1 AND accepted_at IS NOT NULL)";
 
 const POSITION: &str =
-    "SELECT seq FROM sealed_spaces WHERE id = $1 AND kind = 'account' FOR UPDATE";
+    "SELECT history, seq FROM sealed_spaces WHERE id = $1 AND kind = 'account' FOR UPDATE";
 
 const LIVE_RECORDS: &str = "SELECT kind, id FROM sealed_records WHERE space_id = $1 AND sealed IS NOT NULL AND kind <> 'inbox'";
 
@@ -341,16 +341,20 @@ impl Conversion {
     /// Puts `tables` in the place of the sealed records, which are still those at `position`.
     pub async fn decrypt(
         mut self,
+        history: Uuid,
         position: i64,
         sent: HashSet<(RecordKind, Uuid)>,
         tables: &Tables,
     ) -> DomainResult<()> {
-        let current: Option<i64> = sqlx::query_scalar(POSITION)
+        let current: Option<(Uuid, i64)> = sqlx::query_as(POSITION)
             .bind(self.owner)
             .fetch_optional(&mut *self.tx)
             .await
             .map_err(failed)?;
-        if current != Some(position) {
+        if current.is_some_and(|(id, _)| id != history) {
+            return Err(history_changed());
+        }
+        if current != Some((history, position)) {
             return Err(DomainError::business_rule(
                 "Another device changed something. Load the changes and try again.",
                 SEALED_CONFLICT,
