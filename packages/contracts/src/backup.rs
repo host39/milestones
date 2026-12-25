@@ -79,6 +79,11 @@ pub struct BackupPreviewDto {
     #[cfg_attr(test, ts(optional))]
     #[schema(nullable = false, pattern = "^[a-f0-9]{64}$")]
     pub replacement_token: Option<String>,
+    /// Available when a merge would have to rename IDs reserved outside this account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    #[schema(nullable = false, pattern = "^[a-f0-9]{64}$")]
+    pub transfer_token: Option<String>,
 }
 
 /// A binary age file and the passphrase for this upload only.

@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use milestones_contracts::RoleDto;
-use milestones_contracts::sealed::{EnvelopeDto, SaveSealedRequest, SealedChangeDto};
+use milestones_contracts::sealed::{
+    BackupTransferDto, EnvelopeDto, SaveSealedRequest, SealedChangeDto,
+};
 use milestones_core::DomainResult;
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
 use milestones_device::Store;
@@ -23,16 +25,18 @@ pub(super) const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 
 /// How changes reach the server.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Upload {
+pub(crate) enum Upload<'a> {
     /// One edit, even when it touches several spaces or thousands of records.
     Action,
     /// A restored backup always gets the longer deadline.
     Whole,
+    /// A confirmed transfer rechecks the reviewed source and destination IDs at commit.
+    Transfer(&'a BackupTransferDto),
     /// Only for independent repairs and key rotation. Each record is already committed.
     Maintenance,
 }
 
-impl Upload {
+impl Upload<'_> {
     /// Choose the route before sending any of an edit. Even a failed retry must never
     /// leave part of the edit on the server.
     pub(super) fn route(self, count: usize, bytes: usize) -> Result<&'static str, Fault> {
@@ -43,7 +47,10 @@ impl Upload {
             ));
         }
         Ok(
-            if self == Self::Whole || count > MAX_CHANGES || bytes > MAX_UPLOAD {
+            if matches!(self, Self::Whole | Self::Transfer(_))
+                || count > MAX_CHANGES
+                || bytes > MAX_UPLOAD
+            {
                 "restore"
             } else {
                 "changes"
@@ -135,7 +142,7 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         store: &Store,
-        upload: Upload,
+        upload: Upload<'_>,
     ) -> Result<(), Fault> {
         let mut shared = self
             .spaces
@@ -170,13 +177,17 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
         outgoing: &[Outgoing],
-        upload: Upload,
+        upload: Upload<'_>,
     ) -> Result<(), Fault> {
         if outgoing.is_empty() {
             return Ok(());
         }
         let mut batch = SaveSealedRequest {
             changes: Vec::new(),
+            transfer: match upload {
+                Upload::Transfer(ids) => Some(ids.clone()),
+                _ => None,
+            },
         };
         let empty = serde_json::to_vec(&batch)?.len();
         let mut size = empty;
@@ -196,6 +207,7 @@ impl State {
                 length = serde_json::to_vec(&sealed)?.len();
                 batch = SaveSealedRequest {
                     changes: Vec::new(),
+                    transfer: None,
                 };
                 size = empty;
             }

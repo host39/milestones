@@ -90,7 +90,6 @@ export function Settings({
     return (
       <Backup
         {...backup}
-        owner={account.id}
         username={account.username}
         mode={screen}
         close={back}

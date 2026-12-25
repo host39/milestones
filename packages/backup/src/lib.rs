@@ -252,7 +252,12 @@ impl<R: Read + Seek> Files<R> {
     }
 
     pub fn read(&mut self, item: &Attachment) -> Result<Vec<u8>, PreviewError> {
-        let path = attachment_path(item.id(), item.media_type());
+        self.read_as(item.id(), item)
+    }
+
+    /// Reads the original archive entry after a transfer has reassigned its record ID.
+    pub fn read_as(&mut self, original: Uuid, item: &Attachment) -> Result<Vec<u8>, PreviewError> {
+        let path = attachment_path(original, item.media_type());
         self.0.content(&path, item.byte_size())
     }
 }

@@ -417,6 +417,7 @@ fn summary(
             attachments: result.attachments,
             omissions: result.omissions,
             replacement_token,
+            transfer_token: None,
         },
     })
 }

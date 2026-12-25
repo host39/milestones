@@ -239,13 +239,14 @@ export class Device {
     return JSON.parse(await this.#engine.previewBackup(file, password));
   }
 
-  /** Adds a backup, or replaces everything with the token of its preview. */
+  /** Adds a backup, or uses its preview token to replace data or reassign colliding IDs. */
   async restoreBackup(
     file: Uint8Array,
     password: string | undefined,
-    replacement: string | undefined
+    replacement: string | undefined,
+    transfer?: string
   ): Promise<BackupPreview> {
-    return JSON.parse(await this.#engine.restoreBackup(file, password, replacement));
+    return JSON.parse(await this.#engine.restoreBackup(file, password, replacement, transfer));
   }
 
   async problems(): Promise<Problem[]> {

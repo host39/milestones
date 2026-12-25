@@ -3,16 +3,13 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::StatusCode;
-use axum::http::header::CONTENT_LENGTH;
-use futures_util::StreamExt;
 use milestones_contracts::sealed::{
     DisableEncryptionRequest, EnableEncryptionRequest, FirstSealedDto, PlainRecordDto,
-    PlainRecordsDto, SaveSealedRequest,
+    PlainRecordsDto,
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse};
 use milestones_core::domains::sealed::{RecordKind, SEALED_CONFLICT, SealedChange};
@@ -20,98 +17,24 @@ use milestones_core::{DomainError, DomainResult};
 use milestones_database::repositories::Tables;
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use rsauth::admit;
-use serde::de::DeserializeOwned;
-use tokio::fs::File;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::admission::Work;
 use crate::config::AppState;
-use crate::routes::attachments::body;
+use crate::routes::sealed::backup::receive;
 use crate::routes::sealed::{change, details, envelope, kind};
 use crate::sealed::plain::{PlainRecord, fingerprint, read, write};
 
 /// About 100,000 records.
 const MAX_BODY: usize = milestones_core::domains::sealed::MAX_SEALED_BODY;
-const RECEIVE: Duration = Duration::from_secs(5 * 60);
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(plain))
         .routes(routes!(enable))
         .routes(routes!(disable))
-        .routes(routes!(restore))
         .route_layer(DefaultBodyLimit::max(MAX_BODY))
-}
-
-fn too_large() -> HttpError {
-    HttpError::Status {
-        status: StatusCode::PAYLOAD_TOO_LARGE,
-        message: "Request body is too large.",
-        code: "PAYLOAD_TOO_LARGE",
-    }
-}
-
-fn storage_error(error: std::io::Error) -> DomainError {
-    DomainError::internal("api.sealed.scratch.failed", error)
-}
-
-async fn scratch(state: &AppState) -> DomainResult<(File, File)> {
-    if let Some(storage) = state.attachments.as_deref() {
-        let (writer, reader) = storage.scratch().await?;
-        return Ok((writer, File::from_std(reader)));
-    }
-    // A standalone server may have no attachment directory. The anonymous
-    // file closes on cancellation and works on Windows as well as Unix.
-    let file = tokio::task::spawn_blocking(tempfile::tempfile)
-        .await
-        .map_err(|error| DomainError::internal("api.sealed.worker.failed", error))?
-        .map_err(storage_error)?;
-    let reader = file.try_clone().map_err(storage_error)?;
-    Ok((File::from_std(file), File::from_std(reader)))
-}
-
-async fn stage(request: Request, state: &AppState) -> Result<Request, HttpError> {
-    if request
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|length| length.to_str().ok()?.parse::<u64>().ok())
-        .is_some_and(|size| size > MAX_BODY as u64)
-    {
-        return Err(too_large());
-    }
-    let (parts, input) = request.into_parts();
-    let (mut writer, mut reader) = scratch(state).await?;
-    let mut remaining = MAX_BODY;
-    let mut frames = input.into_data_stream();
-    while let Some(frame) = frames.next().await {
-        let bytes = frame.map_err(|_| DomainError::validation("Invalid JSON request body."))?;
-        remaining = remaining.checked_sub(bytes.len()).ok_or_else(too_large)?;
-        writer.write_all(&bytes).await.map_err(storage_error)?;
-    }
-    writer.flush().await.map_err(storage_error)?;
-    reader.rewind().await.map_err(storage_error)?;
-    Ok(Request::from_parts(parts, body(reader)))
-}
-
-async fn receive<T: DeserializeOwned>(
-    request: Request,
-    state: &AppState,
-    caller: Caller,
-) -> Result<(T, Arc<Work>), HttpError> {
-    let queue = &state.encryption.conversions;
-    let turn = queue.reserve(caller.user_id).await?;
-    let request = tokio::time::timeout(RECEIVE, stage(request, state))
-        .await
-        .map_err(|_| HttpError::Status {
-            status: StatusCode::REQUEST_TIMEOUT,
-            message: "The request took too long",
-            code: "REQUEST_TIMEOUT",
-        })??;
-    let permit = Arc::new(queue.start(turn).await);
-    let JsonBody(input) = JsonBody::<T>::from_request(request, state).await?;
-    Ok((input, permit))
 }
 
 /// A whole account takes too long for the threads that answer requests.
@@ -317,51 +240,5 @@ async fn disable(
         .decrypt(input.history, input.seq, sent, &tables)
         .await?;
     tracing::info!(user_id = %owner, "api.sealed.disabled");
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Saves a large edit or a restored backup, all of it or none. The request has a byte limit
-/// instead of the record count limit for ordinary edits.
-#[utoipa::path(
-    post, path = "/api/v1/sealed/restore", tag = "encryption", operation_id = "restoreSealedRecords",
-    security(("bearerAuth" = [])),
-    request_body = SaveSealedRequest,
-    responses(
-        (status = 204, description = "Saved"),
-        (status = 400, description = "Invalid record", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
-        (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 413, description = "Too large", body = ErrorResponse),
-        (status = 422, description = "FILE_MISSING, RECORD_ID_RESERVED or SEALED_QUOTA_EXCEEDED", body = ErrorResponse),
-        (status = 429, description = "ENCRYPTION_BUSY", body = ErrorResponse),
-        (status = 503, description = "This server does not offer encryption", body = ErrorResponse)
-    )
-)]
-async fn restore(
-    State(state): State<AppState>,
-    caller: Caller,
-    request: Request,
-) -> Result<StatusCode, HttpError> {
-    let encryption = &state.encryption;
-    encryption.service.require_encrypted(caller.user_id).await?;
-    let (input, _permit) = receive::<SaveSealedRequest>(request, &state, caller).await?;
-    let changes = input
-        .changes
-        .into_iter()
-        .map(change)
-        .collect::<DomainResult<Vec<_>>>()?;
-    let spaces = encryption
-        .service
-        .check_restored(caller.user_id, &changes)
-        .await?;
-    encryption.admit(caller.user_id, &spaces, &changes).await?;
-    encryption
-        .service
-        .push(caller.user_id, &spaces, &changes)
-        .await?;
-    tracing::info!(user_id = %caller.user_id, changes = changes.len(), "api.sealed.restored");
     Ok(StatusCode::NO_CONTENT)
 }

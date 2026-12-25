@@ -578,6 +578,7 @@ struct Writer<'a> {
     before: BTreeMap<Uuid, i64>,
     /// Projects that assistants may not read. A project keeps that when a backup replaces it.
     excluded: BTreeSet<Uuid>,
+    exclude_imported_projects: bool,
 }
 
 impl Writer<'_> {
@@ -685,7 +686,8 @@ impl Writer<'_> {
             let record = self.record(header.record())?;
             let row = ProjectRow {
                 header: header.clone().with_record(record),
-                assistant_excluded: self.excluded.contains(&record.id()),
+                assistant_excluded: self.exclude_imported_projects
+                    || self.excluded.contains(&record.id()),
                 samples: BTreeMap::new(),
             };
             self.data.projects.set(record.id(), row);
@@ -912,6 +914,7 @@ impl Store {
         plan: &MergePlan,
         files: &HashMap<Uuid, NewFile>,
         replace: bool,
+        exclude_imported_projects: bool,
     ) -> DomainResult<()> {
         self.write(|data| {
             let mut writer = Writer {
@@ -919,6 +922,7 @@ impl Store {
                 owner: plan.owner(),
                 before: BTreeMap::new(),
                 excluded: BTreeSet::new(),
+                exclude_imported_projects,
             };
             if replace {
                 writer.clear();

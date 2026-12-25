@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::domains::sharing::limit::InviteLimit;
 use crate::domains::sharing::{MAX_INVITED_AS, MAX_MEMBERS, found, grantable, open};
-use crate::{DomainError, DomainResult, NewMember, Role, Shared};
+use crate::{DomainError, DomainResult, MAX_BACKUP_ROWS, NewMember, Role, Shared};
 
 #[cfg(test)]
 mod tests;
@@ -292,6 +292,43 @@ pub struct SealedFile {
     pub size: i64,
 }
 
+/// Identity conditions for a reviewed cross-account encrypted merge.
+pub struct BackupTransfer {
+    pub sources: Vec<Uuid>,
+    pub destinations: Vec<Uuid>,
+}
+
+impl BackupTransfer {
+    pub fn checked(sources: Vec<Uuid>, destinations: Vec<Uuid>) -> DomainResult<Self> {
+        let valid = |ids: &[Uuid]| ids.windows(2).all(|pair| pair[0] < pair[1]);
+        if sources.is_empty()
+            || sources.len() > destinations.len()
+            || destinations.len() > MAX_BACKUP_ROWS
+            || !valid(&sources)
+            || !valid(&destinations)
+            || sources
+                .iter()
+                .any(|id| destinations.binary_search(id).is_ok())
+        {
+            return Err(
+                DomainError::validation("Use the IDs of a reviewed backup transfer.")
+                    .with_field("transfer"),
+            );
+        }
+        Ok(Self {
+            sources,
+            destinations,
+        })
+    }
+}
+
+pub fn backup_conflict() -> DomainError {
+    DomainError::business_rule(
+        "The backup overlaps existing records or the available IDs changed. Preview the backup again.",
+        "BACKUP_CONFLICT",
+    )
+}
+
 #[async_trait]
 pub trait SealedRepository: Send + Sync {
     async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool>;
@@ -304,6 +341,9 @@ pub trait SealedRepository: Send + Sync {
 
     /// Accounts with access to at least one of the caller's spaces.
     async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>>;
+
+    /// Only requested record IDs reserved outside the caller's account.
+    async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>>;
 
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>>;
 
@@ -318,6 +358,7 @@ pub trait SealedRepository: Send + Sync {
         account: Uuid,
         spaces: &[Space],
         changes: &[SealedChange],
+        transfer: Option<&BackupTransfer>,
     ) -> DomainResult<bool>;
 
     /// Adds a space for a goal or project, or moves a project's space to another goal. `false`
@@ -378,6 +419,7 @@ pub struct SealedService {
     repository: Arc<dyn SealedRepository>,
     lookups: InviteLimit,
     sends: InviteLimit,
+    backup_lookups: InviteLimit,
 }
 
 fn missing(space: Uuid) -> DomainError {
@@ -404,12 +446,40 @@ impl SealedService {
             repository,
             lookups: InviteLimit::default(),
             sends: InviteLimit::default(),
+            backup_lookups: InviteLimit::default(),
         }
     }
 
     pub async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>> {
         self.require_encrypted(caller).await?;
         self.repository.visible_names(caller, accounts).await
+    }
+
+    pub fn count_backup_lookup(&self, account: Uuid) -> DomainResult<()> {
+        self.backup_lookups
+            .count(account, Timestamp::now())
+            .map_err(|error| {
+                DomainError::business_rule(
+                    "You have checked several backups. Try again in a few minutes.",
+                    "BACKUP_LOOKUP_RATE_LIMITED",
+                )
+                .with_context("retryAfterSecs", error.context()["retryAfterSecs"].clone())
+            })
+    }
+
+    pub async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>> {
+        if ids.is_empty()
+            || ids.len() > MAX_BACKUP_ROWS
+            || ids.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(
+                DomainError::validation("Send up to 100,000 distinct, sorted backup IDs.")
+                    .with_field("ids"),
+            );
+        }
+        self.require_encrypted(account).await?;
+        self.count_backup_lookup(account)?;
+        self.repository.backup_collisions(account, ids).await
     }
 
     pub async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {
@@ -554,7 +624,36 @@ impl SealedService {
         spaces: &[Space],
         changes: &[SealedChange],
     ) -> DomainResult<()> {
-        if self.repository.push(account, spaces, changes).await? {
+        self.push_transfer(account, spaces, changes, None).await
+    }
+
+    /// A transfer commits only while the reviewed identities have the same availability.
+    pub async fn push_transfer(
+        &self,
+        account: Uuid,
+        spaces: &[Space],
+        changes: &[SealedChange],
+        transfer: Option<&BackupTransfer>,
+    ) -> DomainResult<()> {
+        if let Some(transfer) = transfer {
+            let private: HashSet<_> = changes
+                .iter()
+                .filter(|change| change.space == account)
+                .map(|change| change.id)
+                .collect();
+            if !transfer.destinations.iter().all(|id| private.contains(id)) {
+                return Err(DomainError::validation(
+                    "Include each imported ID in the private space.",
+                )
+                .with_field("transfer"));
+            }
+            self.count_backup_lookup(account)?;
+        }
+        if self
+            .repository
+            .push(account, spaces, changes, transfer)
+            .await?
+        {
             Ok(())
         } else {
             Err(conflict())

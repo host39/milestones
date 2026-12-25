@@ -155,6 +155,26 @@ pub struct SealedChangeDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveSealedRequest {
     pub changes: Vec<SealedChangeDto>,
+    /// Only accepted by the whole-account restore endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<BackupTransferDto>,
+}
+
+/// IDs from one validated archive, used for a cross-account merge preview.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupCollisionRequest {
+    pub ids: Vec<Uuid>,
+}
+
+/// Conditions that must still hold when an explicitly confirmed merge commits.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupTransferDto {
+    /// Archive IDs that were reassigned because another account had reserved them.
+    pub sources: Vec<Uuid>,
+    /// The archive's final IDs, including the records that kept their original identities.
+    pub destinations: Vec<Uuid>,
 }
 
 /// Whom an invitation would go to.

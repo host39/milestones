@@ -278,6 +278,10 @@ export const backupPreviewSchema = z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
+    transferToken: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
   })
   .refine(
     (value) => !value.omissions || !value.replacementToken

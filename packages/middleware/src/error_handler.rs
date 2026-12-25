@@ -106,7 +106,10 @@ pub fn status_code(error: &DomainError) -> StatusCode {
             StatusCode::PRECONDITION_FAILED
         }
         DomainError::BusinessRule { rule_code, .. }
-            if rule_code == INVITE_LIMITED || rule_code == "UPLOAD_BUSY" =>
+            if matches!(
+                rule_code.as_str(),
+                INVITE_LIMITED | "UPLOAD_BUSY" | "BACKUP_LOOKUP_RATE_LIMITED"
+            ) =>
         {
             StatusCode::TOO_MANY_REQUESTS
         }

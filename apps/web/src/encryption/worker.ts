@@ -150,8 +150,8 @@ const calls = {
   async previewBackup(file: File, password?: string) {
     return device().previewBackup(await readBackup(file), password);
   },
-  async restoreBackup(file: File, password?: string, replacement?: string) {
-    return device().restoreBackup(await readBackup(file), password, replacement);
+  async restoreBackup(file: File, password?: string, replacement?: string, transfer?: string) {
+    return device().restoreBackup(await readBackup(file), password, replacement, transfer);
   },
   problems: () => device().problems(),
   previousBackup: () => device().previousBackup(),

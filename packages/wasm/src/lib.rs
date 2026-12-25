@@ -304,9 +304,16 @@ impl Device {
         file: Vec<u8>,
         password: Option<String>,
         replacement: Option<String>,
+        transfer: Option<String>,
     ) -> Result<String, JsValue> {
-        let restored = self.engine.restore_backup(file, password, replacement);
-        write(&done(restored.await).await?)
+        let restored = if let Some(token) = transfer {
+            self.engine.transfer_backup(file, password, token).await
+        } else {
+            self.engine
+                .restore_backup(file, password, replacement)
+                .await
+        };
+        write(&done(restored).await?)
     }
 
     pub async fn problems(&self) -> Result<String, JsValue> {
