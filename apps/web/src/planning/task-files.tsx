@@ -1,5 +1,5 @@
 import type { AttachmentDto, TaskDto } from "@milestones/contracts";
-import { isEncrypted } from "@web/api/browser";
+import { hasDevice } from "@web/api/browser";
 import { ApiError } from "@web/api/errors";
 import { deleteFile, filePath, fileUrl, listFiles, uploadFile } from "@web/api/task-details";
 import { saveFile } from "@web/encryption/client";
@@ -60,7 +60,7 @@ export function TaskFiles({
         <ul className="token-list" aria-label="Task files">
           {data.map((file) => (
             <li key={file.id}>
-              {isEncrypted() ? (
+              {hasDevice() ? (
                 <button
                   type="button"
                   className="text-button"

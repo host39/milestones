@@ -192,7 +192,7 @@ pub(super) async fn receive<T: DeserializeOwned>(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "BACKUP_CONFLICT, FILE_MISSING, RECORD_ID_RESERVED or SEALED_QUOTA_EXCEEDED", body = ErrorResponse),
@@ -206,7 +206,10 @@ async fn restore(
     request: Request,
 ) -> Result<StatusCode, HttpError> {
     let encryption = &state.encryption;
-    encryption.service.require_encrypted(caller.user_id).await?;
+    encryption
+        .service
+        .require_initialized(caller.user_id)
+        .await?;
     let (input, _permit) = receive::<SaveSealedRequest>(request, &state, caller).await?;
     if input.transfer.is_some() && input.replacement.is_some() {
         return Err(
