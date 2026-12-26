@@ -7,7 +7,6 @@ use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
 use milestones_database::DbPool;
 use milestones_middleware::VIEW_REVISION_HEADER;
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
 use crate::tasks::{
@@ -256,7 +255,7 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -284,23 +283,56 @@ async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(p
         json!({"title":"Card"}),
     )
     .await;
+    let (_, front) = create_item(
+        &owner,
+        &format!("{parent}/tasks"),
+        THIRD,
+        json!({"title":"Front"}),
+    )
+    .await;
+    let card = data(&task, "id");
+    let front = data(&front, "id");
+    assert_view_order(&owner, &board, [card, front]).await;
+    let moved = owner
+        .write(
+            "POST",
+            &format!("{board}/tasks/{front}/move"),
+            Some(FIRST),
+            json!({"taskRevision":"1","previousId":null,"nextId":card,"status":"todo"}),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(moved.headers[ETAG], SECOND);
+    assert_view_order(&owner, &board, [front, card]).await;
+
+    let lane = json!({"kind":"status","status":"todo"});
+    let limits = owner
+        .write(
+            "PUT",
+            &format!("{board}/wip-limits"),
+            Some(SECOND),
+            json!({"limits":[{"lane":lane,"maxItems":3}]}),
+        )
+        .await;
+    assert_eq!(limits.status, StatusCode::NO_CONTENT, "{}", limits.body);
+    assert_eq!(limits.headers[ETAG], THIRD);
     let sort = json!([{"field":"priority","direction":"desc"}]);
     let field_id = data(&field, "id");
     let saved = owner
         .write(
             "PATCH",
             &board,
-            Some(FIRST),
+            Some(THIRD),
             json!({"boardSwimlane":"priority","visibleFieldIds":[field_id],"filter":"is:open","sort":sort}),
         )
         .await;
-    assert_eq!(saved.headers[ETAG], SECOND);
-    seed_view_order_and_limit(&pool, board_id, data(&task, "id")).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(saved.headers[ETAG], FOURTH);
 
     let command = format!("{board}/duplicate");
     failure(
         &other
-            .write("POST", &command, Some(SECOND), Value::Null)
+            .write("POST", &command, Some(FOURTH), Value::Null)
             .await,
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
@@ -308,7 +340,7 @@ async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(p
     let wrong_project = format!("{}/views/{board_id}/duplicate", project(&owner).await);
     failure(
         &owner
-            .write("POST", &wrong_project, Some(SECOND), Value::Null)
+            .write("POST", &wrong_project, Some(FOURTH), Value::Null)
             .await,
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
@@ -321,8 +353,14 @@ async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(p
         "STALE_REVISION",
     );
     assert_eq!(owner.get(&list).await.body["total"], 3);
+    let parent_revision = owner.get(&parent).await.headers[ETAG]
+        .to_str()
+        .expect("project tag")
+        .trim_matches('"')
+        .parse::<u64>()
+        .expect("project revision");
     let result = owner
-        .write("POST", &command, Some(SECOND), Value::Null)
+        .write("POST", &command, Some(FOURTH), Value::Null)
         .await;
     assert_eq!(result.status, StatusCode::CREATED);
     let copy_id = data(&result.body, "id");
@@ -332,7 +370,10 @@ async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(p
     assert_eq!(result.headers[ETAG], FIRST);
     assert_eq!(owner.get(&location).await.body, result.body);
     assert_eq!(owner.get(&board).await.body, saved.body);
-    assert_eq!(owner.get(&parent).await.headers[ETAG], "\"5\"");
+    assert_eq!(
+        owner.get(&parent).await.headers[ETAG],
+        format!("\"{}\"", parent_revision + 1)
+    );
     let view = &result.body["data"];
     assert_eq!(view["title"], "Board Copy");
     assert_eq!(view["order"], 3);
@@ -345,37 +386,36 @@ async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(p
     ] {
         assert_eq!(view[key], saved.body["data"][key]);
     }
-    let settings: (i64, i32) = sqlx::query_as(
-        "SELECT ranks.rank, limits.max_items FROM view_task_order ranks
-         JOIN board_wip_limits limits USING (owner_id, project_id, view_id) WHERE view_id=$1",
-    )
-    .bind(copy_id.parse::<Uuid>().expect("copied view ID"))
-    .fetch_one(&pool)
-    .await
-    .expect("copied ranks and limits");
-    assert_eq!(settings, (24, 3));
+    for (view, tag) in [(&board, FOURTH), (&location, FIRST)] {
+        let limits = owner.get(&format!("{view}/wip-limits")).await;
+        assert_eq!(limits.status, StatusCode::OK, "{}", limits.body);
+        assert_eq!(
+            limits.body,
+            json!({"items":[{"lane":lane,"maxItems":3,"count":2,"warning":false}],"total":1})
+        );
+        let manual = owner
+            .write(
+                "PATCH",
+                view,
+                Some(tag),
+                json!({"sort":[],"boardSwimlane":"none"}),
+            )
+            .await;
+        assert_eq!(manual.status, StatusCode::OK, "{}", manual.body);
+        assert_view_order(&owner, view, [front, card]).await;
+    }
 }
 
-async fn seed_view_order_and_limit(pool: &DbPool, view: &str, task: &str) {
-    let view = view.parse::<Uuid>().expect("source view ID");
-    sqlx::query(
-        "INSERT INTO view_task_order (owner_id, project_id, view_id, task_id, rank)
-         SELECT owner_id, project_id, id, $2, 24 FROM project_views WHERE id=$1",
-    )
-    .bind(view)
-    .bind(task.parse::<Uuid>().expect("fixture task ID"))
-    .execute(pool)
-    .await
-    .expect("saved task order");
-    sqlx::query(
-        "INSERT INTO board_wip_limits (owner_id, project_id, view_id, lane_id, lane_kind, max_items)
-         SELECT owner_id, project_id, id, '00000000-0000-0000-0000-000000000000', 'todo', 3
-         FROM project_views WHERE id=$1",
-    )
-    .bind(view)
-    .execute(pool)
-    .await
-    .expect("board WIP limit");
+async fn assert_view_order(owner: &Client<'_>, view: &str, expected: [&str; 2]) {
+    let tasks = owner.get(&format!("{view}/tasks")).await;
+    assert_eq!(tasks.status, StatusCode::OK, "{}", tasks.body);
+    let ids: Vec<_> = tasks.body["items"]
+        .as_array()
+        .expect("ordered tasks")
+        .iter()
+        .map(|task| task["id"].as_str().expect("task ID"))
+        .collect();
+    assert_eq!(ids, expected);
 }
 
 #[sqlx::test(migrations = false)]
