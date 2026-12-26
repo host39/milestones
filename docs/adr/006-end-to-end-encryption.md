@@ -149,6 +149,7 @@ The server decides what a device gets to read, so a device checks each answer th
 | A shared space of this account is for another goal or project | compares it with the private `inbox`. The owner's device writes there which goal or project a group is for before it makes the group. A space that is missing there, or names something else, is closed and gets nothing |
 | A space that ended is back | gives it nothing. The owner's device notes the end in the private `inbox` before it asks the server to delete the space |
 | A space of somebody else is for another goal or project | checks the owner and target against the open group and uses the record owner when routing changes |
+| A shared space contains a goal or project record for a different target | ignores the record and reports the affected space. An existing or newly opened device reads the original record when it is available in its proper space ([#400](https://github.com/host39/milestones/pull/400)) |
 | The account's own space belongs to somebody else | stops |
 | A record under a replaced key, after everything was sealed again | refuses it |
 | Fewer or older records than before | compares the space’s history ID and position with the saved copy. When an installation is restored, each space records the previous history ID and the position in the backup, then gets a fresh ID. A device on that previous history may resend missing private work before other edits arrive. When the histories diverge it reads the restored space from the beginning and preserves the older encrypted copy for recovery. The notice asks the person to check the result |
@@ -174,7 +175,6 @@ What stays possible:
 - A new device cannot tell what history was withheld. A removal always carries a sealed marker. The device reports a removal it cannot verify and keeps its earlier encrypted copy.
 - A browser that never saw the account trusts the server about it. With a sign-in through an identity provider or a reverse proxy, the server alone says which account that is. The same holds for a phone that never saw it.
 - After a restart, a device takes records under a former key of a shared space again, until it has read the space once.
-- A server that hides one shared project can offer another space of the same owner in its place, when somebody in that space made a copy of the project. To the device it looks like a project that was shared again.
 - The installation restore procedure assigns new history IDs. A device that detects diverged histories pulls the restored copy from the beginning, including records whose versions match the cached copy. Restoring PostgreSQL without resetting the histories can leave devices unaware of the restore.
 - A new device cannot tell that the server withheld a later private sharing decision. It refuses to use an empty removal in place of the private `inbox`.
 
