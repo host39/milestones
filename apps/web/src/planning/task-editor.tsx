@@ -3,6 +3,7 @@ import {
   type RoadmapTaskDto,
   type RoleDto,
   type TaskDto,
+  taskDescriptionInputSchema,
   taskSchema,
   type ViewDto,
 } from "@milestones/contracts";
@@ -86,7 +87,7 @@ function display(task: TaskDto, field: Field) {
   return String(task[field] ?? "") || "None";
 }
 
-function validate({ title, description, estimate, start, end }: Draft) {
+function validate({ title, estimate, start, end }: Draft, description?: string) {
   if (!taskSchema.shape.title.safeParse(title).success)
     return "Enter a title between 1 and 160 characters.";
   if (
@@ -96,8 +97,8 @@ function validate({ title, description, estimate, start, end }: Draft) {
     return "Enter a valid date.";
   if (!taskSchema.shape.estimate.safeParse(estimate).success)
     return "Enter an estimate between 0 and 100,000.";
-  if (!taskSchema.shape.description.safeParse(description).success)
-    return "Shorten the description or remove its hidden characters.";
+  if (description !== undefined && !taskDescriptionInputSchema.safeParse(description).success)
+    return "Use at most 64 KiB of UTF-8 text and remove any null characters.";
   if (start && end && start > end) return "Due date must be on or after the start date.";
   return "";
 }
@@ -412,7 +413,8 @@ function useTaskEditor({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSubmit || pending.current || !canWrite()) return;
-    const issue = validate(values);
+    const description = !source && changed.includes("description") ? values.description : undefined;
+    const issue = validate(values, description);
     if (issue) return setError(issue);
     const request = new AbortController();
     pending.current = request;
