@@ -69,6 +69,10 @@ async fn fixture(owner: &Client<'_>, device: &Engine<Line>) -> String {
     app_link(owner, &task, LinkApp::Taskies, "remote-task").await;
     app_link(owner, &leaf, LinkApp::Habits, "gym/日").await;
     app_link(owner, &leaf, LinkApp::Taskies, "remote-leaf").await;
+    device
+        .sync()
+        .await
+        .expect("the archive device sees the subtask before uploading its attachment");
     put_photo(device, &format!("{leaf}/attachments"), "photo.png", IMAGE).await
 }
 
