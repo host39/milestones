@@ -31,11 +31,16 @@ import {
   unauthorized,
   usePlanning,
 } from "@web/planning/data";
-import { type ProgressMap, searchContext, treeItems, useProgress } from "@web/planning/directory";
+import {
+  type HomeDirectory,
+  type ProgressMap,
+  searchContext,
+  treeItems,
+  useProgress,
+} from "@web/planning/directory";
 import { GoalHeader, GoalProjects } from "@web/planning/goal-page";
 import { HabitsProvider } from "@web/planning/habits-session";
 import { Home } from "@web/planning/home";
-import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
 import { Inbox, useInboxCount } from "@web/planning/inbox";
 import { Invitations } from "@web/planning/invitations";
 import { type EditedItem, ItemEditor } from "@web/planning/item-editor";
@@ -72,8 +77,6 @@ type Dialog = "inbox" | "settings" | "help" | "picker" | "search" | "assistant" 
 
 type Props = {
   account: Account;
-  encrypted: boolean;
-  lease?: HomeLease;
   logoutFailed: boolean;
   signOut: () => void;
   recheck: () => void;
@@ -112,7 +115,6 @@ export default function Planning(props: Props) {
           expansion={expansion}
           expand={(id, open) => setExpansion({ ...expansion, [id]: open })}
           assistant={assistant}
-          lease={pathname === "/" ? props.lease : undefined}
           changes={changes}
           projectId={projectId}
           viewId={viewRoute?.viewId}
@@ -127,28 +129,6 @@ export default function Planning(props: Props) {
       </LatestUpdates>
     </HabitsProvider>
   );
-}
-
-// A cached directory can fill the lists, never the editable planning model.
-function useHome(lease: HomeLease | undefined, data: ReturnType<typeof usePlanning>["data"]) {
-  const [recent, setRecent] = useState<{ lease: HomeLease; directory: HomeDirectory }>();
-  useEffect(() => {
-    if (!lease) return;
-    if (data) {
-      if (data.sharedStatus === "loading") return;
-      void saveHome(lease, data.proven ? data : undefined);
-      return;
-    }
-    let active = true;
-    void readHome(lease).then((directory) => {
-      if (active && directory) setRecent({ lease, directory });
-    });
-    return () => {
-      active = false;
-    };
-  }, [lease, data]);
-  const directory = !data && recent?.lease === lease ? recent?.directory : undefined;
-  return { recent: directory, loaded: Boolean(data || directory) };
 }
 
 function creationReviews(
@@ -175,8 +155,6 @@ function creationReviews(
 function Page({
   assistant,
   account,
-  encrypted,
-  lease,
   signOut,
   logoutFailed,
   recheck,
@@ -336,8 +314,8 @@ function Page({
     verified && inbox.count !== undefined
       ? { count: inbox.count, open: () => setDialog("inbox") }
       : undefined;
-  const { recent, loaded } = useHome(lease, data);
-  const known = data ?? directory ?? recent ?? { goals, projects };
+  const loaded = Boolean(data);
+  const known = data ?? directory ?? { goals, projects };
   const tree = {
     ...treeItems(known, progress),
     goal: goalId ?? project?.goalId ?? undefined,
@@ -652,7 +630,6 @@ function Page({
       <PlanningStatus
         status={status}
         loaded={loaded}
-        cached={Boolean(recent)}
         refresh={refresh}
         availability={availability}
       />
@@ -717,7 +694,7 @@ function Page({
 
   return (
     <div className="workspace planning">
-      <PageTitle page={encrypted ? undefined : title} />
+      <PageTitle />
       <button
         type="button"
         className="skip-link"
@@ -998,13 +975,11 @@ function PlanningRefresh({
 function PlanningStatus({
   status,
   loaded,
-  cached,
   refresh,
   availability,
 }: {
   status: ReturnType<typeof usePlanning>["status"];
   loaded: boolean;
-  cached: boolean;
   refresh: () => void;
   availability?: PlanningAvailability;
 }) {
@@ -1022,8 +997,8 @@ function PlanningStatus({
       </div>
     );
   return (
-    <p role="status" className={loaded && !cached ? "sr-only" : undefined}>
-      {cached ? "Showing recent items. Refreshing…" : status === "saving" ? "Saving…" : "Loading…"}
+    <p role="status" className={loaded ? "sr-only" : undefined}>
+      {status === "saving" ? "Saving…" : "Loading…"}
     </p>
   );
 }
