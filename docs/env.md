@@ -7,7 +7,7 @@
 | API | `apps/api/.env.sample` | `apps/api/.env.local` |
 | Web | `apps/web/.env.example` | `apps/web/.env.local` |
 
-Rust binaries read the process environment only. `scripts/with-env.sh <file> <command>` loads a file first (variables already set in the shell win), which is how `make dev`, `make migrate`, `make seed`, and the database tests use `apps/api/.env.local`.
+Rust binaries read the process environment only. `scripts/with-env.sh <file> <command>` loads a file first (variables already set in the shell win), which is how `make dev`, `make migrate`, and the database tests use `apps/api/.env.local`.
 
 Invalid or missing variables stop the process with a dotted key and every offending name, for example `api.config.env.invalid ENVIRONMENT, PORT`.
 
@@ -97,17 +97,9 @@ The encrypted record quota counts the stored base64url payload and key ID in byt
 
 The API stages backup uploads, attachment chunks and account conversions in the private storage directory. It accepts up to 16 accounts per [operation](./openapi.md#requests-from-multiple-devices). A conversion body can use up to 128 MiB. Without attachment storage, conversions use the operating system’s temporary directory. If you run the container without attachment storage, provide a writable temporary mount at `/tmp` for the API user.
 
-## Migrate and Seed Binaries
+## Migration binary
 
-Both read the `DB_*` variables above, plus:
-
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `ENVIRONMENT` | Yes | none | `seed` refuses to run in `production` |
-| `LOG_LEVEL` | No | `info` | Log level |
-| `SEED_DIR` | No | `packages/database/seed` | Root folder that holds seed folders |
-| `SEED_SKIP_IF_POPULATED` | No | none | `1` enables `SEED_SKIP_QUERY` |
-| `SEED_SKIP_QUERY` | No | none | SQL returning one boolean; `true` skips seed |
+The migration command reads the `DB_*` variables above, plus the optional `LOG_LEVEL` (defaults to `info`).
 
 An exact CORS origin includes the scheme, hostname, and any non-default port. Use lowercase hostnames and omit credentials, paths, queries, and fragments. A hostname or suffix rule allows either HTTP or HTTPS on any port for the matching hosts.
 

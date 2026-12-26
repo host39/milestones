@@ -1,4 +1,4 @@
-.PHONY: help install mcp update update-latest api-env setup dev dev-api dev-web dev-web-https run-api run-web-api migrate seed migrations contracts wasm tools test audit check build clean
+.PHONY: help install mcp update update-latest api-env setup dev dev-api dev-web dev-web-https run-api run-web-api migrate migrations contracts wasm tools test audit check build clean
 
 .DEFAULT_GOAL := help
 
@@ -14,13 +14,12 @@ help:
 	@echo "  update         Update dependencies within semver ranges"
 	@echo "  update-latest  Update pnpm dependencies to latest stable (Cargo: see README)"
 	@echo "  api-env        Create the local API env with fresh authentication secrets"
-	@echo "  setup          Install, create env, start Postgres, migrate, seed"
+	@echo "  setup          Install, create env, start Postgres, migrate"
 	@echo "  dev            Start Postgres, then run API (:3000) + web (https://localhost:4000)"
 	@echo "  dev-api        Start Postgres, then run the API only"
 	@echo "  dev-web        Run the HTTP web dev server for Tauri"
 	@echo "  dev-web-https  Run the HTTPS web dev server with the API proxy"
 	@echo "  migrate        Apply migrations + readonly grants"
-	@echo "  seed           Apply local SQL seed files"
 	@echo "  migrations     Scaffold a migration pair (name=<name>)"
 	@echo "  contracts      Regenerate TypeScript bindings from Rust contracts"
 	@echo "  wasm           Build the engine of encrypted accounts for the web app"
@@ -59,7 +58,6 @@ setup: install api-env wasm
 	cp -n apps/web/.env.example apps/web/.env.local 2>/dev/null || true
 	pnpm db:start
 	$(MAKE) --no-print-directory migrate
-	$(MAKE) --no-print-directory seed
 
 dev:
 	pnpm db:start
@@ -83,9 +81,6 @@ run-web-api:
 
 migrate:
 	$(WITH_API_ENV) cargo run -q -p milestones-database --bin migrate
-
-seed:
-	$(WITH_API_ENV) cargo run -q -p milestones-database --bin seed
 
 migrations:
 	bash packages/database/scripts/generate-migration.sh $(name)
