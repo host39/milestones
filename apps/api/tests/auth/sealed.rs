@@ -820,11 +820,21 @@ async fn both_key_access_settings_keep_everything_and_use_only_sealed_records(po
     };
     assert_eq!(answers(&fixture, &content).await, shown);
     assert!(tables_with(&pool, SECRET).await.is_empty());
-    assert!(
-        files(&folder)
-            .iter()
-            .all(|file| file.starts_with(b"RSF1") && !has(file, SECRET))
-    );
+    let mut attachments = 0;
+    for file in std::fs::read_dir(&folder).expect("storage folder") {
+        let file = file.expect("storage entry");
+        let bytes = std::fs::read(file.path()).expect("stored bytes");
+        assert!(!has(&bytes, SECRET));
+        if matches!(
+            file.file_name().to_str(),
+            Some(".milestones" | ".milestones-root")
+        ) {
+            continue;
+        }
+        assert!(bytes.starts_with(b"RSF1"), "{}", file.path().display());
+        attachments += 1;
+    }
+    assert_eq!(attachments, 3);
     std::fs::remove_dir_all(folder).expect("clean up");
 }
 
@@ -948,11 +958,8 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
         let content = seal(keys, &space, "goal", &id, version, &json!({"n":version}));
         json!([{"spaceId":space,"kind":"goal","id":id,"version":version,"content":content,"fileId":null}])
     };
-    failure(
-        &device.save(change(&device.keys, 1)).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
+    // A created vault already has an empty private space and accepts its first sealed write.
+    assert!(device.records(&space).await.is_empty());
     let cursor = device.client.get("/api/v1/changes").await.body;
     done(&device.save(change(&device.keys, 1)).await);
     assert_ne!(device.client.get("/api/v1/changes").await.body, cursor);
