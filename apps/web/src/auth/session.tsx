@@ -60,7 +60,7 @@ export function Session() {
   const [error, setError] = useState(false);
   const [cached, setCached] = useState(false);
   const [cleanupFailed, setCleanupFailed] = useState(false);
-  const [workspaceDenied, setWorkspaceDenied] = useState(false);
+  const [deniedOwner, setDeniedOwner] = useState<string>();
   const verifiedOwner = useRef<string | undefined>(undefined);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
@@ -94,6 +94,7 @@ export function Session() {
       verifiedOwner.current = id;
       setCached(false);
       if (previous && previous !== id) {
+        setDeniedOwner(undefined);
         closeWorkspace();
         void endSession().catch(() => setCleanupFailed(true));
       }
@@ -146,15 +147,17 @@ export function Session() {
     },
     [acceptVerification, getConnection]
   );
-  const recheck = useCallback(() => {
-    closeWorkspace();
-    setWorkspaceDenied(false);
-    setState({ kind: "loading" });
-    void refresh();
-  }, [refresh]);
+  const recheck = useCallback(
+    (owner?: string) => {
+      closeWorkspace();
+      setDeniedOwner(owner);
+      setState({ kind: "loading" });
+      void refresh();
+    },
+    [refresh]
+  );
   const recheckWorkspace = useCallback(() => {
-    recheck();
-    setWorkspaceDenied(true);
+    recheck(verifiedOwner.current);
   }, [recheck]);
   const recheckStream = useCallback(() => {
     if (foreground.current === undefined) void refresh({ background: true });
@@ -220,7 +223,7 @@ export function Session() {
 
   function changed(action: "login" | "logout") {
     channel.current?.postMessage("changed");
-    setWorkspaceDenied(false);
+    setDeniedOwner(undefined);
     setState({ kind: "loading" });
     void refresh({ confirm: action === "login" });
   }
@@ -253,13 +256,13 @@ export function Session() {
   );
   if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
     const { id, displayName, username, email } = state.user;
-    if (workspaceDenied)
+    if (deniedOwner === id)
       return (
         <main className="auth">
           <div className="auth-panel">
             {warning}
             <p role="alert">Couldn’t load your workspace.</p>
-            <button type="button" className="control" onClick={() => setWorkspaceDenied(false)}>
+            <button type="button" className="control" onClick={() => setDeniedOwner(undefined)}>
               {messages.retry}
             </button>
             <button type="button" className="control" onClick={() => void signOut()}>
