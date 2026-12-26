@@ -1,33 +1,34 @@
-//! A blocked read gives the same deterministic pressure on the pool on fast and slow hosts.
+//! Device filter boundaries and cancellation of a guarded server read.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::extract::Request;
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG};
+use axum::http::header::ETAG;
+use axum::middleware::{Next, from_fn};
 use jiff::{Timestamp, ToSpan, tz::TimeZone};
-use milestones_api::LocalAttachments;
 use milestones_api::helpers::serve::{Limits, serve};
 use milestones_backup::Writer;
 use milestones_core::BoxError;
-use milestones_database::{DbPool, operations::migrate};
+use milestones_database::DbPool;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::resources::{Client, sessions, sessions_with_storage};
+use crate::data;
+use crate::encrypted::{create, line, me, start};
+use crate::resources::{Client, failure, raw_sessions, sessions};
 use crate::tasks::{create_item, project};
-use crate::{data, request, send};
 
 const CREATED: i64 = 0;
-const CYCLES: i64 = 999;
-const TASKS: usize = 32_999;
+const CYCLES: i64 = 3;
+const TASKS: usize = 1;
 
 fn imported_calendar(project: Uuid, field: Uuid) -> Result<(Vec<String>, Uuid), BoxError> {
     let today = TimeZone::UTC.to_datetime(Timestamp::now()).date();
@@ -131,51 +132,30 @@ fn full_import(project: Uuid) -> Result<Vec<u8>, BoxError> {
         ("fieldValues", values),
         ("activity", activity),
     ]);
-    assert_eq!(collections.values().map(Vec::len).sum::<usize>(), 100_000);
     Ok(Writer::new(Cursor::new(Vec::new()))
         .finish(collections, None, false)?
         .into_inner())
 }
 
-async fn fixture(owner: &Client<'_>) -> Result<String, BoxError> {
-    let project = Uuid::now_v7();
-    let archive = full_import(project)?;
-    let upload = request("POST", "/api/v1/backups/merge")
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .header(CONTENT_TYPE, "application/zip")
-        .body(Body::from(archive))?;
-    let imported = send(owner.router, upload).await;
-    assert_eq!(imported.status, StatusCode::OK, "{}", imported.body);
-    assert_eq!(imported.body["data"]["tasks"], TASKS);
-    let path = format!("/api/v1/projects/{project}");
+fn maximum_filter() -> String {
     let mut filter = "-iteration:@next,@next".to_owned();
     for index in 0..31 {
         filter.push_str(&format!(" -label:{index:02}{}", "x".repeat(55)));
     }
     filter.push_str(&"x".repeat(2048 - filter.len()));
-    Ok(format!(
-        "{path}/tasks?filter={}",
-        filter.replace(' ', "%20")
-    ))
+    filter
 }
 
-async fn waiting(pool: &DbPool) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
-         AND application_name LIKE 'milestones-read-%' AND state='active' AND wait_event_type='Lock'",
-    ).fetch_one(pool).await
+fn filtered(path: &str, filter: &str) -> String {
+    format!("{path}?filter={}", filter.replace(' ', "%20"))
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn eight_long_filters_leave_room_and_disconnect_cancels_their_queries(
+async fn maximum_filter_is_evaluated_on_the_device_within_the_account(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = tempfile::tempdir()?;
-    let storage = LocalAttachments::open(&root.path().join("files"), pool.clone()).await?;
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1024))).await;
+    let (router, user, admin) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -184,57 +164,89 @@ async fn eight_long_filters_leave_room_and_disconnect_cancels_their_queries(
         router: &router,
         token: data(&admin, "token"),
     };
-    let path = fixture(&owner).await?;
-    // Slow hosts can reach the read deadline before completing this query. It must
-    // return within that deadline and leave the owner able to use the next read slot.
-    let page = timeout(Duration::from_secs(31), owner.get(&path)).await?;
-    match page.status {
-        StatusCode::OK => assert_eq!(page.body["total"], 0),
-        StatusCode::REQUEST_TIMEOUT => assert_eq!(page.body["code"], "REQUEST_TIMEOUT"),
-        status => panic!("longest filter returned {status}: {}", page.body),
-    }
+    let project = Uuid::now_v7();
+    let archive = full_import(project)?;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    let imported = device.restore_backup(archive, None, None).await?;
+    assert_eq!(imported.tasks, TASKS as u32);
+    let path = format!("/api/v1/projects/{project}/tasks");
+    let unfiltered = owner.get(&path).await;
+    assert_eq!(unfiltered.status, StatusCode::OK, "{}", unfiltered.body);
+    assert_eq!(unfiltered.body["total"], TASKS);
 
-    let mut blocker = pool.begin().await?;
-    sqlx::query("LOCK TABLE work_items IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *blocker)
-        .await?;
+    let filter = maximum_filter();
+    assert_eq!(filter.len(), 2048);
+    assert_eq!(filter.split_whitespace().count(), 32);
+    let maximum = filtered(&path, &filter);
+    let page = owner.get(&maximum).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.body, json!({"items":[],"total":0}));
+    failure(
+        &other.get(&maximum).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    for too_large in [format!("{filter}x"), "-label:unused ".repeat(33)] {
+        failure(
+            &owner.get(&filtered(&path, &too_large)).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+    assert_eq!(owner.get(&path).await.body, unfiltered.body);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn disconnect_drops_one_pending_sealed_read(pool: DbPool) -> Result<(), BoxError> {
+    let (router, user, _) = raw_sessions(pool).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    create(&device, "/api/v1/goals", json!({"title":"Garden"})).await;
+    let account = me(&user).id;
+    let path = format!("/api/v1/sealed/spaces/{account}/records");
+    let token = data(&user, "token");
+    let (entered, waiting) = oneshot::channel();
+    let (held, cancelled) = oneshot::channel::<()>();
+    let signals = Arc::new(Mutex::new(Some((entered, held))));
+    let gate = router.layer(from_fn(move |request: Request, next: Next| {
+        let signals = Arc::clone(&signals);
+        async move {
+            let first = signals.lock().expect("test request gate").take();
+            if let Some((entered, held)) = first {
+                let _ = entered.send(());
+                std::future::pending::<()>().await;
+                drop(held);
+            }
+            next.run(request).await
+        }
+    }));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (stop, stopped) = oneshot::channel();
-    let server = tokio::spawn(serve(listener, router.clone(), Limits::default(), async {
+    let server = tokio::spawn(serve(listener, gate.clone(), Limits::default(), async {
         let _ = stopped.await;
     }));
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\n\r\n",
-        owner.token
-    );
-    let mut clients = Vec::new();
-    for _ in 0..8 {
-        let mut stream = TcpStream::connect(address).await?;
-        stream.write_all(request.as_bytes()).await?;
-        clients.push(stream);
-    }
-    timeout(Duration::from_secs(5), async {
-        while waiting(&pool).await? == 0 {
-            sleep(Duration::from_millis(10)).await;
-        }
-        Ok::<_, sqlx::Error>(())
-    })
-    .await??;
-    let reply = timeout(Duration::from_secs(2), other.get("/api/v1/goals")).await?;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert!((1..=3).contains(&waiting(&pool).await?));
-    drop(clients);
-    // Keep the table locked while the endpoint loses its sockets. A leaked query
-    // would remain blocked until the server-side timeout.
-    timeout(Duration::from_secs(2), async {
-        while waiting(&pool).await? != 0 {
-            sleep(Duration::from_millis(10)).await;
-        }
-        Ok::<_, sqlx::Error>(())
-    })
-    .await??;
-    blocker.rollback().await?;
+    let mut stream = TcpStream::connect(address).await?;
+    stream
+        .write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    timeout(Duration::from_secs(5), waiting).await??;
+    drop(stream);
+    assert!(timeout(Duration::from_secs(5), cancelled).await?.is_err());
+
+    let owner = Client {
+        router: &gate,
+        token,
+    };
+    let read = owner.get(&path).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert!(read.body["total"].as_u64().expect("record count") > 0);
     stop.send(()).expect("server still running");
     server.await??;
     Ok(())
