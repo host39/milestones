@@ -613,13 +613,26 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     assert_eq!(titles(&second, &tasks).await.len(), 3);
 
     // The answer to a change is lost: it is undone here, and comes back with the next one.
-    line.left.set(Some(0));
+    let left = Rc::clone(&line.left);
+    line.impostor.replace(Some(Rc::new(move |call| {
+        // Keep the vault checks online. Lose the answer to the sealed edit itself.
+        if call.method == "POST" && call.path == "/api/v1/sealed/changes" {
+            assert_eq!(left.replace(Some(0)), None);
+        }
+        None
+    })));
     let lost = try_ask(&first, "POST", PROJECTS, "", json!({"title":"Shed"})).await;
+    line.impostor.take();
+    assert_eq!(line.left.get(), Some(0), "the edit was sent");
     assert_eq!(lost.code(), Some("OFFLINE"));
-    assert_eq!(titles(&first, PROJECTS).await.len(), 2);
+    let local = titles(&first, PROJECTS).await;
+    assert_eq!(local.len(), 2);
+    assert!(!local.iter().any(|title| title == "Shed"));
     line.left.set(None);
     create(&first, PROJECTS, json!({"title":"Pond"})).await;
-    assert_eq!(titles(&first, PROJECTS).await.len(), 4);
+    let mut current = titles(&first, PROJECTS).await;
+    current.sort_unstable();
+    assert_eq!(current, ["Paths", "Pond", "Shed", "Wide beds"]);
 
     // A device with the old key sends nothing.
     let (next, slots) = new_vault();
@@ -630,7 +643,9 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     let locked = try_ask(&second, "POST", PROJECTS, "", json!({"title":"Late"})).await;
     assert_eq!(locked.code(), Some("ENCRYPTION_LOCKED"));
     first.sync().await.expect("sync");
-    assert_eq!(titles(&first, PROJECTS).await.len(), 4);
+    let mut after = titles(&first, PROJECTS).await;
+    after.sort_unstable();
+    assert_eq!(after, current);
     let opened = Engine::open(line.clone(), me(&user), keys, None).await;
     assert_eq!(code(opened), "ENCRYPTION_LOCKED");
 
@@ -651,10 +666,18 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     assert_eq!(titles(&third, PROJECTS).await.len(), 3);
     let problems = third.problems().await;
     assert_eq!((problems[0].code, problems[0].count), ("UNREADABLE", 1));
+    assert_eq!((problems[1].code, problems[1].count), ("TASKS_ORPHANED", 3));
+    // A whole-account export would silently omit the three tasks. Only the
+    // readable projects can be exported as a selection.
+    let all = milestones_client::BackupChoice {
+        projects: None,
+        include_attachments: true,
+    };
+    assert_eq!(code(third.back_up(&all, None).await), "BACKUP_INCOMPLETE");
     let archive = third
         .back_up(
             &milestones_client::BackupChoice {
-                projects: None,
+                projects: Some(third.owned_projects().into_iter().collect()),
                 include_attachments: true,
             },
             None,
@@ -662,7 +685,11 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
         .await
         .expect("partial backup");
     let preview = third.preview_backup(archive, None).await.expect("preview");
-    assert!(preview.omissions.is_some());
+    assert_eq!(preview.projects, 3);
+    assert_eq!(
+        preview.omissions,
+        Some(vec![format!("1 missing (project), first ID {project}")])
+    );
     assert!(preview.replacement_token.is_none());
 }
 
