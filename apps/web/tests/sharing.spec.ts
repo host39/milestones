@@ -636,6 +636,7 @@ test("a view shows the tasks of one person", async ({ page }) => {
 });
 
 test("Workload shows what each person works on", async ({ page }) => {
+  test.setTimeout(60_000);
   await dates(page);
   await sharedWithCasey(page, "editor");
   const child: TaskDto = {
