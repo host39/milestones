@@ -394,7 +394,9 @@ async fn exceeding_the_attachment_limit_reports_why_without_retrying(
         .await
         .expect("export without attachments");
     assert_eq!(
-        milestones_backup::preview(Cursor::new(bytes))?.attachments,
+        milestones_backup::preview(Cursor::new(bytes))
+            .expect("archive summary")
+            .attachments,
         0
     );
     Ok(())
