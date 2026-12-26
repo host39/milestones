@@ -62,11 +62,13 @@ fn changes(old: &WorkHeader, new: &WorkHeader) -> Vec<&'static str> {
 
 impl Data {
     pub fn links_of<'a>(&'a self, row: &'a WorkRow) -> &'a AppLinks {
-        self.work_links.get(row.id()).unwrap_or(&row.links)
+        self.work_links
+            .get(row.id())
+            .map_or(&row.links, |private| &private.links)
     }
 
     /// The parent of new or changed work, or that it is missing.
-    fn parent(&self, owner: Uuid, parent: WorkParent) -> DomainResult<&Record> {
+    pub(crate) fn parent(&self, owner: Uuid, parent: WorkParent) -> DomainResult<&Record> {
         let project = self
             .live_project(owner, parent.project_id())
             .ok_or_else(|| missing(parent))?;
@@ -186,7 +188,7 @@ impl Data {
         Ok(())
     }
 
-    fn active_project(&self, owner: Uuid, project: Uuid) -> DomainResult<()> {
+    pub(crate) fn active_project(&self, owner: Uuid, project: Uuid) -> DomainResult<()> {
         let row = self
             .live_project(owner, project)
             .ok_or_else(|| missing(WorkParent::Project(project)))?;
@@ -497,7 +499,7 @@ impl WorkRepository for Store {
                 row.item = with_record(&row.item, record)?;
                 row.links = AppLinks::default();
             }
-            data.work_links.set(edit.id, links);
+            data.replace_links(edit.id, links);
             data.log(&record, edit.actor, &["links"]);
             Ok(record.revision())
         })
