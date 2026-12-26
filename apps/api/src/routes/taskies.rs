@@ -20,7 +20,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::{Builder, Uuid, Variant, Version};
 
-use crate::hosted::{Write, hosted_fault};
+use crate::hosted::hosted_fault;
 use crate::{AppConfig, AppState, BrowserRequest};
 
 const LINK_HEADER: HeaderName = HeaderName::from_static("x-taskies-link");
@@ -533,7 +533,10 @@ async fn pull(
     let hosted = Arc::clone(&state.hosted);
     let encryption = Arc::clone(&state.encryption);
     let (reason, permission) = match &action {
-        Operation::Read(..) => ("milestones.taskies.pull", Write::ReadOnly),
+        Operation::Read(..) => (
+            "milestones.taskies.pull",
+            hosted.owner_read(caller, headers)?,
+        ),
         Operation::Write(_) => (
             "milestones.taskies.write",
             hosted.owner_write(caller, headers)?,

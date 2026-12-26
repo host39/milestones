@@ -111,27 +111,47 @@ impl StreamSession {
         self.verify().await.is_ok()
     }
 
-    async fn verify(&self) -> Result<Principal, AuthError> {
-        let token = self
-            .authorization
+    fn bearer(&self) -> Result<&str, AuthError> {
+        self.authorization
             .to_str()
             .ok()
             .and_then(bearer)
-            .ok_or(AuthError::Unauthorized)?;
-        let user = self.service.verify(token).await?;
+            .ok_or(AuthError::Unauthorized)
+    }
+
+    async fn verify(&self) -> Result<Principal, AuthError> {
+        let user = self.service.verify(self.bearer()?).await?;
         if user.user_id.as_uuid() != self.caller.user_id {
             return Err(AuthError::Unauthorized);
         }
         Ok(user)
     }
 
-    pub async fn permits_token_write(&self, token: Uuid) -> bool {
-        self.verify().await.is_ok_and(|user| {
-            user.has_scope(Scope::Write)
-                && user
-                    .access
-                    .is_some_and(|access| access.token_id.as_uuid() == token)
-        })
+    pub async fn verify_session(&self, owner: Uuid) -> Result<(), HttpError> {
+        let user = self.verify().await?;
+        if user.user_id.as_uuid() != owner || user.session_id.is_none() {
+            return Err(AuthError::Unauthorized.into());
+        }
+        Ok(())
+    }
+
+    /// Personal access tokens use the scoped verifier, just as in the HTTP guard.
+    pub async fn verify_token(&self, caller: TokenCaller) -> Result<(), HttpError> {
+        let tokens = self
+            .service
+            .access_tokens()
+            .ok_or(AuthError::Unauthorized)?;
+        let user = tokens.verify(self.bearer()?, Scope::Read).await?;
+        if user.user_id.as_uuid() != self.caller.user_id
+            || caller.user_id != self.caller.user_id
+            || user.access.as_ref().map(|access| access.token_id.as_uuid()) != Some(caller.token_id)
+        {
+            return Err(AuthError::Unauthorized.into());
+        }
+        if caller.writable {
+            user.require_scope(Scope::Write)?;
+        }
+        Ok(())
     }
 
     /// Recheck expiry and account state before acquiring a write connection. Only the

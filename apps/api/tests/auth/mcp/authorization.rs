@@ -1,0 +1,140 @@
+//! Change access while a hosted job is waiting, using only the test database's own locks.
+
+use std::time::Duration;
+
+use futures_util::future::{Either, select};
+use milestones_database::{DbPool, operations::migrate};
+use rsauth::ports::{RandomTokens, TokenIssuer};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use crate::mcp::{MCP, app_with_storage, call, connection, message, project, rpc, tokens};
+use crate::resources::Client;
+use crate::{Reply, config, data, register};
+
+async fn blocked(connection: &mut PgConnection) {
+    timeout(Duration::from_secs(10), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+             AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the hosted request reached the test lock");
+}
+
+fn refused(reply: Reply) {
+    assert_eq!(reply.body["error"]["code"], -32000, "{}", reply.body);
+    assert!(reply.body.get("result").is_none());
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn hosted_requests_recheck_access_after_waiting(pool: DbPool) {
+    migrate::prepare(&pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let app = app_with_storage(pool.clone(), &auth, None, config());
+    let account = register(&app, "root", Some(setup.expose())).await;
+    let owner = Client {
+        router: &app,
+        token: data(&account, "token"),
+    };
+    let first = project(&owner, "First project").await;
+    let second = project(&owner, "Second project").await;
+    let (reader, reader_id) = connection(&owner, "Reader", false, false, None).await;
+    let (writer, writer_id) = connection(&owner, "Writer", true, false, None).await;
+    let read = message(
+        "tools/call",
+        json!({"name":"get_project","arguments":{"projectId":first}}),
+    );
+    let create = message(
+        "tools/call",
+        json!({"name":"create_task","arguments":{"projectId":first,"title":"Test"}}),
+    );
+
+    // Hold the first request in the engine after its initial grant check.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sealed_records IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let active = rpc(&app, Some(&reader), MCP, read, &[]);
+    tokio::pin!(active);
+    tokio::select! {
+        () = blocked(&mut lock) => {}
+        _ = &mut active => panic!("read finished before opening the records"),
+    }
+
+    // One waiting place remains. A busy reply proves that the other job is queued.
+    let submit = || Box::pin(rpc(&app, Some(&writer), MCP, create.clone(), &[]));
+    let (busy, waiting) = match timeout(Duration::from_secs(10), select(submit(), submit()))
+        .await
+        .unwrap()
+    {
+        Either::Left(pair) | Either::Right(pair) => pair,
+    };
+    assert!(
+        busy.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("one waiting")
+    );
+    let revoked = owner
+        .write(
+            "DELETE",
+            &format!("/api/auth/tokens/{writer_id}"),
+            None,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(revoked.status, axum::http::StatusCode::NO_CONTENT);
+    sqlx::query("UPDATE mcp_connections SET project_ids=ARRAY[$1::uuid] WHERE token_id=$2")
+        .bind(second)
+        .bind(reader_id.parse::<Uuid>().unwrap())
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    lock.commit().await.unwrap();
+
+    let (read, queued) = tokio::join!(active, waiting);
+    refused(read);
+    refused(queued);
+    assert_eq!(owner.get("/api/v1/mcp/actions").await.body["total"], 0);
+
+    // Narrow a connection after authorization, while the write waits for its row lock.
+    let (token, id) = connection(&owner, "Planner", true, true, None).await;
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("UPDATE mcp_connections SET project_ids=ARRAY[$1::uuid] WHERE token_id=$2")
+        .bind(second)
+        .bind(id.parse::<Uuid>().unwrap())
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let change = rpc(&app, Some(&token), MCP, create, &[]);
+    tokio::pin!(change);
+    tokio::select! {
+        () = blocked(&mut lock) => {}
+        _ = &mut change => panic!("write finished before locking the grant"),
+    }
+    lock.commit().await.unwrap();
+    refused(change.await);
+    let tasks = owner.get(&format!("/api/v1/projects/{first}/tasks")).await;
+    assert_eq!(tasks.body["total"], 0);
+    call(
+        &app,
+        &token,
+        "create_task",
+        json!({"projectId":second, "title":"Allowed"}),
+    )
+    .await
+    .unwrap();
+}

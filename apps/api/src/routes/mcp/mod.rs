@@ -27,7 +27,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::hosted::{Write, hosted_fault};
+use crate::hosted::hosted_fault;
 use crate::routes::private;
 
 const PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -40,6 +40,10 @@ pub(crate) struct Mcp {
 }
 
 impl Mcp {
+    pub(crate) async fn grant(&self, caller: TokenCaller) -> DomainResult<Option<McpGrant>> {
+        self.access.grant(caller.user_id, caller.token_id).await
+    }
+
     pub fn new(access: McpService, auth: &RsAuth) -> Self {
         Self {
             access,
@@ -219,23 +223,16 @@ async fn call(
     }
     let id = request.id().clone();
     let mcp = Arc::clone(&state.mcp);
-    let consent = match mcp.access.grant(caller.user_id, caller.token_id).await {
+    let consent = match mcp.grant(caller).await {
         Ok(Some(allowed)) => allowed,
         Ok(None) => return RpcError::turned_off("MCP is paused for this account.").response(&id),
         Err(error) => return RpcError::internal(error).response(&id),
     };
-    let write = if caller.writable {
-        match state
-            .hosted
-            .mcp_write(caller.token_id, caller.user_id, headers)
-        {
-            Ok(write) => write,
-            Err(_) => return RpcError::failed("Sign in again.").response(&id),
-        }
-    } else {
-        Write::ReadOnly
-    };
     let hosted = Arc::clone(&state.hosted);
+    let write = match hosted.mcp_access(caller, headers, consent.clone()) {
+        Ok(write) => write,
+        Err(_) => return RpcError::failed("Sign in again.").response(&id),
+    };
     let result = hosted
         .run(
             state,
