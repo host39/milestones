@@ -39,7 +39,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
-use milestones_contracts::sealed::{SaveSealedRequest, SealedRecordDto};
+use milestones_contracts::sealed::{InviteToSpaceRequest, SaveSealedRequest, SealedRecordDto};
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
@@ -68,6 +68,12 @@ type Lie = Rc<dyn Fn(&str, &mut Value)>;
 type Impostor = Rc<dyn Fn(&Call) -> Option<Reply>>;
 type Copies = BTreeMap<(String, uuid::Uuid), BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
 
+#[derive(Clone, Copy)]
+enum InvitationInterruption {
+    Request,
+    Answer,
+}
+
 /// A connection that can break: after `left` requests the server either gets nothing or its answer
 /// is lost. The server can also lie.
 #[derive(Clone)]
@@ -81,6 +87,7 @@ pub struct Line {
     sharing_write_error: Rc<Cell<Option<u16>>>,
     lose_group_answer: Rc<Cell<bool>>,
     lose_decision_answer: Rc<Cell<Option<Uuid>>>,
+    interrupt_invitation: Rc<Cell<Option<(Uuid, InvitationInterruption)>>>,
     /// Each reopened session binds to its own vault history, like the browser.
     identity: Rc<RefCell<String>>,
     /// What the device keeps for its next start.
@@ -115,6 +122,23 @@ impl Server for Line {
             assert_eq!((decision.space_id, decision.id), (account, account));
             let reply = self.session.send(call).await.expect("decision response");
             assert_eq!(reply.status, 204, "sharing decision must commit");
+            return None;
+        }
+        if call.method == "POST"
+            && call.path.split('?').next().is_some_and(|path| {
+                path.starts_with("/api/v1/sealed/spaces/") && path.ends_with("/members")
+            })
+            && let Some((account, interruption)) = self.interrupt_invitation.take()
+        {
+            let Payload::Json(body) = &call.payload else {
+                panic!("expected a membership invitation");
+            };
+            let invite: InviteToSpaceRequest = serde_json::from_str(body).expect("invitation");
+            assert_eq!(invite.account_id, account);
+            if matches!(interruption, InvitationInterruption::Answer) {
+                let reply = self.session.send(call).await.expect("invitation response");
+                assert_eq!(reply.status, 204, "invitation must commit");
+            }
             return None;
         }
         let group_write =
@@ -220,6 +244,7 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         sharing_write_error: Rc::default(),
         lose_group_answer: Rc::default(),
         lose_decision_answer: Rc::default(),
+        interrupt_invitation: Rc::default(),
         identity: Rc::default(),
         copies: Rc::default(),
     }
@@ -1209,17 +1234,51 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     assert_eq!(titles(&fresh, &shared_tasks).await, ["Dig", "Water"]);
 }
 
-/// Sharing stops after every single request, and any later synchronization finishes it.
+async fn confirm_private_invitation(owner: &Engine<Line>, path: &str, body: &Value) -> Call {
+    let mut call = Call {
+        method: "POST".to_owned(),
+        path: path.to_owned(),
+        headers: Vec::new(),
+        payload: Payload::Json(body.to_string()),
+    };
+    let reply = owner.request(call.clone()).await;
+    assert_eq!(reply.code(), Some("KEY_CONFIRM"));
+    let prompt: Value = serde_json::from_slice(&reply.body).expect("key confirmation");
+    crate::device::confirm_contact(&mut call, &prompt["details"]["key"]);
+    call
+}
+
+async fn interrupt_membership_invite(
+    owner: &Engine<Line>,
+    wire: &Line,
+    call: Call,
+    account: Uuid,
+    interruption: InvitationInterruption,
+) {
+    assert!(
+        wire.interrupt_invitation
+            .replace(Some((account, interruption)))
+            .is_none()
+    );
+    let reply = owner.request(call).await;
+    assert!(
+        wire.interrupt_invitation.get().is_none(),
+        "no invitation was sent"
+    );
+    assert_eq!(reply.code(), Some("OFFLINE"));
+}
+
+/// Both an undelivered invitation and a lost response can be recovered.
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn sharing_continues_after_an_interruption(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let other = crate::register(&router, "observer", None).await;
-    let line = line(&router, &user, true);
+    let line = line(&router, &user, false);
     let (owner, _) = start_private(&line, &user).await;
     let mut people = Vec::new();
     for session in [&root, &other] {
-        let (engine, _) = start_private(&self::line(&router, session, false), session).await;
+        let (engine, keys) = start_private(&self::line(&router, session, false), session).await;
         let (us, them) = (me(&user).id, me(session).id);
         let key = engine.key_of(us).await.expect("key").expect("key");
         engine
@@ -1230,45 +1289,35 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
             .accept_key(them, &key.own, true)
             .await
             .expect("accepted");
-        people.push((engine, them));
+        people.push((engine, them, keys));
     }
     let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
     let project = create(&owner, PROJECTS, json!({"title":"Beds","goalId":goal})).await;
     let tasks = format!("{PROJECTS}/{project}/tasks");
     ask(&owner, "POST", &tasks, "1", json!({"title":"Dig"})).await;
     let members = format!("/api/v1/goals/{goal}/members");
-    for (name, (engine, _)) in ["root", "observer"].iter().zip(&people) {
+    let names = [
+        ("root", InvitationInterruption::Request),
+        ("observer", InvitationInterruption::Answer),
+    ];
+    for ((name, interruption), (engine, account, _)) in names.into_iter().zip(&people) {
         let invite = json!({"account":name,"role":"viewer"});
-        let mut call = Call {
-            method: "POST".to_owned(),
-            path: members.clone(),
-            headers: Vec::new(),
-            payload: Payload::Json(invite.to_string()),
-        };
-        let mut limit = 0;
-        loop {
-            line.left.set(Some(limit));
-            let reply = owner.request(call.clone()).await;
-            let is_done = line.left.get() != Some(0);
-            line.left.set(None);
-            owner.sync().await.expect("sync");
-            assert!(owner.problems().await.is_empty());
-            assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
-            if reply.code() == Some("KEY_CONFIRM") {
-                // Retry the same interrupted write. Confirm again once the saved name arrives.
-                let body: Value = serde_json::from_slice(&reply.body).expect("key prompt");
-                call.headers.clear();
-                crate::device::confirm_contact(&mut call, &body["details"]["key"]);
-                continue;
-            }
-            if is_done {
-                assert!(reply.is_success() || reply.code() == Some("ALREADY_MEMBER"));
-                break;
-            }
-            limit += 1;
+        let confirmed = confirm_private_invitation(&owner, &members, &invite).await;
+        interrupt_membership_invite(&owner, &line, confirmed, *account, interruption).await;
+        owner
+            .sync()
+            .await
+            .expect("recover the interrupted invitation");
+        assert!(owner.problems().await.is_empty());
+        assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
+        if matches!(interruption, InvitationInterruption::Request) {
+            engine.sync().await.expect("no invitation committed");
+            assert_eq!(get(engine, "/api/v1/invitations").await["total"], 0);
+            ask(&owner, "POST", &members, "", invite).await;
         }
         engine.sync().await.expect("sync");
         let open = get(engine, "/api/v1/invitations").await;
+        assert_eq!(open["total"], 1);
         assert_eq!(open["items"][0]["title"], "Garden");
         let id = open["items"][0]["id"].as_str().expect("invitation");
         let accept = format!("/api/v1/invitations/{id}/accept");
@@ -1277,33 +1326,16 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
     }
 
     // One of two is removed: the other one keeps reading, under a new key.
-    let (removed, id) = &people[0];
+    let (removed, id, _) = &people[0];
     let old = groups(&pool, me(&user).id).await;
-    for limit in 0.. {
-        line.left.set(Some(limit));
-        try_ask(
-            &owner,
-            "DELETE",
-            &format!("{members}/{id}"),
-            "",
-            Value::Null,
-        )
-        .await;
-        let is_done = line.left.get() != Some(0);
-        line.left.set(None);
-        owner.sync().await.expect("sync");
-        let problems = owner.problems().await;
-        if limit == 0 {
-            // The private decision reached the server, but the membership request did not.
-            assert_eq!(problems.len(), 1);
-            assert_eq!(problems[0].code, "UNFINISHED");
-        } else {
-            assert!(problems.is_empty(), "{problems:?}");
-        }
-        if is_done {
-            break;
-        }
-    }
+    let removal = format!("{members}/{id}");
+    lies::remove_with_lost_decision_answer(&owner, &line, &removal).await;
+    owner.sync().await.expect("recover the interrupted removal");
+    let problems = owner.problems().await;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].code, "UNFINISHED");
+    ask(&owner, "DELETE", &removal, "", Value::Null).await;
+    assert!(owner.problems().await.is_empty());
     let new = groups(&pool, me(&user).id).await;
     assert_eq!(new.len(), 2);
     assert!(new.iter().all(|kid| !old.contains(kid)));
@@ -1315,7 +1347,7 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
         json!({"title":"New beds"}),
     )
     .await;
-    let (stays, _) = &people[1];
+    let (stays, _, stays_keys) = &people[1];
     stays.sync().await.expect("sync");
     let beds = get(stays, &format!("{PROJECTS}/{project}")).await;
     assert_eq!(data(&beds, "title"), "New beds");
@@ -1331,9 +1363,17 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
         404
     );
 
-    // A device that starts now reads all of it.
-    let shared = get(stays, "/api/v1/shared").await;
+    let fresh = Engine::open(
+        self::line(&router, &other, false),
+        me(&other),
+        stays_keys.clone(),
+        None,
+    )
+    .await
+    .expect("a new device opens the remaining member's vault");
+    let shared = get(&fresh, "/api/v1/shared").await;
     assert_eq!(shared["data"]["goals"][0]["goal"]["title"], "Garden");
+    assert_eq!(titles(&fresh, &tasks).await, ["Dig"]);
 }
 
 /// The current keys of the groups behind the shared spaces of an account.
