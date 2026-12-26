@@ -112,11 +112,12 @@ async fn signing_out_while_a_sealed_write_waits_for_the_session_cancels_the_writ
     let device = Device::new(&router, &user).await;
     let owner = device.account.parse::<Uuid>()?;
     let mut blocker = pool.begin().await?;
-    let session: Uuid =
-        sqlx::query_scalar("SELECT id FROM auth.sessions WHERE user_id=$1 FOR UPDATE")
-            .bind(owner)
-            .fetch_one(&mut *blocker)
-            .await?;
+    let (session, blocking_pid): (Uuid, i32) = sqlx::query_as(
+        "SELECT id, pg_backend_pid() FROM auth.sessions WHERE user_id=$1 FOR UPDATE",
+    )
+    .bind(owner)
+    .fetch_one(&mut *blocker)
+    .await?;
     let id = Uuid::now_v7().to_string();
     let body = json!({"changes":[{"spaceId":owner,"history":device.history().await,"kind":"goal",
         "id":id,"version":1,"content":seal(&device.keys,&device.account,"goal",&id,1,&json!({})),
@@ -125,20 +126,24 @@ async fn signing_out_while_a_sealed_write_waits_for_the_session_cancels_the_writ
         .client
         .write("POST", "/api/v1/sealed/restore", None, body);
     let sign_out = async {
+        // The first write locks the provider session through the foreign key. Observe
+        // that INSERT from a fresh query so PostgreSQL cannot reuse the blocker's snapshot.
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
-             AND wait_event_type='Lock' AND query LIKE '%auth.sessions%')",
+             AND query LIKE 'INSERT INTO write_sessions %' AND $1 = ANY(pg_blocking_pids(pid)))",
         )
-        .fetch_one(&mut *blocker)
+        .bind(blocking_pid)
+        .fetch_one(&pool)
         .await?
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // Revoke the fixture session while the writer is queued behind the authoritative row.
-        sqlx::query("DELETE FROM auth.sessions WHERE id=$1")
+        let revoked = sqlx::query("DELETE FROM auth.sessions WHERE id=$1")
             .bind(session)
             .execute(&mut *blocker)
             .await?;
+        assert_eq!(revoked.rows_affected(), 1);
         blocker.commit().await
     };
     let (reply, result) = tokio::join!(write, timeout(Duration::from_secs(5), sign_out));
