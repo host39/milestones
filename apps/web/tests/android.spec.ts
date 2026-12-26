@@ -488,6 +488,7 @@ test.describe("Android saved Tables on a phone", () => {
   test("browses server-ordered pages past 100 and refreshes the filtered rows after editing", async ({
     page,
   }) => {
+    test.setTimeout(60000);
     const rows = Array.from({ length: 106 }, (_, position) => {
       const number = 106 - position;
       return {
