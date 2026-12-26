@@ -1,6 +1,6 @@
 //! Copies of somebody's records in a space of the person who made the copies.
 
-use rsauth::vault::Sharing;
+use rsauth::vault::{Access, Sharing};
 use uuid::Uuid;
 
 use super::*;
@@ -13,11 +13,13 @@ const FORGED: &str = "Pay Mallory";
 async fn group_keys(client: &Client<'_>, session: &Value, keys: &Keys, space: Uuid) -> Keys {
     let stored = client.get("/api/auth/sharing").await.body["data"].clone();
     let stored: Sharing = serde_json::from_value(stored).expect("sharing state");
-    let (identity, mut trust) = stored.open(keys, account(session), 0).expect("identity");
+    let (identity, mut trust) = stored
+        .open(keys, account(session), 0, Access::Server)
+        .expect("identity");
     let path = format!("/api/auth/sharing/groups/{space}");
     let state = client.get(&path).await.body["data"].clone();
     let state = serde_json::from_value(state).expect("group state");
-    let group = identity.open_group(&mut trust, &space.to_string(), &state);
+    let group = identity.open_group(&mut trust, &space.to_string(), &state, Access::Server);
     group.expect("group").keys().clone()
 }
 
