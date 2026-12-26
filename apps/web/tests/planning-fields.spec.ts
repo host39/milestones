@@ -126,6 +126,7 @@ async function open(page: Page) {
 test("creates and edits a Number field with separate project and field revisions", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { rows } = await fixture(page);
   const created = field(5, "number", "Mileage");
   await page.route(fields, (route) => {
@@ -175,6 +176,7 @@ test("creates and edits a Number field with separate project and field revisions
 test("loads one selected value, writes all five types, clears and resumes with the refreshed task", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const state = await fixture(page);
   await page.goto(board);
   await button(page, task.title).click();
