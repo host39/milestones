@@ -1253,7 +1253,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         raw_sessions_with_storage(pool.clone(), Some((storage, 75_000))).await;
     let outsider = register(&router, "observer", None).await;
     let mut owner = Device::new(&router, &user).await;
-    let mut member = Device::new(&router, &root).await;
+    let recipient = account(&root);
     let new_account = Client {
         router: &router,
         token: data(&outsider, "token"),
@@ -1272,7 +1272,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let outsider = Device::new(&router, &outsider).await;
 
     let reply = owner.find("root").await;
-    assert_eq!(data(&reply.body, "id"), member.account);
+    assert_eq!(data(&reply.body, "id"), recipient);
     failure(
         &owner.find("nobody").await,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -1316,7 +1316,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let members = owner.observed(&format!("{path}/members")).await;
     let invitation =
         |account: &str, role: &str| json!({"accountId":account,"role":role,"invitedAs":"root"});
-    let mut body = invitation(&member.account, "viewer");
+    let mut body = invitation(recipient, "viewer");
     body["title"] = seal(
         group.keys(),
         &space,
@@ -1333,6 +1333,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         StatusCode::UNPROCESSABLE_ENTITY,
         "MEMBER_NOT_ENCRYPTED",
     );
+    let mut member = Device::new(&router, &root).await;
     done(&owner.client.write("POST", &members, None, body).await);
     let group = owner.seat(Some(&group), &space, &[&member]).await;
 
