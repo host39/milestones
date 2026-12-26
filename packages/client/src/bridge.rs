@@ -29,7 +29,7 @@ enum Ask {
         account: Me,
         vault: Option<Box<Header>>,
         secret: Option<Unlock>,
-        seen: Option<Seen>,
+        seen: Option<Box<Seen>>,
         #[serde(default)]
         review_restore: bool,
     },
@@ -167,9 +167,9 @@ impl<S: Server> Bridge<S> {
                     let (Some(keys), Some(seen), Some(reviewed)) = (keys, seen, vault) else {
                         return Err(locked());
                     };
-                    Engine::review_private_restore(server, account, keys, seen, &reviewed).await?
+                    Engine::review_private_restore(server, account, keys, *seen, &reviewed).await?
                 } else {
-                    Engine::connect(server, account, keys, seen).await?
+                    Engine::connect(server, account, keys, seen.map(|seen| *seen)).await?
                 };
                 let exported = engine.keys().await.export();
                 let seen = engine.seen().await;
