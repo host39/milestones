@@ -36,7 +36,6 @@ pub async fn read(engine: &Engine<Host>, name: String, arguments: Value) -> Resu
             .map(|attachments| Arc::clone(&attachments.service)),
         files: None,
         taskies: Arc::clone(&planning.taskies),
-        backups: None,
     };
     let toolbox = Toolbox {
         services: &services,
