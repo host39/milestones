@@ -428,7 +428,7 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
         .build()
         .await
         .expect("Postgres provider");
-    let router = app(pool, &auth);
+    let router = app(pool.clone(), &auth);
 
     let registered = register(&router, "root", Some(setup.expose())).await;
     assert_eq!(registered["data"]["user"]["role"], "administrator");
@@ -467,12 +467,18 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     assert_eq!(send(&router, request).await.status, StatusCode::NO_CONTENT);
     unauthorized(&read(&router, ME, Some(token)).await);
     unauthorized(&read(&router, PROBE, Some(token)).await);
-    unauthorized(&read(&router, goals::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, labels::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, projects::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, tasks::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, views::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, subtasks::COLLECTION, Some(token)).await);
+    unauthorized(&read(&router, "/api/v1/sealed/spaces", Some(token)).await);
+    let devices = device::over(pool, &auth, router);
+    for path in [
+        goals::COLLECTION,
+        labels::COLLECTION,
+        projects::COLLECTION,
+        tasks::COLLECTION,
+        views::COLLECTION,
+        subtasks::COLLECTION,
+    ] {
+        unauthorized(&read(&devices, path, Some(token)).await);
+    }
 }
 
 async fn login(router: &Router, username: &str, password: &str) -> Value {
