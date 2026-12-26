@@ -100,6 +100,10 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
     let (other, shared_tasks) = lies::project(&first, "Plans", "Original plan").await;
     lies::project(&second, "Personal", "Before the share").await;
 
+    // The router also owns a separate pool for key writes. Release every transport
+    // before PostgreSQL copies the source, keeping just the devices' sealed caches.
+    let copies = wires.map(|wire| wire.copies);
+    drop((first, second, live));
     let options = source.connect_options().as_ref().clone();
     let mut admin = PgConnection::connect_with(&options.clone().database("postgres")).await?;
     let snapshot = create_snapshot(source, &options, &mut admin).await?;
@@ -107,9 +111,11 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         let current = DbPool::connect_with(options.clone()).await?;
         let live = server(current.clone(), settings.clone()).await;
 
-        let latest_owner = Engine::open(resume(&wires[0], &live, &owner), me(&owner), old_keys.clone(), None)
+        let owner_line = resume(&copies[0], &live, &owner);
+        let member_line = resume(&copies[1], &live, &member);
+        let latest_owner = Engine::open(owner_line.clone(), me(&owner), old_keys.clone(), None)
             .await.expect("live vault opens");
-        let later_member = Engine::connect(resume(&wires[1], &live, &member), me(&member), None, None)
+        let later_member = Engine::connect(member_line.clone(), me(&member), None, None)
             .await.expect("member opens");
         let (new_keys, slots) = new_vault();
         latest_owner.replace_key(new_keys.clone(), slots).await.expect("key changed after backup");
@@ -126,8 +132,8 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         append(&later_member, other, &shared_tasks, "Later shared edit").await;
         later_member.sync().await.expect("shared edit cached");
         latest_owner.sync().await.expect("shared edit read by owner");
-        let owner_private = wires[0].kept(me(&owner).id).await;
-        let member_shared = wires[1].kept(shared).await;
+        let owner_private = owner_line.kept(me(&owner).id).await;
+        let member_shared = member_line.kept(shared).await;
         assert!(!owner_private.is_empty() && !member_shared.is_empty());
         let next_seen = latest_owner.seen().await;
         let member_seen = later_member.seen().await;
@@ -153,7 +159,7 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         assert!(active.seen().await.sharing.is_some());
         rename(&active, garden, "Current server version").await;
         append(&active, garden, &tasks, "New task after restore").await;
-        let wire = resume(&wires[0], &restored, &owner);
+        let wire = resume(&copies[0], &restored, &owner);
         let reopened = Engine::connect(wire.clone(), me(&owner), Some(new_keys), Some(next_seen.clone())).await;
         let reopened = if private {
             assert!(matches!(reopened, Err(Fault::Vault(VaultError::Rollback))));
@@ -163,19 +169,19 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
             reopened.expect("default access opens again without a key prompt")
         };
 
-        let member_wire = resume(&wires[1], &restored, &member);
+        let member_wire = resume(&copies[1], &restored, &member);
         let viewer = Engine::connect(member_wire, me(&member), Some(member_keys), Some(member_seen))
             .await.expect("the newer member device opens after the restore");
         assert_eq!(data(&get(&reopened, &format!("{PROJECTS}/{garden}")).await, "title"), "Current server version");
         assert_eq!(titles(&reopened, &tasks).await, titles(&active, &tasks).await);
         assert_eq!(titles(&active, &tasks).await, ["Before backup", "New task after restore"]);
-        assert_eq!(wires[0].kept(me(&owner).id).await, owner_private);
+        assert_eq!(owner_line.kept(me(&owner).id).await, owner_private);
         assert!(reopened.problems().await.iter().any(|issue| issue.code == "WENT_BACK"));
         let (earlier, _) = reopened.previous_backup().await.expect("older private copy remains");
         assert!(earlier.windows(later_title.len()).any(|part| part == later_title.as_bytes()));
 
         assert_eq!(try_ask(&viewer, "GET", &shared_tasks, "", Value::Null).await.status, 404);
-        assert_eq!(wires[1].kept(shared).await, member_shared);
+        assert_eq!(member_line.kept(shared).await, member_shared);
         assert!(viewer.problems().await.iter().any(|issue| issue.code == "WENT_BACK"));
         assert_eq!(titles(&active, &shared_tasks).await, ["Original plan"]);
         assert!(!lies::has_key(&recovered, shared, me(&member).id).await);
@@ -193,9 +199,9 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
     }
 }
 
-fn resume(old: &Line, router: &axum::Router, session: &Value) -> Line {
+fn resume(copies: &Rc<RefCell<Copies>>, router: &axum::Router, session: &Value) -> Line {
     let mut resumed = line(router, session, false);
-    resumed.copies = Rc::clone(&old.copies);
+    resumed.copies = Rc::clone(copies);
     resumed
 }
 
