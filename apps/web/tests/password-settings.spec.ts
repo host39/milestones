@@ -91,11 +91,21 @@ test("requires a recent factor and changes the password without sending it from 
     await form.getByLabel("Confirm New Password").fill(replacement);
     await form.getByRole("button", { name: "Change Password", exact: true }).click();
   };
+  const challenged = page.waitForResponse(
+    (response) => response.url().endsWith(`${endpoint}/start`) && response.status() === 401,
+    { timeout: 15000 }
+  );
   await change();
+  await challenged;
   await expect(form.getByRole("alert")).toContainText("sign in again with your second factor");
   expect(records).toBe(0);
   await expect(form.getByLabel("Current Password")).toHaveValue("");
+  const changed = page.waitForResponse(
+    (response) => response.url().endsWith(`${endpoint}/finish`) && response.ok(),
+    { timeout: 15000 }
+  );
   await change();
+  await changed;
   await expect(form.getByRole("status")).toContainText("Password changed.");
   expect(records).toBe(1);
 });
