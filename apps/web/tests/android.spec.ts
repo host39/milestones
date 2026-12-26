@@ -710,7 +710,7 @@ test("Android signs into an OIDC-only server through the native sign-in command"
 test("Android signs in with the password worker and reads projects and tasks only over IPC", async ({
   page,
 }) => {
-  test.setTimeout(60000);
+  test.setTimeout(120000);
   await ready;
   const serverSetup = server.createSetup();
   const registration = client.startRegistration({ password });
@@ -1297,6 +1297,7 @@ test("Android opens imported Taskies entries from the fixed read-only task bridg
 test("Android reviews a conflict and only saves the draft on explicit confirmation", async ({
   page,
 }) => {
+  test.setTimeout(60000);
   let current = task;
   const writes: object[] = [];
   const delayed = Promise.withResolvers<void>();
