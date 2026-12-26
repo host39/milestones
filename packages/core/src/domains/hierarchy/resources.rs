@@ -97,6 +97,14 @@ impl Label {
         })
     }
 
+    pub fn change_link(&mut self, edit: Edit, change: crate::LinkChange) -> DomainResult<()> {
+        let (record, links) = self.links.clone().apply(self.record, edit, change)?;
+        validate_label_links(&links)?;
+        self.record = record;
+        self.links = links;
+        Ok(())
+    }
+
     /// Scope is immutable. Sharing a local label requires creating a separate label.
     pub fn update(&mut self, edit: Edit, fields: LabelFields) -> DomainResult<()> {
         let mut next =

@@ -230,7 +230,7 @@ impl Store {
                     let links = std::mem::take(&mut row.links);
                     // A shared copy cannot overwrite the owner's private record.
                     if !data.work_links.contains(id) {
-                        data.work_links.set(id, links);
+                        data.work_links.set(id, links.into());
                     }
                 }
             }

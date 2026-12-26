@@ -7,6 +7,7 @@ use milestones_core::domains::sealed::{
     backup_conflict, history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
+use milestones_core::domains::taskies::TaskiesFeed;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -393,29 +394,33 @@ impl PgSealedRepository {
         }
     }
 
-    pub async fn taskies_positions(
-        &self,
-        owner: Uuid,
-        after: i64,
-    ) -> DomainResult<Vec<(String, Uuid, i64)>> {
-        let records = sqlx::query_as(
-            "SELECT r.kind, r.id, max(r.feed_position) AS at
-             FROM sealed_records r JOIN sealed_spaces s ON s.id=r.space_id
-             WHERE s.owner_id=$1 AND r.kind IN ('project','work','label') AND r.feed_position > $2
-             GROUP BY r.kind, r.id ORDER BY at LIMIT 100001",
-        )
-        .bind(owner)
-        .bind(after)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        if records.len() > 100_000 {
+    pub async fn taskies_positions(&self, owner: Uuid) -> DomainResult<TaskiesFeed> {
+        // Read the space histories and the public feed positions in one database snapshot.
+        let rows =
+            sqlx::query_as::<_, (Uuid, Uuid, i64, Option<String>, Option<Uuid>, Option<i64>)>(
+                "SELECT s.id, s.history, s.seq, r.kind, r.id, r.feed_position
+             FROM sealed_spaces s LEFT JOIN sealed_records r ON s.id=r.space_id
+                 AND r.kind IN ('project','work','label','label_assignment') AND NOT r.removed
+             WHERE s.owner_id=$1 LIMIT 100001",
+            )
+            .bind(owner)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        if rows.len() > 100_000 {
             return Err(DomainError::business_rule(
                 "This account exceeds the server’s linked work limit.",
                 "TASKIES_PULL_UNAVAILABLE",
             ));
         }
-        Ok(records)
+        let mut feed = TaskiesFeed::default();
+        for (space, history, seq, kind, id, position) in rows {
+            feed.spaces.insert(space, (history, seq));
+            if let (Some(kind), Some(id), Some(position)) = (kind, id, position) {
+                feed.records.push((kind, id, position));
+            }
+        }
+        Ok(feed)
     }
 
     pub async fn due_accounts(&self) -> DomainResult<Vec<Uuid>> {

@@ -138,6 +138,11 @@ impl Record {
         Ok(())
     }
 
+    /// A related private record changed, and its owning record needs a new revision.
+    pub fn advance_revision(self, edit: Edit) -> DomainResult<Self> {
+        self.checked(edit, true)
+    }
+
     pub(crate) fn checked(self, edit: Edit, changed: bool) -> DomainResult<Self> {
         self.require_live(edit.owner)?;
         if self.id != edit.id || self.revision != edit.expected_revision {

@@ -17,6 +17,13 @@ pub use recurrence::RecurrenceSummary;
 pub use reference::{Accepted, MAX_PUSH, ReferencePush, Rejected, SyncPage};
 pub use time::{TimeEntry, TimeImport};
 
+/// The public change positions and the exact encrypted snapshot that they describe.
+#[derive(Default)]
+pub struct TaskiesFeed {
+    pub spaces: std::collections::BTreeMap<Uuid, (Uuid, i64)>,
+    pub records: Vec<(String, Uuid, i64)>,
+}
+
 pub const MAX_PULL: u32 = 100;
 pub const MAX_SEQUENCE: i64 = (1_i64 << 53) - 1;
 

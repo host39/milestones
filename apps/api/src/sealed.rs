@@ -63,9 +63,8 @@ impl Encryption {
     pub(crate) async fn taskies_positions(
         &self,
         owner: Uuid,
-        after: i64,
-    ) -> milestones_core::DomainResult<Vec<(String, Uuid, i64)>> {
-        self.records.taskies_positions(owner, after).await
+    ) -> milestones_core::DomainResult<milestones_core::domains::taskies::TaskiesFeed> {
+        self.records.taskies_positions(owner).await
     }
 
     pub(crate) async fn server_can_open(&self, owner: Uuid) -> Result<bool, AuthError> {
