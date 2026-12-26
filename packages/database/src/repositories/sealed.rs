@@ -15,12 +15,12 @@ use uuid::Uuid;
 use crate::repositories::attachments::{exceeded, lock_file, release};
 use crate::repositories::audit;
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::record::reserved;
-use crate::repositories::sharing::reserve_invitation;
+use crate::repositories::sealed::invitations::reserve_invitation;
 
 mod access;
 pub use access::{KeyWriteGuard, KeyWrites};
 mod cleanup;
+mod invitations;
 mod quota;
 mod replacement;
 
@@ -182,7 +182,7 @@ const RETIRE_FILES: &str =
     AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id = f.id)";
 
 fn failed(error: sqlx::Error) -> DomainError {
-    if reserved(&error) {
+    if error.as_database_error().and_then(|db| db.constraint()) == Some("record_reservations_id") {
         return id_reserved();
     }
     DomainError::internal("database.sealed.failed", error)

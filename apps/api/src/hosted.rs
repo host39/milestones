@@ -340,8 +340,7 @@ impl Transport {
                 with_mcp_write(owner, *token, self.sealed(call)).await
             }
             Write::Owner(session) => {
-                with_write_session(owner, None, Session(Arc::clone(session)), self.sealed(call))
-                    .await
+                with_write_session(owner, Session(Arc::clone(session)), self.sealed(call)).await
             }
         }
     }
