@@ -21,7 +21,7 @@ milestones-client = { workspace = true }
 milestones-contracts = { workspace = true }
 milestones-core = { workspace = true }
 milestones-tools = { workspace = true }
-rpassword = "7.5.5"
+rpassword = "8.0.0"
 rsauth = { workspace = true, features = ["crypto", "opaque", "vault", "vault-os"] }
 # `prefer-post-quantum` puts the hybrid key exchange X25519MLKEM768 first.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
