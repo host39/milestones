@@ -148,8 +148,13 @@ test("deletes a task only after confirmation", async ({ page }) => {
 
 test("edits, archives and deletes goals and projects", async ({ page }) => {
   await setup(page);
+  const oversizedDescription = "é".repeat(32 * 1024 + 1);
   let goals: GoalDto[] = [goal];
-  let item: ProjectDto = { ...project, goalId: goal.id };
+  let item: ProjectDto = {
+    ...project,
+    goalId: goal.id,
+    description: `  First line\r\n${oversizedDescription}  `,
+  };
   const writes: unknown[] = [];
   await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list(goals)));
   await page.route(`**/web/api/v1/goals/${goal.id}`, (route) => {
@@ -177,11 +182,20 @@ test("edits, archives and deletes goals and projects", async ({ page }) => {
   await page.goto(`/#/goals/${goal.id}`);
   await button(page, "Edit Goal").click();
   const goalEditor = page.getByRole("dialog", { name: "Edit Goal" });
+  await goalEditor.getByLabel("Description").fill(oversizedDescription);
+  await goalEditor.getByRole("button", { name: "Save Changes" }).click();
+  await expect(goalEditor.getByRole("alert")).toContainText("Use at most 64 KiB of UTF-8 text");
+  expect(writes).toEqual([]);
   await goalEditor.getByLabel("Description").fill("Ten days by train");
   await goalEditor.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("main").getByText("Ten days by train")).toBeVisible();
 
   await page.goto(tableUrl);
+  await button(page, "Edit Project").click();
+  const projectEditor = page.getByRole("dialog", { name: "Edit Project" });
+  await projectEditor.getByLabel("Project Name").fill("Plan the trip");
+  await projectEditor.getByRole("button", { name: "Save Changes" }).click();
+  await expect(projectEditor).toHaveCount(0);
   await button(page, "Edit Project").click();
   await page.getByRole("dialog").getByRole("button", { name: "Archive" }).click();
   await expect(button(page, "New Task")).toHaveCount(0);
@@ -190,6 +204,7 @@ test("edits, archives and deletes goals and projects", async ({ page }) => {
   await expect(button(page, "New Task")).toBeEnabled();
   expect(writes).toEqual([
     { description: "Ten days by train" },
+    { title: "Plan the trip" },
     { archived: true },
     { archived: false },
   ]);
