@@ -299,7 +299,7 @@ async fn task_cascade_rolls_back_on_an_exhausted_leaf_attachment() -> DomainResu
     )?;
     put_attachment(&device, &b, exhausted, b.file_id())?;
     let failed = work.delete(task.parent, edit(parent.record(), 5)).await;
-    assert_eq!(failed.unwrap_err().code(), "STALE_REVISION");
+    assert_eq!(failed.unwrap_err().code(), "REVISION_LIMIT");
     assert_eq!(work.get(owner, task.parent, task.item_id).await?, parent);
     assert_eq!(files.get(owner, task, a.id()).await?, a);
     assert_eq!(state(&device, b.id())?, (i64::MAX, None));

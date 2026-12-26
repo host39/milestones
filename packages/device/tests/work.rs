@@ -384,7 +384,7 @@ async fn leaves_bump_only_the_task_and_delete_atomically() -> DomainResult<()> {
             .await
             .unwrap_err()
             .code(),
-        "STALE_REVISION"
+        "REVISION_LIMIT"
     );
     assert_eq!(work.get(owner, tasks, task.id()).await?, task);
     assert_eq!(state(&device, leaf.id())?, (i64::MAX, None));

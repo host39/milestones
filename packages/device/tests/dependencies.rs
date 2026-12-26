@@ -319,7 +319,7 @@ async fn exhausted_edges_roll_back_hierarchy_removal_and_sibling_tombstones() ->
         f.work.delete(f.task.parent, edit(parent.record(), 5)).await,
         f.projects.delete(edit(root.record(), 5)).await,
     ] {
-        assert_eq!(result.unwrap_err().code(), "STALE_REVISION");
+        assert_eq!(result.unwrap_err().code(), "REVISION_LIMIT");
         for edge in [&kept, &early] {
             assert_eq!(state(&device, edge.id())?, (1, None, true));
         }
