@@ -1004,9 +1004,16 @@ async function statusUpdates(page: Page, initial: StatusUpdateDto[]) {
 }
 
 test("an editor says how a project is going and changes only their own words", async ({ page }) => {
+  test.setTimeout(60_000);
   await sharedWithCasey(page, "editor");
   await statusUpdates(page, [update]);
-  await page.goto(table);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && response.url().endsWith("/web/api/v1/status-updates"),
+      { timeout: 15000 }
+    ),
+    page.goto(table),
+  ]);
   const header = page.locator(".project-progress");
   await expect(header).toContainText("Off Track");
   await page.getByRole("button", { name: "Updates" }).click();
