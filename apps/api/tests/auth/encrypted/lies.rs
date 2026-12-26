@@ -17,8 +17,23 @@ pub async fn run(pool: &DbPool, statement: &str) {
 pub async fn friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>, Keys); 2] {
     let first = start(lines[0], sessions[0]).await;
     let second = start(lines[1], sessions[1]).await;
-    for (engine, other) in [(&first.0, sessions[1]), (&second.0, sessions[0])] {
-        let id = me(other).id;
+    verify_friends(first, second).await
+}
+
+async fn private_friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>, Keys); 2] {
+    let first = start_private(lines[0], sessions[0]).await;
+    let second = start_private(lines[1], sessions[1]).await;
+    verify_friends(first, second).await
+}
+
+async fn verify_friends(
+    first: (Engine<Line>, Keys),
+    second: (Engine<Line>, Keys),
+) -> [(Engine<Line>, Keys); 2] {
+    for (engine, id) in [
+        (&first.0, second.0.account()),
+        (&second.0, first.0.account()),
+    ] {
         let key = engine.key_of(id).await.expect("key").expect("key");
         let accepted = engine.accept_key(id, &key.code, true).await;
         accepted.expect("accepted");
@@ -142,7 +157,8 @@ async fn a_known_key_still_needs_confirmation_under_the_requested_name(pool: DbP
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
-    let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let [(owner, keys), (friend, _)] =
+        private_friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (_observer, _) = start(&lines[2], &observer).await;
     let (beds, _) = project(&owner, "Beds", "Dig").await;
     share(&owner, beds, "root", &friend).await;
@@ -1845,7 +1861,7 @@ async fn renewing_the_owner_key_after_a_restore_keeps_both_earlier_shared_copies
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(phone, owner_keys), (member, member_keys)] =
-        friends([&lines[0], &lines[1]], [&user, &root]).await;
+        private_friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (id, tasks) = project(&phone, "Garden", "Prepare").await;
     share(&phone, id, "root", &member).await;
     let space = space_of(&pool, id).await;
@@ -2001,12 +2017,7 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
     let missing = client.get(SHARING).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.body["code"], "VAULT_MISSING");
-    let (owner, _) = start(&lines[0], &user).await;
-    let (keys, slots) = new_vault();
-    owner
-        .only_my_devices(keys.clone(), slots)
-        .await
-        .expect("private vault");
+    let (owner, keys) = start_private(&lines[0], &user).await;
     let older = client.get(SHARING).await;
     assert_eq!(older.status, StatusCode::OK);
     start(&lines[1], &root).await;
@@ -2095,22 +2106,7 @@ pub fn reply(status: u16, body: &Value) -> Reply {
 async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
-    let (owner, _) = start(&lines[0], &user).await;
-    let (member, _) = start(&lines[1], &root).await;
-    for device in [&owner, &member] {
-        let (keys, slots) = new_vault();
-        device
-            .only_my_devices(keys, slots)
-            .await
-            .expect("only devices hold the key");
-    }
-    for (device, peer) in [(&owner, me(&root).id), (&member, me(&user).id)] {
-        let key = device.key_of(peer).await.expect("lookup").expect("contact");
-        device
-            .accept_key(peer, &key.code, true)
-            .await
-            .expect("verified key");
-    }
+    let [(owner, _), (member, _)] = private_friends([&lines[0], &lines[1]], [&user, &root]).await;
     let found = owner.keys().await;
     let (garden, tasks) = project(&owner, "Garden", "Dig").await;
     share(&owner, garden, "root", &member).await;
