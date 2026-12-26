@@ -26,6 +26,41 @@ async function openTask(page: Page) {
   return page.getByRole("dialog", { name: "Task Details" });
 }
 
+test("can shorten a task description after the server rejects the request size", async ({
+  page,
+}) => {
+  await setup(page, "table");
+  const atFieldLimit = "é".repeat(32 * 1024);
+  const shorter = atFieldLimit.slice(0, -32);
+  let writes = 0;
+  await page.route(taskPath, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("PATCH");
+    expect(request.headers()["if-match"]).toBe('"12"');
+    writes++;
+    if (Buffer.byteLength(request.postData() ?? "") > 64 * 1024)
+      return route.fulfill({
+        status: 413,
+        json: { code: "PAYLOAD_TOO_LARGE", error: "Request body is too large." },
+      });
+    expect(request.postDataJSON()).toEqual({ description: shorter });
+    return route.fulfill({ json: { data: { ...task, description: shorter, revision: "13" } } });
+  });
+  const dialog = await openTask(page);
+  const description = dialog.getByLabel("Description");
+  const save = dialog.getByRole("button", { name: "Save Changes" });
+  await description.fill(atFieldLimit);
+  await save.click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "The update is too large. Shorten the text and try again."
+  );
+  await expect(description).toHaveValue(atFieldLimit);
+  await description.fill(shorter);
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toBe(2);
+});
+
 test("creates, assigns and removes a task label", async ({ page }) => {
   await setup(page, "table");
   const label = {
