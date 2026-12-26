@@ -10,7 +10,7 @@ use rsauth::{AuthConfig, AuthMethod, EncryptionConfig, OidcConfig, RsAuth, bind_
 use serde_json::json;
 
 use crate::browser::{
-    LOGOUT, PROFILE, PROJECTS, SITE, browser_with, empty, post, register, session, submit,
+    LOGOUT, PROFILE, SITE, SPACES, browser_with, empty, post, register, session, submit,
     unreachable,
 };
 use crate::{read, request};
@@ -79,7 +79,11 @@ async fn browser_exchanges_once_without_linking_the_password_account() {
     assert_eq!(user["pending"], true);
     let profile = empty(&router, request("GET", PROFILE).header(COOKIE, cookie)).await;
     assert_eq!(profile.body["data"]["id"], user["id"]);
-    let planning = empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await;
+    let planning = empty(
+        &router,
+        request("GET", &format!("/web{SPACES}")).header(COOKIE, cookie),
+    )
+    .await;
     assert_eq!(planning.status, StatusCode::FORBIDDEN);
     assert_eq!(planning.body["code"], "ACCOUNT_PENDING");
 
