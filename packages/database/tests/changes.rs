@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/vaults.rs"]
+mod fixture;
 
 use milestones_core::ChangeRepository;
 use milestones_core::domains::sealed::{RecordKind, Sealed, SealedChange, SealedRepository, Space};
@@ -6,7 +8,8 @@ use milestones_database::repositories::{PgChangeRepository, PgSealedRepository};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{TestResult, owners, vaults};
+use crate::common::{TestResult, owners};
+use crate::fixture::vaults;
 
 const KINDS: [RecordKind; 8] = [
     RecordKind::Goal,
