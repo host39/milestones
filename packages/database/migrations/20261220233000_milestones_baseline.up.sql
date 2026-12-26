@@ -59,9 +59,7 @@ CREATE TABLE security_audit (
   peer_address bytea,
   event_type   text NOT NULL,
   outcome      text NOT NULL,
-  CHECK ((event_type = 'backup.export.requested' AND outcome = 'accepted')
-      OR (event_type = 'backup.export' AND outcome IN ('succeeded','failed'))
-      OR (event_type = 'backup.restore' AND outcome IN ('succeeded','failed')))
+  CHECK (event_type = 'backup.restore' AND outcome IN ('succeeded','failed'))
 );
 CREATE INDEX security_audit_page ON security_audit (occurred_at, id);
 CREATE INDEX security_audit_filter ON security_audit (event_type, occurred_at, id);
