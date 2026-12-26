@@ -180,6 +180,7 @@ async fn restore(
         .service
         .check_restored(caller.user_id, &changes)
         .await?;
+    let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
     encryption.admit(caller.user_id, &spaces, &changes).await?;
     encryption
         .service

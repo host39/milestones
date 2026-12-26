@@ -125,6 +125,15 @@ impl StreamSession {
         Ok(user)
     }
 
+    pub async fn permits_token_write(&self, token: Uuid) -> bool {
+        self.verify().await.is_ok_and(|user| {
+            user.has_scope(Scope::Write)
+                && user
+                    .access
+                    .is_some_and(|access| access.token_id.as_uuid() == token)
+        })
+    }
+
     /// Recheck expiry and account state before acquiring a write connection. Only the
     /// documented session ID and username cross the storage boundary.
     pub async fn write_identity(&self) -> DomainResult<(Uuid, String)> {
