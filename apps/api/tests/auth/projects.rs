@@ -5,9 +5,8 @@ use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::encrypted::{line, me, start};
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
-use crate::sealed::open;
+use crate::sealed::work_tombstone;
 use crate::{data, goals, read, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects";
@@ -388,27 +387,7 @@ async fn cascade(client: &Client<'_>, session: &Value, path: &str) {
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     assert!(deleted.body.is_null());
     hidden(client, path).await;
-    let space = me(session).id.to_string();
-    let page = client
-        .get(&format!("/api/v1/sealed/spaces/{space}/records"))
-        .await;
-    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let envelope = page.body["items"]
-        .as_array()
-        .expect("sealed records")
-        .iter()
-        .find(|row| row["id"] == task && row["kind"] == "work")
-        .expect("sealed child tombstone");
-    // The work tombstone stays in the account's history. `removed` means the envelope itself left
-    // the space, for example when it moved into a shared project.
-    assert_eq!(envelope["removed"], false);
-    let (_, keys) = start(&line(client.router, session, false), session).await;
-    let work = open(&keys, &space, envelope).expect("the owner's device opens the tombstone");
-    let record = &work["item"]["record"];
-    assert_eq!(record["id"], task);
-    assert_eq!(record["owner"], space);
-    assert_eq!(record["revision"], 2);
-    assert!(record["deleted_at"].is_string(), "{record}");
+    work_tombstone(client, session, task, 2).await;
     assert_eq!(client.get(COLLECTION).await.body["total"], 1);
 }
 

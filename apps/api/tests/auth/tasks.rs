@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
+use crate::sealed::work_tombstone;
 use crate::{data, projects, read, request, send, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks";
@@ -397,7 +398,7 @@ async fn paging(client: &Client<'_>, collection: &str, path: &str) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -414,12 +415,7 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
         json!({"items":[],"total":0})
     );
     let path = create(&owner, &collection, project_id).await;
-    let id: Uuid = path
-        .rsplit('/')
-        .next()
-        .expect("task ID")
-        .parse()
-        .expect("UUID");
+    let id = path.rsplit('/').next().expect("task ID");
     unavailable(&other, &collection).await;
     unavailable(&owner, COLLECTION).await;
     hidden(&other, &path).await;
@@ -439,13 +435,18 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
     hidden(&owner, &path).await;
     assert_eq!(owner.get(&collection).await.body["total"], 1);
     assert_eq!(owner.get(&parent).await.headers[ETAG], "\"6\"");
-    let tombstone: bool =
-        sqlx::query_scalar("SELECT removed FROM sealed_records WHERE id=$1 AND kind='work'")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .expect("task record");
-    assert!(tombstone);
+    let deleted_at = work_tombstone(&owner, &user, id, 5).await;
+    let history = owner.get(&format!("{path}/activity")).await;
+    assert_eq!(history.status, StatusCode::OK, "{}", history.body);
+    let deletion = history.body["items"]
+        .as_array()
+        .expect("task history")
+        .last()
+        .expect("deletion event");
+    assert_eq!(deletion["revision"], "5");
+    assert_eq!(deletion["action"], "deleted");
+    assert_eq!(deletion["actorUserId"], user["data"]["user"]["id"]);
+    assert_eq!(deletion["occurredAt"], deleted_at);
     let removed = owner
         .write("DELETE", &parent, Some("\"6\""), Value::Null)
         .await;
