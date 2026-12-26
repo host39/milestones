@@ -43,7 +43,7 @@ use milestones_contracts::sealed::SealedRecordDto;
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
-use rsauth::vault::{Group, Keys, PublicKey};
+use rsauth::vault::{Access, Group, Keys, PublicKey};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -290,7 +290,7 @@ async fn join(
     let state = serde_json::from_value(state).expect("group state");
     let group = member
         .identity
-        .open_group(&mut member.trust, space, &state)
+        .open_group(&mut member.trust, space, &state, Access::OnlyMyDevices)
         .expect("group");
     (space.to_owned(), group)
 }
@@ -995,7 +995,7 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     let state = serde_json::from_value(reply.body["data"].clone()).expect("group state");
     let group = editor
         .identity
-        .open_group(&mut editor.trust, &space, &state)
+        .open_group(&mut editor.trust, &space, &state, Access::OnlyMyDevices)
         .expect("group");
 
     // A task in the place of the private one, one in the private project, one that names another
