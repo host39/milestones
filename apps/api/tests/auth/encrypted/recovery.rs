@@ -109,3 +109,44 @@ async fn refuses_incomplete_backup(device: &Engine<Line>) {
             .is_empty()
     );
 }
+
+struct StreamEdit(Line);
+
+#[async_trait(?Send)]
+impl Server for StreamEdit {
+    async fn send(&self, mut call: Call) -> Option<Reply> {
+        if call.path == "/api/v1/sealed/changes" {
+            call.path = "/api/v1/sealed/restore".to_owned();
+        }
+        self.0.send(call).await
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn the_streamed_edit_route_only_audits_device_archive_operations(pool: DbPool) {
+    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let device = Engine::connect(
+        StreamEdit(line(&router, &user, false)),
+        me(&user),
+        None,
+        None,
+    )
+    .await
+    .expect("opens");
+    let reply = device
+        .request(Call {
+            method: "POST".to_owned(),
+            path: PROJECTS.to_owned(),
+            headers: Vec::new(),
+            payload: Payload::Json(json!({"title":"Ordinary edit"}).to_string()),
+        })
+        .await;
+    assert_eq!(reply.status, 201);
+    let restores: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM security_audit WHERE event_type='backup.restore'")
+            .fetch_one(&pool)
+            .await
+            .expect("audit count");
+    assert_eq!(restores, 0);
+}

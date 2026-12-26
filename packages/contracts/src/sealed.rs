@@ -149,12 +149,22 @@ pub struct SealedChangeDto {
     pub file_id: Option<Uuid>,
 }
 
+/// A confirmed device archive import. Large edits use the same endpoint without a marker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveOperationDto {
+    Merge,
+    Replace,
+}
+
 /// Changes in any spaces, saved together or not at all. The ordinary changes route takes up to
 /// 1000 records. Larger edits and backups use the restore route.
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveSealedRequest {
     pub changes: Vec<SealedChangeDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveOperationDto>,
     /// Only accepted by the whole-account restore endpoint.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer: Option<BackupTransferDto>,

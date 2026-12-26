@@ -1,10 +1,13 @@
 //! Replacing an account's own snapshot and removing its outgoing shares commit together.
 
 use milestones_core::DomainResult;
-use milestones_core::domains::sealed::{BackupReplacement, SealedChange, replacement_conflict};
+use milestones_core::domains::sealed::{
+    BackupAudit, BackupReplacement, SealedChange, replacement_conflict,
+};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::audit;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::sealed::{Columns, PgSealedRepository, failed, write};
 
@@ -48,6 +51,7 @@ impl PgSealedRepository {
         account: Uuid,
         expected: &BackupReplacement,
         changes: &[SealedChange],
+        archive: BackupAudit,
     ) -> DomainResult<()> {
         let mut tx = self.pool.begin_session_write().await?;
         // The feed position is allocated by inserts and updates. Serialize their allocation
@@ -119,6 +123,7 @@ impl PgSealedRepository {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
+        audit::restore(&mut *tx, account, archive, "succeeded").await?;
         tx.commit().await.map_err(failed)?;
         Ok(())
     }
