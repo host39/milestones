@@ -8,8 +8,8 @@ use uuid::Uuid;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::sealed::{Columns, PgSealedRepository, failed, write};
 
-const POSITION: &str = "SELECT s.id, s.history, s.seq, v.kid, COALESCE(c.revision, 0)
-     FROM sealed_spaces s JOIN auth.vaults v ON v.user_id=s.owner_id
+const POSITION: &str = "SELECT s.id, s.history, s.seq, COALESCE(c.revision, 0)
+     FROM sealed_spaces s
      LEFT JOIN owner_changes c ON c.owner_id=s.owner_id WHERE s.owner_id=$1
      ORDER BY s.id LIMIT $2";
 const OLD_FILES: &str = "SELECT DISTINCT r.file_id FROM sealed_records r
@@ -24,19 +24,18 @@ pub(super) async fn position<'e>(
     executor: impl PgExecutor<'e>,
     account: Uuid,
 ) -> DomainResult<BackupReplacement> {
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, i64, String, i64)>(POSITION)
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, i64, i64)>(POSITION)
         .bind(account)
         .bind(milestones_core::MAX_BACKUP_ROWS as i64 + 1)
         .fetch_all(executor)
         .await
         .map_err(failed)?;
-    let (_, _, _, key_id, owned_revision) = rows.first().ok_or_else(replacement_conflict)?;
+    let (_, _, _, owned_revision) = rows.first().ok_or_else(replacement_conflict)?;
     let snapshot = BackupReplacement {
-        key_id: key_id.clone(),
         owned_revision: *owned_revision,
         spaces: rows
             .into_iter()
-            .map(|(id, history, seq, _, _)| (id, history, seq))
+            .map(|(id, history, seq, _)| (id, history, seq))
             .collect(),
     };
     snapshot.check(account)?;
@@ -51,15 +50,6 @@ impl PgSealedRepository {
         changes: &[SealedChange],
     ) -> DomainResult<()> {
         let mut tx = self.pool.begin_session_write().await?;
-        let key: Option<String> =
-            sqlx::query_scalar("SELECT kid FROM auth.vaults WHERE user_id=$1 FOR SHARE")
-                .bind(account)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(failed)?;
-        if key.as_deref() != Some(expected.key_id.as_str()) {
-            return Err(replacement_conflict());
-        }
         // The feed position is allocated by inserts and updates. Serialize their allocation
         // with ordinary writes for the same owner so a committed cursor misses no changes.
         sqlx::query("SELECT owner_id FROM sealed_accounts WHERE owner_id=$1 FOR UPDATE")
