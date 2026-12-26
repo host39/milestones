@@ -1,8 +1,4 @@
-//! Persistence: Postgres client, environment parsing, migrations, seed, and the `sqlx`
-//! implementations of the repository traits defined in `milestones-core`.
-//!
-//! Binaries in `src/bin/` apply migrations (`migrate`) and SQL seed files (`seed`); the API only
-//! reads and writes data through repositories.
+//! PostgreSQL connections, migrations, encrypted records, public metadata, and operational state.
 
 pub mod client;
 pub mod config;

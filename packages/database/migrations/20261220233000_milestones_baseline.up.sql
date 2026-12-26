@@ -51,12 +51,12 @@ CREATE TABLE scheduled_jobs (
 );
 
 -- Audit actors survive account removal. Only the initiating authenticated user ID,
--- event, outcome, observation time and transport peer are retained.
+-- event, outcome, observation time and an encrypted transport peer are retained.
 CREATE TABLE security_audit (
-  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  id           uuid PRIMARY KEY DEFAULT uuidv7(),
   occurred_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
   actor_id     uuid NOT NULL,
-  peer_address inet,
+  peer_address bytea,
   event_type   text NOT NULL,
   outcome      text NOT NULL,
   CHECK ((event_type = 'backup.export.requested' AND outcome = 'accepted')
@@ -71,7 +71,15 @@ CREATE FUNCTION protect_security_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   days integer;
 BEGIN
-  IF TG_OP = 'DELETE' THEN
+  IF TG_OP = 'UPDATE' THEN
+    -- The operator's dedicated reseal pool may rewrap existing addresses during key rotation.
+    IF current_setting('milestones.audit_reseal', true) = '1'
+       AND OLD.peer_address IS NOT NULL AND NEW.peer_address IS NOT NULL
+       AND ROW(NEW.id, NEW.occurred_at, NEW.actor_id, NEW.event_type, NEW.outcome)
+           IS NOT DISTINCT FROM ROW(OLD.id, OLD.occurred_at, OLD.actor_id, OLD.event_type, OLD.outcome) THEN
+      RETURN NEW;
+    END IF;
+  ELSIF TG_OP = 'DELETE' THEN
     days := NULLIF(current_setting('milestones.audit_retention_days', true), '')::integer;
     IF days BETWEEN 1 AND 3650 AND OLD.occurred_at < now() - days * interval '24 hours' THEN
       RETURN OLD;
@@ -80,9 +88,9 @@ BEGIN
   RAISE EXCEPTION 'Security audit is append-only';
 END;
 $$;
-CREATE TRIGGER security_audit_immutable BEFORE UPDATE OR TRUNCATE ON security_audit
+CREATE TRIGGER security_audit_no_truncate BEFORE TRUNCATE ON security_audit
 FOR EACH STATEMENT EXECUTE FUNCTION protect_security_audit();
-CREATE TRIGGER security_audit_expiry BEFORE DELETE ON security_audit
+CREATE TRIGGER security_audit_immutable BEFORE UPDATE OR DELETE ON security_audit
 FOR EACH ROW EXECUTE FUNCTION protect_security_audit();
 
 -- Account settings, outside planning snapshots and the change feed. Without a row MCP is off.
@@ -179,11 +187,12 @@ CREATE TABLE sealed_members (
   space_id    uuid NOT NULL REFERENCES sealed_spaces (id) ON DELETE CASCADE,
   account_id  uuid NOT NULL REFERENCES auth.vaults (user_id) ON DELETE CASCADE,
   role        text NOT NULL CHECK (role IN ('editor', 'viewer')),
-  invited_as  text NOT NULL CHECK (char_length(invited_as) BETWEEN 1 AND 254),
+  invited_as  bytea,
   title_kid    text CHECK (octet_length(title_kid) = 22),
   sealed_title text CHECK (octet_length(sealed_title) BETWEEN 1 AND 960),
   PRIMARY KEY (space_id, account_id),
-  -- Only a pending invitation has the title of what it offers.
+  -- Pending invitations keep their handle and may include the encrypted title.
+  CHECK ((accepted_at IS NULL) = (invited_as IS NOT NULL)),
   CHECK ((title_kid IS NULL) = (sealed_title IS NULL)),
   CHECK (accepted_at IS NULL OR title_kid IS NULL)
 );

@@ -1179,19 +1179,36 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
     assert!(serde_json::to_vec(&received.body).expect("json").len() < 100 * 1024);
     assert!(member.spaces().await.get("invitations").is_none());
     // Answering one of a full inbox makes room for the next.
-    sqlx::query(
-        "WITH old AS (
-           INSERT INTO sealed_spaces (owner_id, id, kind, record_id)
-           SELECT $1, uuidv7(), 'goal', uuidv7() FROM generate_series(1,12) RETURNING id
-         )
-         INSERT INTO sealed_members(space_id,account_id,role,invited_as)
-         SELECT id, $2, 'viewer', 'root' FROM old",
+    let old_spaces: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO sealed_spaces (owner_id,id,kind,record_id)
+         SELECT $1,uuidv7(),'goal',uuidv7() FROM generate_series(1,12) RETURNING id",
     )
     .bind(owner_id)
-    .bind(recipient)
-    .execute(&pool)
+    .fetch_all(&pool)
     .await
-    .expect("full inbox");
+    .expect("fixture spaces");
+    let encryption =
+        rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY).expect("fixture key");
+    let operator = rsauth::sealer(&encryption, "milestones");
+    for space in old_spaces {
+        let handle = operator.seal(
+            &milestones_database::repositories::INVITATION_HANDLE_FIELD.at(
+                rsauth::UserId::from(recipient),
+                format!("({space},{recipient})"),
+            ),
+            b"root",
+        );
+        sqlx::query(
+            "INSERT INTO sealed_members(space_id,account_id,role,invited_as)
+             VALUES ($1,$2,'viewer',$3)",
+        )
+        .bind(space)
+        .bind(recipient)
+        .bind(handle)
+        .execute(&pool)
+        .await
+        .expect("full inbox");
+    }
     let space: Uuid = sqlx::query_scalar(
         "INSERT INTO sealed_spaces(owner_id,id,kind,record_id)
          VALUES ($1,uuidv7(),'goal',uuidv7()) RETURNING id",

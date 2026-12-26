@@ -134,6 +134,8 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_IP_FAILURE_LIMIT` | No | `30` | Failed sign-in attempts per client IP within the failure window |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | No | `60` | Public auth requests per client IP per minute, including bursts up to this value |
 
+`server reseal` rotates server-readable fields, including pending invitation handles, security audit peer addresses, and MCP undo data. The command keeps audit event IDs, actors, timestamps, and outcomes intact.
+
 The server refuses to start when an `AUTH_*` setting has no effect, for example one of a sign-in method that is off. The error names it. Without `password`, remove `AUTH_OPAQUE_SETUP`, `AUTH_REGISTRATION` and the `AUTH_LOCKOUT_*` settings.
 
 The pinned rsauth provider uses a 15-minute failure window. Account lockouts are shared through PostgreSQL. The two per-IP limits are kept in memory by each API instance, and its native and browser routes share those limits.

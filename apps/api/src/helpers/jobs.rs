@@ -60,9 +60,10 @@ impl Runner {
         audit_retention_days: u16,
         mut shutdown: watch::Receiver<bool>,
     ) -> Self {
+        let sealer = crate::operator_sealer(auth);
         let maintenance = Maintenance {
-            audit: PgAuditRepository::new(db.clone()),
-            mcp: PgMcpRepository::new(db.clone(), crate::operator_sealer(auth)),
+            audit: PgAuditRepository::new(db.clone(), sealer.clone()),
+            mcp: PgMcpRepository::new(db.clone(), sealer),
             vault: PgVaultCleanup(db.clone()),
             storage,
             app,

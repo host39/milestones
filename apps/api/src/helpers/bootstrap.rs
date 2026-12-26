@@ -120,7 +120,10 @@ impl ApiContext {
 
 /// Reseal server-readable fields after configuring the new key on every instance.
 pub async fn reseal() -> Result<(), BoxError> {
-    use milestones_database::repositories::MCP_UNDO_FIELD;
+    use milestones_database::config::{connect_options, pool_options};
+    use milestones_database::repositories::{
+        AUDIT_PEER_FIELD, INVITATION_HANDLE_FIELD, MCP_UNDO_FIELD,
+    };
     use rsauth::SealedColumn;
 
     let env = Env::load();
@@ -131,9 +134,18 @@ pub async fn reseal() -> Result<(), BoxError> {
         environment: config.environment,
         level: config.log_level,
     })?;
-    let db = milestones_database::create_pool(&config.db);
+    let connects = connect_options(&config.db).options([("milestones.audit_reseal", "1")]);
+    let db = pool_options(&config.db).connect_lazy_with(connects);
     migrate::prepare(&db, false).await?;
-    let fields = [SealedColumn::of_account(MCP_UNDO_FIELD, "id", "owner_id")];
+    let fields = [
+        SealedColumn::of_account(MCP_UNDO_FIELD, "id", "owner_id"),
+        SealedColumn::of_account(AUDIT_PEER_FIELD, "id", "actor_id"),
+        SealedColumn::of_account(
+            INVITATION_HANDLE_FIELD,
+            "row(space_id, account_id)",
+            "account_id",
+        ),
+    ];
     let report = rsauth::reseal(&db, &rsauth::sealer(encryption, "milestones"), &fields).await;
     db.close().await;
     if report?.finished() {

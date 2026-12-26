@@ -48,6 +48,7 @@ impl Encryption {
         };
         let records = Arc::new(PgSealedRepository::new(
             db.clone(),
+            crate::operator_sealer(auth),
             owner_max_bytes,
             sealed_max_bytes,
         ));

@@ -123,7 +123,7 @@ impl PgSealedRepository {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        audit::restore(&mut *tx, account, archive, "succeeded").await?;
+        audit::restore(&mut *tx, &self.sealer, account, archive, "succeeded").await?;
         tx.commit().await.map_err(failed)?;
         Ok(())
     }
