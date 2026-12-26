@@ -12,44 +12,29 @@ mod merge;
 mod replace;
 
 use std::io::{Cursor, Read};
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
 
 use age::scrypt::Identity;
 use age::secrecy::SecretString;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
-use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, LOCATION,
-    X_CONTENT_TYPE_OPTIONS,
-};
-use http_body_util::BodyExt;
+use axum::http::header::{ETAG, LOCATION};
 use milestones_api::LocalAttachments;
-use milestones_api::helpers::jobs::Runner;
-use milestones_core::{AppLink, BoxError, Edit, LinkApp, LinkChange, WorkParent, WorkService};
-use milestones_database::repositories::{PgBackupRepository, PgWorkRepository};
+use milestones_client::{BackupChoice, Engine};
+use milestones_core::{BoxError, LinkApp, MAX_BACKUP_ATTACHMENTS};
 use milestones_database::{DbPool, operations::migrate};
-use rsauth::testing::Fakes;
-use rsauth::{AuthConfig, RsAuth};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
-use tokio::time::{sleep, timeout};
-use tower::ServiceExt;
 use uuid::Uuid;
 use zip::ZipArchive;
 
-use crate::attachments::upload;
-pub(crate) use crate::backups::merge::{export, preview};
-use crate::resources::{Client, FIRST, raw_sessions_with_storage};
+use crate::encrypted::{Line, create, line, start};
+use crate::resources::{Client, FIRST, raw_sessions_with_storage, sessions_with_storage};
 use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{PASSWORD, data, request, send, unauthorized};
 
 const PATH: &str = "/api/v1/backups";
-const CURRENT: &str = "/api/v1/backups/current";
 const AUDIT: &str = "/api/v1/admin/audit";
 const IMAGE: &[u8] = b"raw\0image\xff";
 
@@ -148,7 +133,7 @@ async fn sprints(client: &Client<'_>, parent: &str, revision: &str) -> (String, 
     (data(&field, "id").to_owned(), selected.to_owned())
 }
 
-async fn fixture(owner: &Client<'_>) {
+async fn fixture(owner: &Client<'_>, device: &Engine<Line>) {
     let parent = project(owner).await;
     let (task, _) = create_item(
         owner,
@@ -197,8 +182,7 @@ async fn fixture(owner: &Client<'_>) {
         )
         .await;
     assert_eq!(assigned.status, StatusCode::OK);
-    let photo = upload(owner, &format!("{task}/attachments"), "photo.png", IMAGE).await;
-    assert_eq!(photo.status, StatusCode::CREATED);
+    put_photo(device, &format!("{task}/attachments"), "photo.png", IMAGE).await;
 }
 
 fn inspect_fields(data: &Value) {
@@ -314,15 +298,8 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
-    let (router, user, admin) = crate::resources::raw_sessions_with_config(
-        pool.clone(),
-        Some((storage.clone(), 1024)),
-        crate::providers::configured(None),
-    )
-    .await;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = sessions_with_storage(pool, Some((storage, 1024))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -331,7 +308,8 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         router: &router,
         token: data(&admin, "token"),
     };
-    fixture(&owner).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    fixture(&owner, &device).await;
     let removed = owner
         .write(
             "POST",
@@ -361,243 +339,26 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     assert_eq!(private.status, StatusCode::CREATED);
     team_options(&other, private.headers[LOCATION].to_str()?, FIRST).await;
     sprints(&other, private.headers[LOCATION].to_str()?, SECOND).await;
-    let invalid = owner
-        .write("POST", PATH, None, json!({"ownerId":"other"}))
-        .await;
-    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
-    let absent = owner.get(CURRENT).await;
-    assert_eq!(absent.status, StatusCode::OK);
-    assert_eq!(absent.body, json!({"data": null}));
-    let req = request("POST", PATH)
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .header("x-forwarded-for", "203.0.113.17")
-        .header(CONTENT_TYPE, "application/json")
-        .header("origin", "http://localhost:4000")
-        .body(Body::from("{}"))?;
-    let accepted = send(&router, req).await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED);
-    let current = owner.get(CURRENT).await;
-    assert_eq!(current.status, StatusCode::OK);
-    assert_eq!(current.body, accepted.body);
-    assert_eq!(current.body["data"]["selectedProjects"], Value::Null);
-    assert_eq!(current.body["data"]["includeAttachments"], true);
-    assert!(
-        data(&current.body, "requestedAt")
-            .parse::<jiff::Timestamp>()
-            .is_ok()
-    );
-    assert_eq!(current.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(other.get(CURRENT).await.body, json!({"data": null}));
-    let path = accepted.headers[LOCATION].to_str()?;
-    let download = format!("{path}/download");
+
+    let plain = device.back_up(&FULL, None).await.expect("device backup");
+    inspect(&plain, owner.token)?;
+    let _slot = ENCRYPTION_FIXTURE.lock().await;
+    let protected = device
+        .back_up(&FULL, Some(PASSPHRASE.to_owned()))
+        .await
+        .expect("encrypted backup");
+    inspect(&decrypt(&protected)?, owner.token)?;
+    encrypted::verify_password_input(&device, &plain, &protected).await?;
     assert_eq!(
-        owner
-            .write("POST", PATH, None, json!({"includeAttachments":true}))
-            .await
-            .body,
-        accepted.body
+        other.write("POST", PATH, None, json!({})).await.status,
+        StatusCode::NOT_FOUND
     );
-    assert_eq!(owner.get(&download).await.status, StatusCode::CONFLICT);
-    denied_download(&owner, &download, StatusCode::CONFLICT).await;
-    assert_eq!(other.get(path).await.status, StatusCode::NOT_FOUND);
-
-    let repo = PgBackupRepository::new(pool.clone());
-    let interrupted = repo.claim(Uuid::now_v7()).await?.expect("due");
-    run_export(pool.clone(), storage, &owner, path).await?;
-    assert_eq!(owner.get(CURRENT).await.body, owner.get(path).await.body);
-    assert!(!repo.publish(&interrupted, 1).await?);
-    audit_events(&owner, &other, &user["data"]["user"]["id"]).await;
-    assert_eq!(other.get(&download).await.status, StatusCode::NOT_FOUND);
-    denied_download(&other, &download, StatusCode::NOT_FOUND).await;
-    let next = owner.write("POST", PATH, None, json!({})).await;
-    assert_eq!(next.status, StatusCode::ACCEPTED);
-    assert_eq!(owner.get(CURRENT).await.body, next.body);
-    let failed = repo.claim(Uuid::now_v7()).await?.expect("replacement");
-    repo.fail(&failed, None).await?;
-    let req = request("GET", &download)
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .body(Body::empty())?;
-    let response = router.clone().oneshot(req).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
-    assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
-    let _encryption = ENCRYPTION_FIXTURE.lock().await;
-    let encrypted = protected_download(&owner, &download).await?;
-    // Simulate retirement between opening the streams and consuming them.
-    retire(&pool, &root, &repo, interrupted.id).await?;
-    assert_eq!(owner.get(path).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(owner.get(&download).await.status, StatusCode::NOT_FOUND);
-    denied_download(&owner, &download, StatusCode::NOT_FOUND).await;
-    let bytes = response.into_body().collect().await?.to_bytes();
-    let envelope = encrypted.collect().await?.to_bytes();
-    encrypted::preview(&owner, &envelope, &bytes).await?;
-    let decrypted = tokio::task::spawn_blocking(move || decrypt(&envelope)).await??;
-    assert_eq!(decrypted.as_slice(), &bytes[..]);
-    inspect(&bytes, owner.token)?;
-    let stalled = other
-        .headers_only(
-            request("POST", "/api/v1/backups/merge").header(CONTENT_TYPE, "application/zip"),
-        )
+    let audit = other
+        .get(&format!("{AUDIT}?eventType=backup.restore"))
         .await;
-    timeout(
-        Duration::from_secs(5),
-        preview_upload(&owner, &root, &bytes),
-    )
-    .await??;
-    drop(stalled);
-    encrypted::restore(
-        &other,
-        &bytes,
-        &admin["data"]["user"]["id"],
-        &user["data"]["user"]["id"],
-    )
-    .await?;
-    tokio::fs::remove_dir_all(root).await?;
-    Ok(())
-}
-
-async fn preview_upload(
-    owner: &Client<'_>,
-    root: &std::path::Path,
-    bytes: &[u8],
-) -> Result<(), BoxError> {
-    let before = owner.get("/api/v1/changes").await.body;
-    let overlap = merge::merge(owner, bytes).await;
-    assert_eq!(overlap.status, StatusCode::CONFLICT);
-    assert_eq!(overlap.body["code"], "BACKUP_CONFLICT");
-    let request_zip = || {
-        request("POST", "/api/v1/backups/preview")
-            .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-            .header(CONTENT_TYPE, "application/zip")
-    };
-    let invalid = send(
-        owner.router,
-        request_zip().body(Body::from("private-sentinel"))?,
-    )
-    .await;
-    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
-    assert!(!invalid.body.to_string().contains("private-sentinel"));
-    let oversized = send(
-        owner.router,
-        request_zip()
-            .header("content-length", "1073741825")
-            .body(Body::empty())?,
-    )
-    .await;
-    assert_eq!(oversized.status, StatusCode::PAYLOAD_TOO_LARGE);
-    let wrong = owner
-        .write("POST", "/api/v1/backups/preview", None, json!({}))
-        .await;
-    assert_eq!(wrong.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    let frames = bytes
-        .chunks(128)
-        .map(|chunk| Ok::<_, std::io::Error>(chunk.to_vec()))
-        .collect::<Vec<_>>();
-    let body = Body::from_stream(futures_util::stream::iter(frames));
-    let reply = send(owner.router, request_zip().body(body)?).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
-    let summary = &reply.body["data"];
-    assert_eq!(summary["projects"], 1);
-    assert_eq!(summary["tasks"], 1);
-    assert_eq!(summary["attachments"], 1);
-    assert_eq!(owner.get("/api/v1/changes").await.body, before);
-    for entry in std::fs::read_dir(root)? {
-        assert!(
-            !entry?
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".preview-")
-        );
-    }
-    Ok(())
-}
-
-async fn audit_events(owner: &Client<'_>, admin: &Client<'_>, actor: &Value) {
-    let denied = owner.get(AUDIT).await;
-    assert_eq!(denied.status, StatusCode::FORBIDDEN);
-    assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
-    let page = admin.get(&format!("{AUDIT}?limit=1")).await;
-    assert_eq!(page.status, StatusCode::OK);
-    assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(page.body["total"], 2);
-    let success = &page.body["items"][0];
-    assert!(success["occurredAt"].as_str().expect("UTC").ends_with('Z'));
-    assert_eq!(
-        success,
-        &json!({"occurredAt":success["occurredAt"],"actorId":actor,
-        "peerAddress":"192.0.2.1","eventType":"backup.export","outcome":"succeeded"})
-    );
-    let older = admin.get(&format!("{AUDIT}?offset=1")).await;
-    let accepted = &older.body["items"][0];
-    assert_eq!(&accepted["actorId"], actor);
-    assert_eq!(accepted["eventType"], "backup.export.requested");
-    assert_eq!(accepted["peerAddress"], "192.0.2.1");
-    assert_eq!(accepted["outcome"], "accepted");
-    let filtered = admin
-        .get(&format!("{AUDIT}?eventType=backup.export.requested"))
-        .await;
-    assert_eq!(filtered.body, json!({"total":1,"items":[accepted]}));
-    for invalid in [
-        "limit=0",
-        "limit=101",
-        "eventType=login",
-        "actorId=other",
-        "offset=-1",
-    ] {
-        assert_eq!(
-            admin.get(&format!("{AUDIT}?{invalid}")).await.status,
-            StatusCode::BAD_REQUEST
-        );
-    }
-}
-
-pub(super) async fn run_export(
-    pool: DbPool,
-    storage: Arc<LocalAttachments>,
-    owner: &Client<'_>,
-    path: &str,
-) -> Result<(), BoxError> {
-    wait_for_export(pool, storage, owner, path, "ready", Duration::from_secs(8)).await
-}
-
-async fn wait_for_export(
-    pool: DbPool,
-    storage: Arc<LocalAttachments>,
-    owner: &Client<'_>,
-    path: &str,
-    state: &str,
-    deadline: Duration,
-) -> Result<(), BoxError> {
-    let auth = RsAuth::builder()
-        .ports(Fakes::new().ports())
-        .config(
-            AuthConfig::builder()
-                .encryption(
-                    rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
-                        .expect("test encryption key"),
-                )
-                .public_url(crate::SERVER)
-                .opaque_setup(Fakes::SETUP)
-                .setup_token("test-only-setup-token")
-                .build()?,
-        )
-        .build()
-        .await?;
-    let (_stop, shutdown) = tokio::sync::watch::channel(false);
-    let runner = Runner::start(pool, &auth, Some(storage), 90, shutdown);
-    timeout(deadline, async {
-        loop {
-            let job = owner.get(path).await;
-            if job.body["data"]["status"] == state {
-                break;
-            }
-            assert_ne!(job.body["data"]["status"], "failed", "{}", job.body);
-            sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await?;
-    runner.stop().await;
+    assert_eq!(audit.status, StatusCode::OK);
+    assert_eq!(audit.body["total"], 0);
+    assert_eq!(owner.get(AUDIT).await.status, StatusCode::FORBIDDEN);
     Ok(())
 }
 
@@ -606,65 +367,36 @@ async fn wait_for_export(
 async fn exceeding_the_attachment_limit_reports_why_without_retrying(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
-    let (router, user, _) =
-        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
-    let owner = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let goal = Uuid::parse_str(&crate::projects::goal(&owner).await)?;
-    sqlx::query(
-        "WITH rows AS (
-           INSERT INTO records (owner_id, id, kind, created_at, updated_at)
-           SELECT g.owner_id, uuidv7(), 'attachment', 1, 1 FROM goals g
-           CROSS JOIN generate_series(1, 257) WHERE g.id = $1 RETURNING owner_id, id
-         )
-         INSERT INTO attachments (owner_id, id, file_id, goal_id, byte_size, file_name, media_type)
-         SELECT owner_id, id, uuidv7(), $1, 1, 'sample.png', 'image/png' FROM rows",
-    )
-    .bind(goal)
-    .execute(&pool)
-    .await?;
-    let queued = owner.write("POST", PATH, None, json!({})).await;
-    assert_eq!(queued.status, StatusCode::ACCEPTED, "{}", queued.body);
-    let path = queued.headers[LOCATION].to_str()?;
-    wait_for_export(
-        pool.clone(),
-        storage,
-        &owner,
-        path,
-        "failed",
-        Duration::from_secs(8),
-    )
-    .await?;
-    let failed = owner.get(path).await;
-    assert_eq!(failed.body["data"]["failureReason"], "files");
-    let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM backup_exports WHERE id = $1")
-        .bind(Uuid::parse_str(data(&failed.body, "id"))?)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(attempts, 1);
-    std::fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-async fn retire(
-    pool: &DbPool,
-    root: &std::path::Path,
-    repo: &PgBackupRepository,
-    id: Uuid,
-) -> Result<(), BoxError> {
-    let artifact: Uuid = sqlx::query_scalar(
-        "DELETE FROM backup_exports WHERE id = $1 AND state = 'ready' RETURNING artifact",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await?;
-    assert!(repo.retired().await?.contains(&artifact));
-    tokio::fs::remove_file(root.join(format!(".backup-{artifact}.zip"))).await?;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, _) = raw_sessions_with_storage(pool, Some((storage, 4096))).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let goal = create(&owner, "/api/v1/goals", json!({"title":"Many files"})).await;
+    let path = format!("/api/v1/goals/{goal}/attachments");
+    for index in 0..=MAX_BACKUP_ATTACHMENTS {
+        let reply = owner
+            .upload(&path, &format!("{index}.png"), "image/png", b"x")
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED.as_u16());
+    }
+    let failure = owner
+        .back_up(&FULL, None)
+        .await
+        .expect_err("attachment limit");
+    assert_eq!(failure.code(), "PAYLOAD_TOO_LARGE");
+    let bytes = owner
+        .back_up(
+            &BackupChoice {
+                include_attachments: false,
+                ..FULL
+            },
+            None,
+        )
+        .await
+        .expect("export without attachments");
+    assert_eq!(
+        milestones_backup::preview(Cursor::new(bytes))?.attachments,
+        0
+    );
     Ok(())
 }
 
@@ -688,37 +420,21 @@ fn project_id(path: &str) -> &str {
     path.rsplit('/').next().expect("project ID")
 }
 
-// Seed through the same scoped domain service until link routes are exposed.
-async fn app_link(pool: &DbPool, path: &str, app: LinkApp, remote: &str) {
-    let id = Uuid::parse_str(project_id(path)).unwrap();
-    let (owner, project_id, task, revision, at): (Uuid, Uuid, Option<Uuid>, i64, i64) =
-        sqlx::query_as(
-            "SELECT w.owner_id,w.project_id,w.parent_id,r.revision,r.updated_at
-            FROM work_items w JOIN records r USING (owner_id,id,kind) WHERE w.id=$1",
+async fn app_link(owner: &Client<'_>, path: &str, app: LinkApp, remote: &str) {
+    let current = owner.get(path).await;
+    assert_eq!(current.status, StatusCode::OK);
+    let revision = current.headers[ETAG].to_str().expect("work revision");
+    let changed = owner
+        .write(
+            "POST",
+            &format!("{path}/links"),
+            Some(revision),
+            json!({
+                "app":app.as_str(), "server":"https://peer.example/suite", "id":remote
+            }),
         )
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let parent = match task {
-        Some(task_id) => WorkParent::Task {
-            project_id,
-            task_id,
-        },
-        None => WorkParent::Project(project_id),
-    };
-    let link = AppLink::new(app, "https://peer.example/suite".into(), remote.into()).unwrap();
-    let edit = Edit {
-        owner,
-        actor: owner,
-        id,
-        expected_revision: revision,
-        at: jiff::Timestamp::from_microsecond(at).unwrap(),
-    };
-    WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())))
-        .change_link(parent, edit, LinkChange::Add(link))
-        .await
-        .unwrap();
+        .await;
+    assert!(changed.status.is_success(), "{}", changed.body);
 }
 
 async fn group_selected_board(owner: &Client<'_>, project: &str) {
@@ -742,8 +458,8 @@ async fn group_selected_board(owner: &Client<'_>, project: &str) {
 }
 
 async fn scoped_fixture(
-    pool: &DbPool,
     owner: &Client<'_>,
+    device: &Engine<Line>,
     first: &str,
     second: &str,
     excluded: &str,
@@ -755,8 +471,7 @@ async fn scoped_fixture(
         json!({"title":"Selected"}),
     )
     .await;
-    let photo = upload(owner, &format!("{task}/attachments"), "photo.png", IMAGE).await;
-    assert_eq!(photo.status, StatusCode::CREATED);
+    put_photo(device, &format!("{task}/attachments"), "photo.png", IMAGE).await;
     let (removed, _) = create_item(
         owner,
         &format!("{second}/tasks"),
@@ -797,9 +512,9 @@ async fn scoped_fixture(
         json!({"title":"excluded-task"}),
     )
     .await;
-    app_link(pool, &task, LinkApp::Taskies, "selected-link").await;
+    app_link(owner, &task, LinkApp::Taskies, "selected-link").await;
     app_link(
-        pool,
+        owner,
         &excluded_task,
         LinkApp::Habits,
         "private-other-project",
@@ -821,76 +536,13 @@ async fn scoped_fixture(
     }
 }
 
-async fn queue_selection(owner: &Client<'_>, selected: &[&str; 2], foreign: &str) -> String {
-    let [a, b] = *selected;
-    let oversized = (0..101)
-        .map(|_| Uuid::now_v7().to_string())
-        .collect::<Vec<_>>();
-    for invalid in [
-        json!({"projectIds":[]}),
-        json!({"projectIds":null}),
-        json!({"includeAttachments":null}),
-        json!({"projectIds":[a,a]}),
-        json!({"projectIds":[a,foreign]}),
-        json!({"projectIds":["bad"]}),
-        json!({"projectIds":["018d0000-0000-4000-8000-000000000001"]}),
-        json!({"projectIds":oversized}),
-    ] {
-        assert_eq!(
-            owner.write("POST", PATH, None, invalid).await.status,
-            StatusCode::BAD_REQUEST
-        );
-    }
-    let queued = owner
-        .write(
-            "POST",
-            PATH,
-            None,
-            json!({"projectIds":[b,a],"includeAttachments":false}),
-        )
-        .await;
-    assert_eq!(queued.status, StatusCode::ACCEPTED);
-    assert_eq!(queued.body["data"]["selectedProjects"], 2);
-    assert_eq!(queued.body["data"]["includeAttachments"], false);
-    // A matching retry from a new peer must retain the initial request's attribution.
-    let body = json!({"projectIds":selected,"includeAttachments":false});
-    let retry = request("POST", PATH)
-        .extension(ConnectInfo(SocketAddr::from(([192, 0, 2, 42], 3000))))
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .header(CONTENT_TYPE, "application/json")
-        .header("origin", "http://localhost:4000")
-        .body(Body::from(body.to_string()))
-        .expect("valid retry");
-    let same = send(owner.router, retry).await;
-    assert_eq!(same.status, StatusCode::ACCEPTED);
-    assert_eq!(same.body, queued.body);
-    for different in [
-        json!({"includeAttachments":false}),
-        json!({"projectIds":selected}),
-        json!({"projectIds":[a],"includeAttachments":false}),
-    ] {
-        let conflict = owner.write("POST", PATH, None, different).await;
-        assert_eq!(conflict.status, StatusCode::CONFLICT);
-        assert_eq!(conflict.body["code"], "BACKUP_IN_PROGRESS");
-    }
-    queued.headers[LOCATION].to_str().expect("path").to_owned()
-}
-
-async fn inspect_selection(
-    owner: &Client<'_>,
-    path: &str,
+fn inspect_selection(
+    bytes: &[u8],
     selected: &[&str; 2],
     goal: &str,
     excluded: &[&str],
 ) -> Result<(), BoxError> {
-    let req = request("GET", &format!("{path}/download"))
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .body(Body::empty())?;
-    let response = owner.router.clone().oneshot(req).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = response.into_body().collect().await?.to_bytes();
-    let preview =
-        milestones_backup::preview(Cursor::new(&bytes[..])).expect("valid project selection");
+    let preview = milestones_backup::preview(Cursor::new(bytes)).expect("valid project selection");
     assert_eq!(
         (
             preview.projects,
@@ -948,38 +600,13 @@ fn assert_selected_task(rows: &Value) {
     assert_eq!(rows["workLinks"][0]["workId"], rows["tasks"][0]["id"]);
 }
 
-async fn disappearing_project(
-    owner: &Client<'_>,
-    repo: &PgBackupRepository,
-) -> Result<(), BoxError> {
-    let path = project(owner).await;
-    let body = json!({"projectIds":[project_id(&path)]});
-    assert_eq!(
-        owner.write("POST", PATH, None, body.clone()).await.status,
-        StatusCode::ACCEPTED
-    );
-    let removed = owner.write("DELETE", &path, Some(FIRST), Value::Null).await;
-    assert_eq!(removed.status, StatusCode::NO_CONTENT);
-    assert_eq!(
-        owner.write("POST", PATH, None, body).await.status,
-        StatusCode::BAD_REQUEST
-    );
-    let attempt = repo.claim(Uuid::now_v7()).await?.expect("queued");
-    assert!(attempt.include_attachments);
-    assert!(repo.snapshot(&attempt, tokio::io::sink()).await.is_err());
-    Ok(())
-}
-
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn selected_archive_survives_reclaim_and_omits_attachment_data(
+async fn selected_archive_excludes_other_projects_and_attachment_data(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
-    let (router, user, admin) =
-        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = sessions_with_storage(pool, Some((storage, 1024))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -988,28 +615,26 @@ async fn selected_archive_survives_reclaim_and_omits_attachment_data(
         router: &router,
         token: data(&admin, "token"),
     };
+    let (device, _) = start(&line(&router, &user, false), &user).await;
     let goal = crate::projects::goal(&owner).await;
     let first = crate::projects::create(&owner, &goal).await;
     let second = project(&owner).await;
     let excluded = project(&owner).await;
     let foreign = project(&other).await;
-    scoped_fixture(&pool, &owner, &first, &second, &excluded).await;
+    scoped_fixture(&owner, &device, &first, &second, &excluded).await;
     group_selected_board(&owner, &first).await;
     let mut selected = [project_id(&first), project_id(&second)];
     selected.sort_unstable();
-    let path = queue_selection(&owner, &selected, project_id(&foreign)).await;
-    let repo = PgBackupRepository::new(pool.clone());
-    let attempt = repo.claim(Uuid::now_v7()).await?.expect("due");
-    assert!(!attempt.include_attachments);
-    assert_eq!(
-        attempt.project_ids,
-        Some(selected.map(|s| Uuid::parse_str(s).unwrap()).to_vec())
-    );
-    run_export(pool, storage, &owner, &path).await?;
-    audit_events(&owner, &other, &user["data"]["user"]["id"]).await;
+    let choice = BackupChoice {
+        projects: Some(selected.map(|id| id.parse().unwrap()).into_iter().collect()),
+        include_attachments: false,
+    };
+    let bytes = device
+        .back_up(&choice, None)
+        .await
+        .expect("project selection");
     inspect_selection(
-        &owner,
-        &path,
+        &bytes,
         &selected,
         &goal,
         &[
@@ -1020,73 +645,54 @@ async fn selected_archive_survives_reclaim_and_omits_attachment_data(
             "private-other-project",
             "photo.png",
         ],
-    )
-    .await?;
-    disappearing_project(&owner, &repo).await?;
-    tokio::fs::remove_dir_all(root).await?;
+    )?;
+
+    for path in [&foreign, &first] {
+        if path == &first {
+            let item = owner.get(&first).await;
+            let tag = item.headers[ETAG].to_str()?;
+            assert_eq!(
+                owner
+                    .write("DELETE", &first, Some(tag), Value::Null)
+                    .await
+                    .status,
+                StatusCode::NO_CONTENT
+            );
+        }
+        let choice = BackupChoice {
+            projects: Some([project_id(path).parse()?].into_iter().collect()),
+            include_attachments: false,
+        };
+        assert!(device.back_up(&choice, None).await.is_err());
+    }
     Ok(())
 }
 
 const PASSPHRASE: &str = "  test-only garden 🌱  ";
+const FULL: BackupChoice = BackupChoice {
+    projects: None,
+    include_attachments: true,
+};
+
+async fn put_photo(device: &Engine<Line>, path: &str, name: &str, bytes: &[u8]) -> String {
+    let photo = device.upload(path, name, "image/png", bytes).await;
+    assert_eq!(
+        photo.status,
+        StatusCode::CREATED.as_u16(),
+        "{:?}",
+        photo.code()
+    );
+    let saved: Value = serde_json::from_slice(&photo.body).expect("uploaded attachment");
+    format!("{path}/{}", data(&saved, "id"))
+}
 
 pub async fn disabled(router: &Router, token: &str) {
     let path = format!("{PATH}/{}/download", Uuid::now_v7());
     let client = Client { router, token };
-    denied_download(&client, &path, StatusCode::SERVICE_UNAVAILABLE).await;
-    encrypted::disabled(&client).await;
-}
-
-async fn denied_download(client: &Client<'_>, path: &str, status: StatusCode) {
-    let result = client
-        .write("POST", path, None, json!({"password":PASSPHRASE}))
+    let reply = client
+        .write("POST", &path, None, json!({"password":PASSPHRASE}))
         .await;
-    assert_eq!(result.status, status);
-    assert_eq!(result.headers[CACHE_CONTROL], "private, no-store");
-    assert!(!result.body.to_string().contains("test-only garden"));
-}
-
-async fn protected_download(owner: &Client<'_>, path: &str) -> Result<Body, BoxError> {
-    for body in [
-        json!({}),
-        json!({"password":""}),
-        json!({"password":null}),
-        json!({"password":"x".repeat(1025)}),
-        json!({"password":PASSPHRASE,"owner":"other"}),
-    ] {
-        let rejected = owner.write("POST", path, None, body).await;
-        assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
-        assert!(!rejected.body.to_string().contains("test-only garden"));
-    }
-    denied_download(
-        owner,
-        &format!("{path}?option=bad"),
-        StatusCode::BAD_REQUEST,
-    )
-    .await;
-    let large = owner
-        .write("POST", path, None, json!({"password":"x".repeat(65536)}))
-        .await;
-    assert_eq!(large.status, StatusCode::PAYLOAD_TOO_LARGE);
-    let req = request("POST", path)
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({"password":PASSPHRASE}).to_string()))?;
-    let response = owner.router.clone().oneshot(req).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let headers = response.headers();
-    assert_eq!(headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(headers[CONTENT_TYPE], "application/octet-stream");
-    assert_eq!(headers[X_CONTENT_TYPE_OPTIONS], "nosniff");
-    assert!(
-        headers[CONTENT_DISPOSITION]
-            .to_str()?
-            .ends_with(".zip.age\"")
-    );
-    // The age header, nonce and payload cannot all fit the unpolled queue.
-    let second = owner.write("POST", path, None, json!({"password":PASSPHRASE}));
-    assert!(timeout(Duration::from_millis(100), second).await.is_err());
-    timeout(Duration::from_secs(3), encrypted::while_downloading(owner)).await?;
-    Ok(response.into_body())
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }
 
 fn decrypt(bytes: &[u8]) -> Result<Vec<u8>, BoxError> {
