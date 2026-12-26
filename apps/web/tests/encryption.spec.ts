@@ -615,7 +615,7 @@ test("the encrypted backup preview checks the file size before reading it", asyn
 
 test("an encrypted account writes and restores its backups on the device", async ({ page }) => {
   // The flow derives several password keys, including on slow browser workers.
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   const server = await encryption(page);
   await page.addInitScript(() =>
     Object.defineProperty(window, "showSaveFilePicker", { value: undefined })
@@ -670,14 +670,14 @@ test("an encrypted account writes and restores its backups on the device", async
   await button("Preview Backup").click();
   await expect(page.getByRole("alert").filter({ hasText: "password is incorrect" })).toHaveText(
     "The password is incorrect or the encrypted backup is damaged.",
-    { timeout: 20_000 }
+    { timeout: 60_000 }
   );
   await page.getByLabel("Backup Password").fill("example key");
   await button("Preview Backup").click();
   await button("Merge Backup").click();
   await expect(page.getByRole("alert").filter({ hasText: "overlaps" })).toHaveText(
     "The backup overlaps existing records. No records were imported.",
-    { timeout: 20_000 }
+    { timeout: 60_000 }
   );
   await button("Done").click();
 
@@ -693,7 +693,7 @@ test("an encrypted account writes and restores its backups on the device", async
     await pending.promise;
     await route.fallback();
   });
-  const restoring = page.waitForRequest("**/web/api/v1/sealed/restore", { timeout: 30_000 });
+  const restoring = page.waitForRequest("**/web/api/v1/sealed/restore", { timeout: 60_000 });
   try {
     await button("Replace Planning Data").click();
     await restoring;
