@@ -138,11 +138,13 @@ async fn sealed_files_reserve_their_announced_size_before_polling_the_body(pool:
                 .header(CONTENT_LENGTH, "8"),
         )
         .await;
+    let owner: Uuid = device.account.parse().expect("account ID");
     let bytes: i64 =
-        sqlx::query_scalar("SELECT byte_size FROM attachment_uploads WHERE purpose='sealed'")
+        sqlx::query_scalar("SELECT byte_size FROM attachment_uploads WHERE owner_id=$1")
+            .bind(owner)
             .fetch_one(&pool)
             .await
-            .unwrap();
+            .expect("the owner's reservation exists before the body is polled");
     assert_eq!(bytes, 8);
     failure(
         &send_file(&device.client, &path, b"RSF1data").await,
