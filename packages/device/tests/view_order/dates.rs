@@ -1,4 +1,4 @@
-use jiff::{Timestamp, civil::date};
+use jiff::civil::date;
 use milestones_core::{
     DomainResult, Edit, FieldChange, FieldType, FieldValue, NewField, PaginationOptions,
     RoadmapEdit, RoadmapTask, Schedule, TaskStatus, ViewChange, ViewFilter, ViewPatch, WipLane,

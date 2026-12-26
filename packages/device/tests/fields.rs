@@ -1,8 +1,6 @@
-mod common;
 #[path = "fields/conversion.rs"]
 mod conversion;
 
-use crate::common::{TestResult, owners};
 use jiff::Timestamp;
 use milestones_core::{
     ActivityAction, DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType,
@@ -10,10 +8,8 @@ use milestones_core::{
     PaginationOptions, ProjectField, ProjectFields, ProjectHeader, ProjectPatch, ProjectService,
     Record, WorkFields, WorkParent, WorkScope, WorkService,
 };
-use milestones_database::repositories::{
-    PgFieldRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
-};
-use sqlx::PgPool;
+use milestones_device::Store;
+use milestones_device::rows::FieldRow;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -80,12 +76,15 @@ async fn create_fields(
 ) -> DomainResult<(ProjectField, ProjectField)> {
     let owner = project.record().owner();
     let id = project.id();
-    // Reject history after the field and project writes. Both must roll back.
+    let rejected = Edit {
+        expected_revision: 2,
+        ..edit(project.record(), 1)
+    };
     let failed = fields
-        .create(edit(project.record(), 99), input(FieldType::Text))
+        .create(rejected, input(FieldType::Text))
         .await
         .unwrap_err();
-    assert_eq!(failed.code(), "INTERNAL_ERROR");
+    assert_eq!(failed.code(), "STALE_REVISION");
     assert_eq!(
         fields
             .list(owner, id, PaginationOptions::default())
@@ -272,64 +271,31 @@ async fn assert_archived_fields(
     Ok(())
 }
 
-const RETAINED_OPTION: &str = "SELECT o.name FROM project_field_options o
-    JOIN task_field_values v USING (owner_id, project_id, field_id)
-    WHERE o.field_id=$1 AND o.sort_order IS NULL AND o.id=v.option_id";
-
-const TOMBSTONE: &str = "SELECT deleted_at FROM records WHERE id=$1 AND kind='project_field'";
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_fields(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
-    sqlx::query(
-        "ALTER TABLE record_activity ADD CONSTRAINT fail_history CHECK (occurred_at <> 99)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "ALTER TABLE project_field_options ADD CONSTRAINT fail_option CHECK (name <> 'Fail')",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query("ALTER TABLE project_field_iterations ADD CONSTRAINT fail_iteration CHECK (ordinal <> 2 OR duration_days <> 13)").execute(&pool).await?;
+#[tokio::test]
+async fn field_workflow() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
     let projects = ProjectService::new(
-        Arc::new(PgProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-            pool.clone(),
-        )))),
+        Arc::new(device.clone()),
+        Arc::new(GoalService::new(Arc::new(device.clone()))),
     );
-    let fields = FieldService::new(Arc::new(PgFieldRepository::new(pool.clone())));
-    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
+    let fields = FieldService::new(Arc::new(device.clone()));
+    let work = WorkService::new(Arc::new(device.clone()));
     values(&projects, &fields, &work, owner, other).await?;
     select_fields(&projects, &fields, &work, owner, other).await?;
     iterations(&projects, &fields, &work, owner, other).await?;
-    let converted = conversion::run(&projects, &fields, &work, owner, other).await?;
-    let error = sqlx::query("UPDATE project_fields SET field_type='text' WHERE id=$1")
-        .bind(converted)
-        .execute(&pool)
-        .await
-        .expect_err("typed assignments keep their field type");
-    assert!(
-        error
-            .as_database_error()
-            .is_some_and(|error| error.is_foreign_key_violation())
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>(RETAINED_OPTION)
-            .bind(converted)
-            .fetch_one(&pool)
-            .await?,
-        "Retired"
-    );
+    let converted = conversion::run(&device, &projects, &fields, &work, owner, other).await?;
+    let content = device
+        .content("field", converted)?
+        .expect("converted field");
+    let row: FieldRow = serde_json::from_slice(&content.bytes).expect("fixture field");
+    assert_eq!(row.field.field_type(), FieldType::SingleSelect);
+    assert!(row.retired.iter().any(|option| option.name == "Retired"));
+
     let id = lifecycle(projects, fields, owner, other).await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(TOMBSTONE)
-            .bind(id)
-            .fetch_one(&pool)
-            .await?,
-        7
-    );
+    let content = device.content("field", id)?.expect("field tombstone");
+    let row: FieldRow = serde_json::from_slice(&content.bytes).expect("fixture field");
+    assert_eq!(row.field.record().deleted_at(), Some(at(7)));
     Ok(())
 }
 
@@ -594,14 +560,14 @@ async fn assert_value_rollback(
             text.id(),
             1,
             Edit {
-                at: at(99),
+                expected_revision: update.expected_revision - 1,
                 ..update
             },
             None,
         )
         .await
         .unwrap_err();
-    assert_eq!(failed.code(), "INTERNAL_ERROR");
+    assert_eq!(failed.code(), "STALE_REVISION");
     assert_eq!(
         fields.value(owner, id, update.id, text.id()).await?,
         (
@@ -805,12 +771,12 @@ async fn prepare_options(
         )
         .await?;
     assert_eq!(unchanged.0, revision);
-    // The revision update and retirement of existing positions precede this failing insert.
+    // A rejected option change leaves the field revision and existing options intact.
     let error = fields
-        .replace_options(id, edit_options, vec![choice(None, "Fail")])
+        .replace_options(id, edit_options, vec![choice(None, " "), choice(None, "A")])
         .await
         .unwrap_err();
-    assert_eq!(error.code(), "INTERNAL_ERROR");
+    assert_eq!(error.code(), "VALIDATION_ERROR");
     assert_eq!(fields.options(owner, id, field.id()).await?, unchanged);
     Ok((edit_options, a, b))
 }
@@ -1055,9 +1021,9 @@ async fn start_calendar(
         fields.options(owner, id, field).await.unwrap_err().code(),
         "VALIDATION_ERROR"
     );
-    // The second inserted cycle fails. No earlier cycle or revision may survive.
+    // The second cycle would exceed the supported dates. The first cycle must also roll back.
     let fail = IterationBatch {
-        duration_days: 13,
+        first_date: jiff::civil::date(9999, 12, 29),
         ..schedule()
     };
     assert_eq!(
@@ -1066,7 +1032,7 @@ async fn start_calendar(
             .await
             .unwrap_err()
             .code(),
-        "INTERNAL_ERROR"
+        "VALIDATION_ERROR"
     );
     let (revision, empty) = fields.iterations(owner, id, field, page).await?;
     assert_eq!((revision, empty.total), (1, 0));
@@ -1246,7 +1212,7 @@ async fn rejected_edits(
 ) -> DomainResult<Vec<Iteration>> {
     let original = &items[0];
     let fail = Edit {
-        at: at(99),
+        expected_revision: change.expected_revision - 1,
         ..change
     };
     assert_eq!(
@@ -1255,7 +1221,7 @@ async fn rejected_edits(
             .await
             .unwrap_err()
             .code(),
-        "INTERNAL_ERROR"
+        "STALE_REVISION"
     );
     let (revision, unchanged) = fields
         .iterations(
