@@ -1282,10 +1282,11 @@ async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), 
     let (router, user, admin) =
         raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let (source, _) = start(&line(&router, &user, false), &user).await;
-    let line = line(&router, &admin, false);
-    let (engine, keys) = start(&line, &admin).await;
-    let second = Engine::open(line.clone(), me(&admin), keys, None).await;
-    let second = second.expect("another device opens");
+    let (engine, keys) = start(&line(&router, &admin, false), &admin).await;
+    // The device confirming replacement cannot clear another device's local copy.
+    let wire = line(&router, &admin, false);
+    let open = |seen| Engine::open(wire.clone(), me(&admin), keys.clone(), seen);
+    let mut second = open(None).await.expect("another device opens");
     let (_, archive, expected) = archives(&source).await?;
     let token = async || {
         let preview = engine.preview_backup(archive.clone(), None).await;
@@ -1298,19 +1299,44 @@ async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), 
         .await
         .expect("restored");
     let stale = token().await;
-    create(&second, GOALS, json!({"title":"Orchard"})).await;
+    let orchard = create(&second, GOALS, json!({"title":"Orchard"})).await;
+    second.sync().await.expect("keep the later edit");
     assert_eq!(code(replace(stale).await), "BACKUP_REPLACE_CONFLICT");
     assert!(titles(&engine, GOALS).await.contains(&"Orchard".to_owned()));
 
     // Twice, because the second one takes the place of restored records.
-    for _ in 0..2 {
+    for had_orchard in [true, false] {
         replace(token().await).await.expect("replaced");
         assert!(same(&written(&engine).await, &expected)?);
+        assert_eq!(engine.problems().await, []);
         second.sync().await.expect("sync");
+
+        // A replacement starts a new history. The first earlier copy contains
+        // Orchard. The next contains only the reviewed replacement.
+        let problems = second.problems().await;
+        let [notice] = problems.as_slice() else {
+            panic!("expected only a changed history notice, got {problems:?}");
+        };
+        assert_eq!(
+            (notice.code, notice.account, notice.count),
+            ("WENT_BACK", Some(me(&admin).id), 1)
+        );
+        let (previous, receipt) = second.previous_backup().await.expect("earlier copy");
+        let earlier = rows(&previous)?;
+        let goals = earlier["goals"].as_array().expect("earlier goals");
+        assert_eq!(goals.len(), if had_orchard { 2 } else { 1 });
+        assert_eq!(goals.iter().any(|goal| goal["id"] == orchard), had_orchard);
+        assert_eq!(titles(&second, GOALS).await, ["Garden"]);
+        assert!(same(&written(&second).await, &expected)?);
+        check_file(&second, &file_path(&expected)).await;
+
+        second.accept_server_copy(&receipt).await.expect("reviewed");
+        second = open(Some(second.seen().await)).await.expect("reopen");
         assert_eq!(second.problems().await, []);
         assert!(same(&written(&second).await, &expected)?);
-        let file = second.download(&file_path(&expected)).await;
-        assert_eq!(file.expect("the file opens").bytes, IMAGE);
+        check_file(&second, &file_path(&expected)).await;
+        engine.sync().await.expect("check for replay");
+        assert_eq!(titles(&engine, GOALS).await, ["Garden"]);
     }
 
     // A part of an account cannot take the place of all of it.
