@@ -2851,7 +2851,7 @@ test("Android retains a pending date acknowledgement through foreground verifica
   const pending = Promise.withResolvers<typeof saved>();
   const verified = Promise.withResolvers<typeof account>();
   const writes: object[] = [];
-  let checks = 0;
+  let verification = Promise.resolve(account);
   const row = await openRoadmap(
     page,
     () => ({ view: timeline, items: [responses.shift()] }),
@@ -2859,7 +2859,7 @@ test("Android retains a pending date acknowledgement through foreground verifica
       writes.push(input);
       return pending.promise;
     },
-    () => (++checks === 1 ? account : verified.promise)
+    () => verification
   );
   const schedule = page.getByRole("button", { name: "Schedule Book the train" });
   await schedule.click();
@@ -2867,6 +2867,8 @@ test("Android retains a pending date acknowledgement through foreground verifica
   await page.getByRole("button", { name: "Save Dates" }).click();
   await expect.poll(() => writes.length).toBe(1);
   await signal(page, { cursor: "22" });
+  // Hold the check during this edit. The browser may verify the session while opening the Roadmap.
+  verification = verified.promise;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(page.getByRole("status").filter({ hasText: "Checking your session" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
