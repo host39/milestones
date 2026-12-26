@@ -6,8 +6,8 @@ use jiff::Timestamp;
 use milestones_core::domains::mcp::{McpGrant, McpOutcome};
 use milestones_core::domains::sharing::PersonNames;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentService, DomainResult, Edit, FieldType, NewField,
-    WorkScope,
+    Attachment, AttachmentFields, AttachmentService, DomainResult, Edit, FieldType, IterationBatch,
+    NewField, WorkScope,
 };
 use milestones_device::{Store, planning};
 use milestones_middleware::People;
@@ -323,6 +323,93 @@ async fn plans_a_goal_from_project_to_subtask() -> TestResult {
         .call("get_goal", json!({"goalId": goal["id"]}))
         .await;
     assert!(matches!(gone, Err(CallError::OutOfReach)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn updating_a_goal_requires_the_current_revision_and_every_project() -> TestResult {
+    let mut fixture = Fixture::new();
+    let goal = fixture
+        .call("create_goal", json!({"title":"Release"}))
+        .await?;
+    let mut edit = json!({"goalId":goal["id"], "revision":goal["revision"], "title":"Publish", "description":"Ready"});
+    let updated = fixture.call("update_goal", edit.clone()).await?;
+    assert_eq!(updated["id"], goal["id"]);
+    assert_eq!(updated["revision"], 2);
+    assert_eq!(updated["description"], "Ready");
+    edit["title"] = json!("Overwritten");
+    let stale = fixture.call("update_goal", edit.clone()).await;
+    assert!(matches!(stale, Err(CallError::Domain(error)) if error.code() == "STALE_REVISION"));
+    fixture.grant.every_project = false;
+    edit["revision"] = updated["revision"].clone();
+    assert!(matches!(
+        fixture.call("update_goal", edit).await,
+        Err(CallError::EveryProject)
+    ));
+    fixture.grant.every_project = true;
+    assert_eq!(
+        titles(&fixture.call("list_goals", json!({})).await?),
+        ["Publish"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn iterations_are_paged_within_the_granted_project() -> TestResult {
+    let mut fixture = Fixture::new();
+    let project = fixture.project("Launch").await?;
+    let project_edit = Edit {
+        owner: fixture.owner,
+        actor: fixture.owner,
+        id: project,
+        expected_revision: 1,
+        at: Timestamp::now(),
+    };
+    let fields = &fixture.services.fields;
+    let field = fields
+        .create(
+            project_edit,
+            NewField {
+                title: "Sprint".into(),
+                field_type: FieldType::Iteration,
+                unit: None,
+                order: None,
+            },
+        )
+        .await?;
+    let (_, iterations) = fields
+        .append_iterations(
+            project,
+            Edit {
+                id: field.id(),
+                expected_revision: field.record().revision(),
+                ..project_edit
+            },
+            IterationBatch {
+                first_date: "2030-01-07".parse()?,
+                duration_days: 5,
+                count: 2,
+                break_days: 2,
+            },
+        )
+        .await?;
+    let mut input = json!({"projectId":project, "fieldId":field.id(), "limit":1});
+    let first = fixture.call("list_iterations", input.clone()).await?;
+    assert_eq!(first["items"][0]["id"], json!(iterations[0].id));
+    assert_eq!(first["items"][0]["start"], "2030-01-07");
+    assert_eq!(first["items"][0]["end"], "2030-01-11");
+    assert_eq!(first["nextOffset"], 1);
+    input["offset"] = first["nextOffset"].clone();
+    let last = fixture.call("list_iterations", input.clone()).await?;
+    assert_eq!(last["items"][0]["id"], json!(iterations[1].id));
+    assert_eq!(last["items"][0]["start"], "2030-01-14");
+    assert!(last["nextOffset"].is_null());
+    fixture.grant.every_project = false;
+    fixture.grant.projects.clear();
+    assert!(matches!(
+        fixture.call("list_iterations", input).await,
+        Err(CallError::OutOfReach)
+    ));
     Ok(())
 }
 
@@ -968,7 +1055,7 @@ async fn reads_and_adds_files_and_links() -> TestResult {
         "taskId": id, "revision": task["revision"], "app": "taskies",
         "server": "https://tasks.example.com", "id": "018d0000-0000-7000-8000-000000000001",
     });
-    let linked = fixture.call("link_task", link).await?;
+    let linked = fixture.call("link_task", link.clone()).await?;
     let listed = fixture
         .call("list_taskies_links", json!({"projectId": project}))
         .await?;
@@ -980,5 +1067,29 @@ async fn reads_and_adds_files_and_links() -> TestResult {
         .call("list_taskies_links", json!({"projectId": project}))
         .await?;
     assert_eq!(listed["items"], json!([]));
+
+    let mut unlink = link;
+    let task = fixture.call("get_task", json!({"taskId":id})).await?;
+    unlink["revision"] = task["revision"].clone();
+    let linked = fixture.call("link_task", unlink.clone()).await?;
+    unlink["revision"] = linked["revision"].clone();
+    fixture.grant.every_project = false;
+    fixture.grant.projects.clear();
+    assert!(matches!(
+        fixture.call("unlink_task", unlink.clone()).await,
+        Err(CallError::OutOfReach)
+    ));
+    fixture.grant.projects.push(project);
+    let links = async || {
+        fixture
+            .call("list_taskies_links", json!({"projectId":project}))
+            .await
+    };
+    assert_eq!(links().await?["items"][0]["taskId"], *id);
+    let unlinked = fixture.call("unlink_task", unlink).await?;
+    assert_eq!(unlinked["id"], *id);
+    assert_eq!(links().await?["items"], json!([]));
+    fixture.undo(&unlinked).await?;
+    assert_eq!(links().await?["items"][0]["taskId"], *id);
     Ok(())
 }
