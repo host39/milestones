@@ -3,7 +3,8 @@
 /**
  * Counts verified from the archive. Tasks exclude subtasks.
  */
-export type BackupPreviewDto = { version: number, createdAt: string, projects: number, goals: number, tasks: number, subtasks: number, attachments: number, omissions?: Array<string>, replacementToken?: string, /**
+export type BackupPreviewDto = { version: number, createdAt: string, projects: number, goals: number, tasks: number, subtasks: number, attachments: number, omissions?: Array<string>, replacementToken?: string, 
+/**
  * Available when a merge would have to rename IDs reserved outside this account.
  */
 transferToken?: string, };
