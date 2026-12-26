@@ -254,6 +254,41 @@ pub fn open(keys: &Keys, space: &str, record: &Value) -> Option<Value> {
         .ok()
 }
 
+/// Checks the retained work tombstone and returns the timestamp stored inside its envelope.
+pub async fn work_tombstone(
+    client: &Client<'_>,
+    session: &Value,
+    id: &str,
+    revision: i64,
+) -> String {
+    use crate::encrypted::{line, me, start};
+
+    let space = me(session).id.to_string();
+    let page = client
+        .get(&format!("{SEALED}/spaces/{space}/records"))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let envelope = page.body["items"]
+        .as_array()
+        .expect("sealed records")
+        .iter()
+        .find(|row| row["id"] == id && row["kind"] == "work")
+        .expect("sealed work tombstone");
+    // The tombstone remains in the account's history. `removed` marks an envelope that left the
+    // space, for example when it moved into a shared project.
+    assert_eq!(envelope["removed"], false);
+    let (_, keys) = start(&line(client.router, session, false), session).await;
+    let work = open(&keys, &space, envelope).expect("the owner's device opens the tombstone");
+    let record = &work["item"]["record"];
+    assert_eq!(record["id"], id);
+    assert_eq!(record["owner"], space);
+    assert_eq!(record["revision"], revision);
+    record["deleted_at"]
+        .as_str()
+        .expect("sealed deletion timestamp")
+        .to_owned()
+}
+
 pub fn seal_file(keys: &Keys, id: &str, bytes: &[u8]) -> Vec<u8> {
     let mut sealer = keys.file_sealer(&mut OsRandom, "milestones/file/v1", id);
     let mut sealed = sealer.header().to_vec();
