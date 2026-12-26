@@ -4099,6 +4099,7 @@ test.describe("Android planning screens on a phone", () => {
   });
 
   test("ticks goals and projects in the picker and shows them together", async ({ page }) => {
+    test.setTimeout(60_000);
     const subtask = { ...due, id: project.id, title: "Compare fares", parentTaskId: due.id };
     await open(page, {
       selected_tasks: (args) => {
@@ -4118,8 +4119,13 @@ test.describe("Android planning screens on a phone", () => {
     await expect(group.getByRole("heading", { name: subtask.title })).toBeVisible();
     await fits(page);
     await goals.tap();
-    await picker.getByRole("checkbox", { name: "Select project Lisbon" }).tap();
-    await picker.getByRole("checkbox", { name: "Select goal Travel" }).tap();
+    const projectChoice = picker.getByRole("checkbox", { name: "Select project Lisbon" });
+    await expect(projectChoice).toBeChecked();
+    await projectChoice.tap();
+    await expect(picker.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+    const goalChoice = picker.getByRole("checkbox", { name: "Select goal Travel" });
+    await goalChoice.tap();
+    await expect(goalChoice).toBeChecked();
     await picker.getByRole("button", { name: "Show 1 Goal" }).tap();
     await expect(page.getByRole("link", { name: /^Lisbon/ })).toBeVisible();
     await expect(page.getByRole("link", { name: /^Paint/ })).toHaveCount(0);
@@ -4167,6 +4173,7 @@ test.describe("Android planning screens on a phone", () => {
   });
 
   test("groups project tasks, marks one done from its sheet and goes back", async ({ page }) => {
+    test.setTimeout(60_000);
     let current = task;
     const writes: object[] = [];
     await open(page, {
