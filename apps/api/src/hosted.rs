@@ -9,9 +9,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
+use milestones_core::domains::mcp::McpGrant;
 use milestones_core::{DomainError, DomainResult, Role};
 use milestones_database::repositories::{WriteSession, with_mcp_write, with_write_session};
-use milestones_middleware::{Caller, HttpError, StreamSession, StreamVerifier};
+use milestones_middleware::{Caller, HttpError, StreamSession, StreamVerifier, TokenCaller};
 use rsauth::vault::{DataKey, Keys, Kid};
 use rsauth::{AuthError, AuthMethod, AuthService, Principal, PublicKey, RsAuth, Vault};
 use serde::Serialize;
@@ -21,6 +22,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::admission::Queue;
+use crate::routes::mcp::Mcp;
 use crate::routes::sealed;
 
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
@@ -41,14 +43,30 @@ impl Hosted {
         }
     }
 
-    pub(crate) fn mcp_write(
+    pub(crate) fn mcp_access(
         &self,
-        token: Uuid,
-        owner: Uuid,
+        caller: TokenCaller,
+        headers: HeaderMap,
+        consent: McpGrant,
+    ) -> Result<Write, HttpError> {
+        let owner = Caller {
+            user_id: caller.user_id,
+        };
+        Ok(Write::Mcp {
+            caller,
+            credential: Arc::new(self.verifier.session(owner, headers)?),
+            consent: Arc::new(consent),
+        })
+    }
+
+    pub(crate) fn owner_read(
+        &self,
+        caller: Caller,
         headers: HeaderMap,
     ) -> Result<Write, HttpError> {
-        let credential = self.verifier.session(Caller { user_id: owner }, headers)?;
-        Ok(Write::Mcp(token, Arc::new(credential)))
+        Ok(Write::ReadOnly(Arc::new(
+            self.verifier.session(caller, headers)?,
+        )))
     }
 
     pub(crate) fn owner_write(
@@ -70,31 +88,30 @@ impl Hosted {
         work: impl AsyncFnOnce(Engine<Transport>) -> Result<T, HttpError> + Send + 'static,
     ) -> Result<T, HttpError> {
         let started = Instant::now();
-        let permit = tokio::time::timeout(JOB_TIMEOUT, async {
+        let mcp = Arc::clone(&state.mcp);
+        let (permit, keys_guard, user) = tokio::time::timeout(JOB_TIMEOUT, async {
             let turn = self.slots.reserve(owner).await?;
-            Ok::<_, HttpError>(self.slots.start(turn).await)
+            let permit = self.slots.start(turn).await;
+            let keys_guard = state.encryption.guard_records(owner, &[]).await?;
+            let user = self
+                .auth
+                .user(owner.into())
+                .await?
+                .filter(rsauth::User::is_active)
+                .ok_or(AuthError::Unauthorized)?;
+            // Admission can wait for both the worker and the account's keys. Recheck
+            // the original authorization before asking the provider to open the vault.
+            write.recheck(owner, &mcp).await?;
+            Ok::<_, HttpError>((permit, keys_guard, user))
         })
         .await
         .map_err(|_| too_long())??;
-        let keys_guard = tokio::time::timeout(
-            JOB_TIMEOUT.saturating_sub(started.elapsed()),
-            state.encryption.guard_records(owner, &[]),
-        )
-        .await
-        .map_err(|_| too_long())??;
-        let user = self
-            .auth
-            .user(owner.into())
-            .await?
-            .filter(rsauth::User::is_active)
-            .ok_or(AuthError::Unauthorized)?;
         let account = Me {
             id: owner,
             name: user.display_name.as_str().to_owned(),
             username: user.username.as_str().to_owned(),
         };
-        // This principal only reaches the provider's read APIs in Transport. The HTTP guard and
-        // the calling feature's own grants authorize the job before this is constructed.
+        // This principal only reaches the provider's read APIs in Transport.
         let principal =
             Principal::external(user.id, user.username, user.role, AuthMethod::Password);
         let auth = Arc::clone(&self.auth);
@@ -115,13 +132,15 @@ impl Hosted {
                                 auth,
                                 principal,
                                 budget: Cell::new(MAX_SNAPSHOT_BYTES),
-                                write,
+                                write: write.clone(),
                             };
                             let engine = match Engine::open_hosted(transport, account, keys).await {
                                 Ok(engine) => engine,
                                 Err(fault) => return Err(hosted_fault(fault).await),
                             };
-                            work(engine).await
+                            let answer = work(engine).await;
+                            write.recheck(owner, &mcp).await?;
+                            answer
                         })
                         .await
                         .map_err(|_| too_long())?
@@ -159,11 +178,40 @@ pub(crate) struct Transport {
     write: Write,
 }
 
+#[derive(Clone)]
 pub(crate) enum Write {
-    ReadOnly,
+    ReadOnly(Arc<StreamSession>),
     Maintenance,
-    Mcp(Uuid, Arc<StreamSession>),
+    Mcp {
+        caller: TokenCaller,
+        credential: Arc<StreamSession>,
+        consent: Arc<McpGrant>,
+    },
     Owner(Arc<StreamSession>),
+}
+
+impl Write {
+    async fn recheck(&self, owner: Uuid, mcp: &Mcp) -> Result<(), HttpError> {
+        match self {
+            Self::Maintenance => {}
+            Self::ReadOnly(session) | Self::Owner(session) => {
+                session.verify_session(owner).await?;
+            }
+            Self::Mcp {
+                caller,
+                credential,
+                consent,
+            } => {
+                credential.verify_token(*caller).await?;
+                if caller.user_id != owner
+                    || mcp.grant(*caller).await?.as_ref() != Some(consent.as_ref())
+                {
+                    return Err(AuthError::Unauthorized.into());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Session(Arc<StreamSession>);
@@ -331,13 +379,24 @@ impl Transport {
     async fn write_sealed(&self, call: Call) -> Result<Response, HttpError> {
         let owner = self.principal.user_id.as_uuid();
         match &self.write {
-            Write::ReadOnly => Err(write_required()),
+            Write::ReadOnly(_) => Err(write_required()),
             Write::Maintenance => self.sealed(call).await,
-            Write::Mcp(token, credential) => {
-                if !credential.permits_token_write(*token).await {
-                    return Err(AuthError::Unauthorized.into());
+            Write::Mcp {
+                caller,
+                credential,
+                consent,
+            } => {
+                if !caller.writable {
+                    return Err(write_required());
                 }
-                with_mcp_write(owner, *token, self.sealed(call)).await
+                credential.verify_token(*caller).await?;
+                with_mcp_write(
+                    owner,
+                    caller.token_id,
+                    Arc::clone(consent),
+                    self.sealed(call),
+                )
+                .await
             }
             Write::Owner(session) => {
                 with_write_session(owner, Session(Arc::clone(session)), self.sealed(call)).await
