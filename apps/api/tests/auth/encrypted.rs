@@ -17,7 +17,7 @@ mod full_restore;
 #[path = "encrypted/hosted_limit.rs"]
 mod hosted_limit;
 #[path = "encrypted/lies.rs"]
-mod lies;
+pub(super) mod lies;
 #[path = "encrypted/planted.rs"]
 mod planted;
 #[path = "encrypted/privacy.rs"]
