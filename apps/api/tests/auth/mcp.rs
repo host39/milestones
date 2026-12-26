@@ -17,7 +17,6 @@ use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::{AuthConfig, EncryptionConfig, RsAuth, Signups};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::encrypted::{line, me, start};

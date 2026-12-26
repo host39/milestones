@@ -14,7 +14,7 @@ pub async fn run(pool: &DbPool, statement: &str) {
 }
 
 /// Two people with encryption who accepted each other's keys.
-pub async fn friends(lines: [&Line; 2], raw_sessions: [&Value; 2]) -> [(Engine<Line>, Keys); 2] {
+pub async fn friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>, Keys); 2] {
     let first = start(lines[0], sessions[0]).await;
     let second = start(lines[1], sessions[1]).await;
     for (engine, other) in [(&first.0, sessions[1]), (&second.0, sessions[0])] {
@@ -2080,7 +2080,23 @@ pub fn reply(status: u16, body: &Value) -> Reply {
 async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
-    let [(owner, found), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (owner, _) = start(&lines[0], &user).await;
+    let (member, _) = start(&lines[1], &root).await;
+    for device in [&owner, &member] {
+        let (keys, slots) = new_vault();
+        device
+            .only_my_devices(keys, slots)
+            .await
+            .expect("only devices hold the key");
+    }
+    for (device, peer) in [(&owner, me(&root).id), (&member, me(&user).id)] {
+        let key = device.key_of(peer).await.expect("lookup").expect("contact");
+        device
+            .accept_key(peer, &key.code, true)
+            .await
+            .expect("verified key");
+    }
+    let found = owner.keys().await;
     let (garden, tasks) = project(&owner, "Garden", "Dig").await;
     share(&owner, garden, "root", &member).await;
     let space = space_of(&pool, garden).await;
@@ -2096,9 +2112,16 @@ async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     let stored = client.get("/api/auth/sharing").await.body["data"].clone();
     let stored: Sharing = serde_json::from_value(stored).expect("sharing state");
     let (us, id) = (account(&user), space.to_string());
-    let (identity, trust) = stored.open(&found, us, 0).expect("the found keys");
+    let (identity, trust) = stored
+        .open(&found, us, 0, Access::OnlyMyDevices)
+        .expect("the found keys");
     let before = identity
-        .open_group(&mut trust.clone(), &id, &group().await)
+        .open_group(
+            &mut trust.clone(),
+            &id,
+            &group().await,
+            Access::OnlyMyDevices,
+        )
         .expect("they open the project");
 
     let (keys, slots) = new_vault();
@@ -2111,7 +2134,7 @@ async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     let state = group().await;
     assert!(
         identity
-            .open_group(&mut trust.clone(), &id, &state)
+            .open_group(&mut trust.clone(), &id, &state, Access::OnlyMyDevices)
             .is_err()
     );
     let sealed: String =

@@ -312,7 +312,8 @@ async fn prepared_edit(
         .expect("private space");
     let sharing = client.get("/api/auth/sharing").await.body["data"].clone();
     let sharing: rsauth::vault::Sharing = serde_json::from_value(sharing)?;
-    let (identity, mut trust) = sharing.open(&editor.keys().await, account(session), 0)?;
+    let access = editor.vault().await.expect("editor vault").access();
+    let (identity, mut trust) = sharing.open(&editor.keys().await, account(session), 0, access)?;
     let state = client
         .get(&format!("/api/auth/sharing/groups/{group}"))
         .await
@@ -322,6 +323,7 @@ async fn prepared_edit(
         &mut trust,
         &group.to_string(),
         &serde_json::from_value(state)?,
+        access,
     )?;
     let records = client
         .get(&format!("/api/v1/sealed/spaces/{group}/records?after=0"))
