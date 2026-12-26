@@ -369,7 +369,7 @@ async fn views_are_atomic_and_scoped() -> DomainResult<()> {
             .await
             .unwrap_err()
             .code(),
-        "STALE_REVISION"
+        "REVISION_LIMIT"
     );
     assert_eq!(projects.get(owner, parent.id()).await?, parent);
     assert_eq!(

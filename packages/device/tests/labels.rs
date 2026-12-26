@@ -309,7 +309,7 @@ async fn exhausted_links_force_rollback_of_each_affected_cascade() -> DomainResu
         work.delete(task.parent, edit(parent.record(), 5)).await,
         projects.delete(edit(project.record(), 5)).await,
     ] {
-        assert_eq!(failed.unwrap_err().code(), "STALE_REVISION");
+        assert_eq!(failed.unwrap_err().code(), "REVISION_LIMIT");
         assert_eq!(link(&device, a.id())?, (1, None, true));
         assert_eq!(link(&device, b.id())?, (i64::MAX, None, true));
     }
