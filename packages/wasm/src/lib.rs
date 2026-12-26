@@ -58,6 +58,45 @@ fn write(value: &impl Serialize) -> Result<String, JsValue> {
     serde_json::to_string(value).map_err(|error| thrown("INVALID", &error.to_string()))
 }
 
+/// Browser settings also need RSAuth's read-only slot hints.
+#[derive(Serialize)]
+struct VaultForBrowser<'a> {
+    scheme: &'a str,
+    kid: &'a str,
+    epoch: i64,
+    verifier: &'a str,
+    seal: &'a str,
+    slots: Vec<SlotForBrowser<'a>>,
+}
+
+#[derive(Serialize)]
+struct SlotForBrowser<'a> {
+    #[serde(flatten)]
+    slot: &'a Slot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<bool>,
+}
+
+impl<'a> From<&'a Header> for VaultForBrowser<'a> {
+    fn from(header: &'a Header) -> Self {
+        Self {
+            scheme: &header.scheme,
+            kid: &header.kid,
+            epoch: header.epoch,
+            verifier: &header.verifier,
+            seal: &header.seal,
+            slots: header
+                .slots
+                .iter()
+                .map(|slot| SlotForBrowser {
+                    slot,
+                    stale: slot.stale.then_some(true),
+                })
+                .collect(),
+        }
+    }
+}
+
 fn slots(keys: &Keys, ways: &str) -> Result<Vec<Slot>, JsValue> {
     let ways: Vec<Way> = read(ways)?;
     let slots = ways.iter().map(|way| way.slot(keys, None));
@@ -367,7 +406,8 @@ impl Device {
     }
 
     pub async fn vault(&self) -> Result<String, JsValue> {
-        write(&done(self.engine.vault().await).await?)
+        let header = done(self.engine.vault().await).await?;
+        write(&VaultForBrowser::from(&header))
     }
 
     /// Adds a way to unlock, or makes the one of the slot `replaced` again.
@@ -383,7 +423,8 @@ impl Device {
                 changes.replace(slot)
             })
         });
-        write(&done(change.await).await?)
+        let header = done(change.await).await?;
+        write(&VaultForBrowser::from(&header))
     }
 
     #[wasm_bindgen(js_name = removeWay)]
@@ -391,7 +432,8 @@ impl Device {
         let change = self
             .engine
             .change_vault(|changes, _| Ok(changes.remove(slot)));
-        write(&done(change.await).await?)
+        let header = done(change.await).await?;
+        write(&VaultForBrowser::from(&header))
     }
 
     #[wasm_bindgen(js_name = onlyMyDevices)]
@@ -431,5 +473,35 @@ async fn done<T>(result: Result<T, Fault>) -> Result<T, JsValue> {
     match result {
         Ok(done) => Ok(done),
         Err(fault) => Err(failed(fault).await),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Header, VaultForBrowser};
+    use serde_json::json;
+
+    #[test]
+    fn browser_vault_preserves_read_only_slot_hints() {
+        let response = json!({
+            "scheme": "rsauth/v1",
+            "kid": "account-key",
+            "epoch": 2,
+            "verifier": "verifier",
+            "seal": "seal",
+            "slots": [
+                {"id": "password", "kind": "password", "scheme": "password/v1", "label": "", "stale": true},
+                {"id": "recovery", "kind": "recovery_key", "scheme": "recovery/v1", "label": "", "wrap": "wrap"},
+                {"id": "server", "kind": "server", "scheme": "server/v1", "label": "", "stale": true}
+            ]
+        });
+        let header: Header = serde_json::from_value(response.clone()).expect("read vault response");
+        let browser =
+            serde_json::to_value(VaultForBrowser::from(&header)).expect("write browser vault");
+        assert_eq!(browser, response);
+
+        let provider = serde_json::to_value(&header).expect("write provider header");
+        assert!(provider["slots"][0].get("stale").is_none());
+        assert!(provider["slots"][2].get("stale").is_none());
     }
 }
