@@ -465,7 +465,10 @@ test("an invitation is joined or declined on Home", async ({ page }) => {
     route.fulfill({ headers: { "X-Milestones-Owner": casey }, ...list([]) })
   );
   await page.route("**/web/api/v1/shared", (route) => route.fulfill({ json: { data } }));
-  await page.route("**/web/api/v1/invitations", (route) => route.fulfill(list(open)));
+  await page.route("**/web/api/v1/invitations", (route) => {
+    expect(route.request().headers()["x-milestones-ui-test-device"]).toBe("1");
+    return route.fulfill(list(open));
+  });
   await page.route(`**/web/api/v1/invitations/${robin}/accept`, (route) => {
     expect(route.request().method()).toBe("POST");
     open.shift();
@@ -483,8 +486,12 @@ test("an invitation is joined or declined on Home", async ({ page }) => {
   });
   const invitations = page.getByRole("region", { name: "Invitations" });
   const garden = invitations.getByRole("listitem").filter({ hasText: "Garden" });
-  await expect(garden).toContainText("Robin Diaz @robin shares the goal Garden with you to edit");
-  await expect(garden).not.toContainText("Local-only name");
+  await expect(garden).toContainText(
+    "Robin Diaz @robin (saved as Local-only name) shares the goal Garden with you to edit"
+  );
+  await expect(invitations.getByRole("listitem").filter({ hasText: "Attic" })).not.toContainText(
+    "Local-only name"
+  );
   await garden.getByRole("button", { name: "Join" }).click();
   await expect(garden).toHaveCount(0);
   await expect(page.locator(".home-goals").getByText("Garden")).toBeVisible();
@@ -550,7 +557,13 @@ test("an editor assigns a task and never reaches the project's settings", async 
     };
     return route.fulfill({ json: { data: current } });
   });
-  await page.goto(table);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && response.url().endsWith("/web/api/v1/shared"),
+      { timeout: 15000 }
+    ),
+    page.goto(table),
+  ]);
   await expect(page.getByRole("button", { name: "New Task" })).toBeVisible();
   for (const name of ["Edit Project", "New View"])
     await expect(page.getByRole("button", { name })).toHaveCount(0);
