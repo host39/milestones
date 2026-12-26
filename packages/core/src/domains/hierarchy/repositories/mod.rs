@@ -21,5 +21,5 @@ pub use crate::domains::hierarchy::repositories::project_repository::{
 pub use crate::domains::hierarchy::repositories::search_repository::SearchRepository;
 pub use crate::domains::hierarchy::repositories::view_repository::ViewRepository;
 pub use crate::domains::hierarchy::repositories::work_repository::{
-    CommentScope, PlanningScope, TaskComment, WorkRepository,
+    CommentScope, OpenTaskFilter, PlanningScope, TaskComment, WorkRepository,
 };

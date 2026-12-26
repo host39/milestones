@@ -245,6 +245,8 @@ scenarios!(
     plans_a_goal_from_project_to_subtask,
     updating_a_goal_requires_the_current_revision_and_every_project,
     iterations_are_paged_within_the_granted_project,
+    due_overviews_filter_before_pagination,
+    blocked_tasks_need_a_visible_unfinished_predecessor,
     organizes_tasks_with_labels_fields_views_and_dependencies,
     a_connection_stays_inside_its_grant,
     moves_tasks_and_copies_projects_within_reach,
@@ -1139,5 +1141,140 @@ async fn reads_and_adds_files_and_links(fixture: &mut Fixture) -> TestResult {
     assert_eq!(links().await?["items"], json!([]));
     fixture.undo(&unlinked).await?;
     assert_eq!(links().await?["items"][0]["taskId"], *id);
+    Ok(())
+}
+
+async fn due_overviews_filter_before_pagination(fixture: &mut Fixture) -> TestResult {
+    let project = fixture.project("Launch").await?;
+    let hidden = fixture.project("Other").await?;
+    let archived = fixture.project("Closed").await?;
+    for (id, title, end, status) in [
+        (project, "Today", "2030-03-01", "todo"),
+        (project, "Last", "2030-03-07", "inProgress"),
+        (project, "Later", "2030-03-08", "todo"),
+        (project, "Finished", "2030-03-01", "done"),
+        (hidden, "Secret", "2030-03-02", "todo"),
+        (archived, "Archived", "2030-03-03", "todo"),
+    ] {
+        fixture
+            .call(
+                "create_task",
+                json!({
+                    "projectId":id, "title":title, "end":end, "status":status
+                }),
+            )
+            .await?;
+    }
+    let old = fixture
+        .call("get_project", json!({"projectId":archived}))
+        .await?;
+    fixture
+        .call(
+            "update_project",
+            json!({
+                "projectId":archived, "revision":old["revision"], "archived":true
+            }),
+        )
+        .await?;
+    let count = milestones_core::DEFAULT_PAGE_SIZE;
+    for i in 0..=count {
+        fixture
+            .call(
+                "create_task",
+                json!({
+                    "projectId":project, "title":format!("Late {i}"), "end":"2030-02-28"
+                }),
+            )
+            .await?;
+    }
+    fixture.grant.every_project = false;
+    fixture.grant.projects.retain(|id| *id != hidden);
+    let mut toolbox = fixture.toolbox();
+    toolbox.now = "2030-03-01T23:59:59Z".parse()?;
+    let week = toolbox.read_resource("milestones://this-week").await?;
+    assert_eq!(titles(&week), ["Today", "Last"]);
+    assert!(week["nextOffset"].is_null());
+    let first = toolbox.read_resource("milestones://overdue").await?;
+    assert_eq!(titles(&first).len(), count as usize);
+    assert_eq!(first["nextOffset"], count);
+    let uri = format!("milestones://overdue?offset={count}");
+    let last = toolbox.read_resource(&uri).await?;
+    assert_eq!(titles(&last).len(), 1);
+    assert!(!titles(&first).contains(&titles(&last)[0]));
+    assert!(last["nextOffset"].is_null());
+    for uri in [
+        "milestones://this-week?offset=10001",
+        "milestones://overdue?offset=-1",
+        "milestones://blocked?offset=1&projectId=other",
+    ] {
+        assert!(toolbox.read_resource(uri).await.is_err(), "{uri}");
+    }
+    Ok(())
+}
+
+async fn blocked_tasks_need_a_visible_unfinished_predecessor(fixture: &mut Fixture) -> TestResult {
+    let project = fixture.project("Launch").await?;
+    let other = fixture.project("Supplier").await?;
+    let task = async |id, title: &str| {
+        fixture
+            .call("create_task", json!({"projectId":id, "title":title}))
+            .await
+    };
+    let blocker = task(other, "Review").await?;
+    let blocked = task(project, "Publish").await?;
+    let internal = task(project, "Prepare").await?;
+    let edge = async |before: &Value, after: &Value| {
+        fixture
+            .call(
+                "add_dependency",
+                json!({
+                    "blocker":{"taskId":before["id"]}, "blocked":{"taskId":after["id"]}
+                }),
+            )
+            .await
+    };
+    edge(&blocker, &blocked).await?;
+    let local = edge(&internal, &blocked).await?;
+    let uri = "milestones://blocked";
+    // Multiple unfinished predecessors, with no dates, yield one task.
+    let all = fixture.toolbox().read_resource(uri).await?;
+    assert_eq!(titles(&all), ["Publish"]);
+    fixture
+        .call(
+            "remove_dependency",
+            json!({
+                "dependencyId":local["id"], "revision":local["revision"]
+            }),
+        )
+        .await?;
+    fixture.grant.every_project = false;
+    fixture.grant.projects = vec![project];
+    assert_eq!(
+        fixture.toolbox().read_resource(uri).await?["items"],
+        json!([])
+    );
+    fixture.grant.projects = vec![other];
+    assert_eq!(
+        fixture.toolbox().read_resource(uri).await?["items"],
+        json!([])
+    );
+    fixture.grant.projects.push(project);
+    fixture.grant.projects.sort_unstable();
+    assert_eq!(
+        titles(&fixture.toolbox().read_resource(uri).await?),
+        ["Publish"]
+    );
+    fixture
+        .call(
+            "update_task",
+            json!({
+                "taskId":blocker["id"], "revision":blocker["revision"], "status":"done"
+            }),
+        )
+        .await?;
+    assert_eq!(
+        fixture.toolbox().read_resource(uri).await?["items"],
+        json!([])
+    );
     Ok(())
 }

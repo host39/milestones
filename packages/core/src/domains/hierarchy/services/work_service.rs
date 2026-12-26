@@ -7,8 +7,8 @@ use crate::domains::hierarchy::services::{input_text, instant};
 use crate::shared::text::message;
 use crate::{
     Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, Estimate, LinkChange,
-    PaginatedResult, PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule,
-    TaskComment, TaskDetails, TaskFilter, TaskStatus, WorkFields, WorkHeader, WorkParent,
+    OpenTaskFilter, PaginatedResult, PaginationOptions, PlanningScope, Priority, Progress, Record,
+    Schedule, TaskComment, TaskDetails, TaskFilter, TaskStatus, WorkFields, WorkHeader, WorkParent,
     WorkRepository, WorkScope,
 };
 
@@ -270,8 +270,19 @@ impl WorkService {
         projects: &[Uuid],
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
+        self.filtered_own_open_tasks(owner, projects, OpenTaskFilter::All, page)
+            .await
+    }
+
+    pub async fn filtered_own_open_tasks(
+        &self,
+        owner: Uuid,
+        projects: &[Uuid],
+        filter: OpenTaskFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
         self.work
-            .planning_tasks(owner, PlanningScope::OwnOpen(projects), page)
+            .planning_tasks(owner, PlanningScope::OwnOpen { projects, filter }, page)
             .await
     }
 

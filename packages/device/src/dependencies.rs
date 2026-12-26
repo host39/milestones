@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use jiff::civil::Date;
 use milestones_core::{
     Dependency, DependencyId, DependencyRepository, DependencyScheduleWarning, DependencyScope,
-    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Record, validate_create,
+    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectStatus, Record,
+    TaskStatus, WorkScope, validate_create,
 };
 use uuid::Uuid;
 
@@ -30,6 +33,41 @@ impl Data {
                 && self.is_live_endpoint(owner, edge.blocker())
                 && self.is_live_endpoint(owner, edge.blocked())
         })
+    }
+
+    /// The caller also filters the target tasks by project. Never infer a blocker from a
+    /// project this connection cannot read, even when the blocked task itself is visible.
+    pub(crate) fn blocked_tasks(&self, owner: Uuid, projects: &BTreeSet<Uuid>) -> BTreeSet<Uuid> {
+        self.edges(owner)
+            .filter_map(|edge| {
+                let DependencyId::Task(task) = edge.blocked() else {
+                    return None;
+                };
+                let project = self.endpoint_project(edge.blocker())?;
+                if !projects.contains(&project) {
+                    return None;
+                }
+                let header = &self.live_project(owner, project)?.header;
+                if header.fields().archived {
+                    return None;
+                }
+                let unfinished = match edge.blocker() {
+                    DependencyId::Project(_) => header.status() != ProjectStatus::Completed,
+                    DependencyId::Task(id) | DependencyId::Subtask(id) => {
+                        let parent = self.work.get(id)?.parent;
+                        let row = self.live_work(
+                            owner,
+                            WorkScope {
+                                parent,
+                                item_id: id,
+                            },
+                        )?;
+                        row.item.status() != TaskStatus::Done
+                    }
+                };
+                unfinished.then_some(task)
+            })
+            .collect()
     }
 
     fn require_endpoints(&self, owner: Uuid, endpoints: [DependencyScope; 2]) -> DomainResult<()> {
