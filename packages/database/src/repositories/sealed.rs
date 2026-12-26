@@ -9,13 +9,14 @@ use milestones_core::domains::sealed::{
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::domains::taskies::TaskiesFeed;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
+use rsauth::Sealer;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::attachments::{exceeded, lock_file, release};
 use crate::repositories::audit;
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::sealed::invitations::reserve_invitation;
+use crate::repositories::sealed::invitations::{invitation_place, reserve_invitation};
 
 mod access;
 pub use access::{KeyWriteGuard, KeyWrites};
@@ -25,6 +26,7 @@ mod quota;
 mod replacement;
 
 pub use cleanup::PgVaultCleanup;
+pub use invitations::INVITATION_HANDLE_FIELD;
 
 pub(super) const IS_ENCRYPTED: &str =
     "SELECT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)";
@@ -152,7 +154,7 @@ const SET_ROLE: &str =
 
 const REMOVE: &str = "DELETE FROM sealed_members WHERE space_id = $1 AND account_id = $2";
 
-const ACCEPT: &str = "UPDATE sealed_members m SET accepted_at = now(), title_kid = NULL, sealed_title = NULL FROM sealed_spaces s
+const ACCEPT: &str = "UPDATE sealed_members m SET accepted_at = now(), invited_as = NULL, title_kid = NULL, sealed_title = NULL FROM sealed_spaces s
      WHERE m.space_id = $1 AND m.account_id = $2 AND m.accepted_at IS NULL AND s.id = m.space_id
      RETURNING s.owner_id";
 
@@ -379,17 +381,24 @@ async fn notify(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> DomainResult
     Ok(())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PgSealedRepository {
     pool: PgPool,
+    sealer: Sealer,
     owner_max_bytes: Option<u64>,
     sealed_max_bytes: u64,
 }
 
 impl PgSealedRepository {
-    pub fn new(pool: PgPool, owner_max_bytes: Option<u64>, sealed_max_bytes: u64) -> Self {
+    pub fn new(
+        pool: PgPool,
+        sealer: Sealer,
+        owner_max_bytes: Option<u64>,
+        sealed_max_bytes: u64,
+    ) -> Self {
         Self {
             pool,
+            sealer,
             owner_max_bytes,
             sealed_max_bytes,
         }
@@ -595,7 +604,7 @@ impl SealedRepository for PgSealedRepository {
     }
 
     async fn members(&self, spaces: &[Uuid]) -> DomainResult<Vec<SpaceMember>> {
-        sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>, bool)>(MEMBERS)
+        sqlx::query_as::<_, (Uuid, Uuid, String, Option<Vec<u8>>, bool)>(MEMBERS)
             .bind(spaces)
             .fetch_all(&self.pool)
             .await
@@ -606,7 +615,16 @@ impl SealedRepository for PgSealedRepository {
                     space,
                     account,
                     role: role.parse().map_err(|role: String| invalid(role))?,
-                    invited_as,
+                    invited_as: invited_as
+                        .map(|sealed| {
+                            let clear = self
+                                .sealer
+                                .open(&invitation_place(space, account), &sealed)
+                                .map_err(invalid)?;
+                            String::from_utf8(clear)
+                                .map_err(|_| invalid("Invalid invitation handle"))
+                        })
+                        .transpose()?,
                     inherited,
                 })
             })
@@ -718,7 +736,7 @@ impl SealedRepository for PgSealedRepository {
             return Ok(false);
         }
         if let Some(archive) = archive {
-            audit::restore(&mut *tx, account, archive, "succeeded").await?;
+            audit::restore(&mut *tx, &self.sealer, account, archive, "succeeded").await?;
         }
         tx.commit().await.map_err(failed)?;
         Ok(true)
@@ -777,11 +795,15 @@ impl SealedRepository for PgSealedRepository {
     ) -> DomainResult<bool> {
         let mut tx = self.begin_observed(owner, space.id).await?;
         reserve_invitation(&mut tx, member.account).await?;
+        let handle = self.sealer.seal(
+            &invitation_place(space.id, member.account),
+            member.invited_as.as_bytes(),
+        );
         let changed = sqlx::query(INVITE)
             .bind(space.id)
             .bind(member.account)
             .bind(member.role.as_str())
-            .bind(&member.invited_as)
+            .bind(handle)
             .bind(title.map(|title| &title.kid))
             .bind(title.map(|title| &title.data))
             .bind(space.owner)

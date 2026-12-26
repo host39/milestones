@@ -1,9 +1,17 @@
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::{DomainError, DomainResult};
+use rsauth::{Place, SealedField, UserId};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::sealed::failed;
+
+pub const INVITATION_HANDLE_FIELD: SealedField =
+    SealedField::new("invitation-handle", "public.sealed_members", "invited_as");
+
+pub(super) fn invitation_place(space: Uuid, account: Uuid) -> Place {
+    INVITATION_HANDLE_FIELD.at(UserId::from(account), format!("({space},{account})"))
+}
 
 /// Serialize admissions for one recipient. The count must use a fresh statement
 /// snapshot after waiting for any earlier invitation to commit.

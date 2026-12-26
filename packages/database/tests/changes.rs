@@ -1,6 +1,8 @@
 mod common;
 #[path = "common/vaults.rs"]
 mod fixture;
+#[path = "common/sealer.rs"]
+mod fixture_keys;
 
 use milestones_core::ChangeRepository;
 use milestones_core::domains::sealed::{RecordKind, Sealed, SealedChange, SealedRepository, Space};
@@ -10,6 +12,7 @@ use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
 use crate::fixture::vaults;
+use crate::fixture_keys::sealer;
 
 const KINDS: [RecordKind; 8] = [
     RecordKind::Goal,
@@ -44,7 +47,7 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
     let changes = PgChangeRepository::new(pool.clone());
-    let records = PgSealedRepository::new(pool.clone(), None, 1024);
+    let records = PgSealedRepository::new(pool.clone(), sealer(), None, 1024);
     let account = records.spaces(owner).await?[0];
     assert_eq!(changes.cursor(owner).await?, 0);
     let batch = KINDS.map(|kind| change(account, kind, Uuid::now_v7(), 1, false));
@@ -109,7 +112,7 @@ async fn parallel_device_writes_each_advance_the_owner_cursor_once(pool: PgPool)
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
     let changes = PgChangeRepository::new(pool.clone());
-    let records = PgSealedRepository::new(pool, None, 1024);
+    let records = PgSealedRepository::new(pool, sealer(), None, 1024);
     let space = records.spaces(owner).await?[0];
     let first = [change(space, RecordKind::Goal, Uuid::now_v7(), 1, false)];
     let second = [change(space, RecordKind::Project, Uuid::now_v7(), 1, false)];

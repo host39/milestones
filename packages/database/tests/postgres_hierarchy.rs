@@ -157,8 +157,8 @@ async fn starting_over_cascades_through_records_memberships_quotas_and_mcp(
     .await?;
     for (account, partner) in [(owner, other), (other, owner)] {
         sqlx::query(
-            "INSERT INTO sealed_members(space_id,account_id,role,invited_as,accepted_at)
-             SELECT id,$2,'editor','fixture',now() FROM sealed_spaces WHERE owner_id=$1 AND kind='goal'",
+            "INSERT INTO sealed_members(space_id,account_id,role,accepted_at)
+             SELECT id,$2,'editor',now() FROM sealed_spaces WHERE owner_id=$1 AND kind='goal'",
         )
         .bind(account)
         .bind(partner)

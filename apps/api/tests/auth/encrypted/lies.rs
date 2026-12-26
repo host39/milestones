@@ -213,8 +213,8 @@ async fn a_server_cannot_let_somebody_in(pool: DbPool) {
     let space = space_of(&pool, diary).await;
     let them = me(&root).id;
     let added = format!(
-        "INSERT INTO sealed_members (accepted_at, space_id, account_id, role, invited_as)
-         VALUES (now(), '{space}', '{them}', 'viewer', 'root')"
+        "INSERT INTO sealed_members (accepted_at, space_id, account_id, role)
+         VALUES (now(), '{space}', '{them}', 'viewer')"
     );
     run(&pool, &added).await;
     owner.sync().await.expect("sync");

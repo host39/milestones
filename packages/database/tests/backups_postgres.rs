@@ -1,21 +1,26 @@
 mod common;
 #[path = "common/vaults.rs"]
 mod fixture;
+#[path = "common/sealer.rs"]
+mod fixture_keys;
 
 use std::future::Future;
 use std::time::Duration;
 
-use milestones_core::ChangeRepository;
 use milestones_core::domains::sealed::{
     BackupAudit, RecordKind, Sealed, SealedChange, SealedRepository, Space,
 };
-use milestones_database::repositories::{PgChangeRepository, PgSealedRepository};
+use milestones_core::{ChangeRepository, PaginationOptions};
+use milestones_database::repositories::{
+    PgAuditRepository, PgChangeRepository, PgSealedRepository,
+};
 use sqlx::PgPool;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
 use crate::fixture::vaults;
+use crate::fixture_keys::sealer;
 
 fn change(account: Space, id: Uuid, version: i64, removed: bool) -> SealedChange {
     SealedChange {
@@ -42,7 +47,7 @@ fn batch(account: Space, ids: &[Uuid]) -> Vec<SealedChange> {
 async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> TestResult {
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
     let changes = PgChangeRepository::new(pool);
     let account = repo.spaces(owner).await?[0];
     let foreign = repo.spaces(other).await?[0];
@@ -102,7 +107,7 @@ async fn cursor_failure_rolls_back_merged_envelopes_and_public_reservations(
 ) -> TestResult {
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
     let changes = PgChangeRepository::new(pool.clone());
     let account = repo.spaces(owner).await?[0];
     let ids = [Uuid::now_v7(), Uuid::now_v7()];
@@ -129,7 +134,7 @@ async fn restored_tombstone_gets_one_local_position_without_live_content(
 ) -> TestResult {
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
     let changes = PgChangeRepository::new(pool);
     let account = repo.spaces(owner).await?[0];
     let id = Uuid::now_v7();
@@ -188,7 +193,7 @@ async fn behind_barrier<F: Future>(pool: &PgPool, owner: Uuid, write: F) -> F::O
 async fn owner_barrier_blocks_replacement_and_regular_writes(pool: PgPool) -> TestResult {
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
     let account = repo.spaces(owner).await?[0];
     let id = Uuid::now_v7();
     assert!(
@@ -221,7 +226,7 @@ async fn owner_lock_keeps_other_accounts_independent_and_releases_after_rollback
 ) -> TestResult {
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
     let foreign = repo.spaces(other).await?[0];
     let preview = repo.backup_position(owner).await?;
     let mut lock = pool.begin().await?;
@@ -253,7 +258,7 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
 ) -> TestResult {
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
     let changes = PgChangeRepository::new(pool);
     let account = repo.spaces(owner).await?[0];
     let foreign = repo.spaces(other).await?[0];
@@ -302,7 +307,7 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
 async fn restore_requires_a_successful_audit_write(pool: PgPool) -> TestResult {
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
     let cursor = PgChangeRepository::new(pool.clone());
     let space = repo.spaces(owner).await?[0];
     let id = Uuid::now_v7();
@@ -329,19 +334,21 @@ async fn restore_requires_a_successful_audit_write(pool: PgPool) -> TestResult {
             .await?
     );
     assert_eq!(cursor.cursor(owner).await?, 1);
-    let events: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-        "SELECT actor_id, host(peer_address), event_type, outcome FROM security_audit ORDER BY id",
-    )
-    .fetch_all(&pool)
-    .await?;
-    assert_eq!(
-        events,
-        vec![(
-            owner,
-            "192.0.2.123".into(),
-            "backup.restore".into(),
-            "succeeded".into()
-        )]
+    let raw: Vec<u8> = sqlx::query_scalar("SELECT peer_address FROM security_audit")
+        .fetch_one(&pool)
+        .await?;
+    assert!(
+        !raw.windows(b"192.0.2.123".len())
+            .any(|part| part == b"192.0.2.123")
     );
+    let events = PgAuditRepository::new(pool, sealer())
+        .list(Some("backup.restore"), PaginationOptions::default())
+        .await?;
+    assert_eq!(events.total, 1);
+    let logged = &events.items[0];
+    assert_eq!(logged.actor_id, owner);
+    assert_eq!(logged.event_type, "backup.restore");
+    assert_eq!(logged.outcome, "succeeded");
+    assert_eq!(logged.peer_address.as_deref(), Some("192.0.2.123"));
     Ok(())
 }
