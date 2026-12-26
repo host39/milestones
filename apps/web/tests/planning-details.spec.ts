@@ -1,6 +1,7 @@
+import { readFile } from "node:fs/promises";
 import type { GoalDto, McpActionDto, McpSettingsDto, ProjectDto } from "@milestones/contracts";
-import { expect, type Page } from "@playwright/test";
-import { project, projectUrl, setup, task } from "./fixtures/order";
+import { expect, type Page, type Request } from "@playwright/test";
+import { project, projectUrl, setup, signedInOwner, task } from "./fixtures/order";
 import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
@@ -19,6 +20,14 @@ const taskPath = `/web/api/v1/projects/${project.id}/tasks/${task.id}`;
 const tableUrl = `${projectUrl}/${viewIds.table}`;
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const list = (items: object[]) => ({ json: { items, total: items.length } });
+
+function expectServerWrite(request: Request, method: string) {
+  expect(request.method()).toBe(method);
+  const headers = request.headers();
+  expect(headers["x-milestones-csrf"]).toBe("1");
+  expect(headers["x-milestones-owner"]).toBe(signedInOwner);
+  expect(headers["x-milestones-ui-test-device"]).toBeUndefined();
+}
 
 async function openTask(page: Page) {
   await page.goto(tableUrl);
@@ -89,9 +98,21 @@ test("adds and deletes a task file and lists the newest activity first", async (
     byteSize: 2048,
   };
   let files: object[] = [];
+  const contents = "Seat 12";
   await page.route(`${taskPath}/attachments**`, (route) => {
     const request = route.request();
-    if (request.method() === "GET") return route.fulfill(list(files));
+    if (request.method() === "GET") {
+      const { pathname } = new URL(request.url());
+      if (pathname === `${taskPath}/attachments/${file.id}`) {
+        expect(request.headers()["x-milestones-ui-test-device"]).toBe("1");
+        return route.fulfill({
+          contentType: file.mediaType,
+          headers: { "Content-Disposition": `attachment; filename*=UTF-8''${file.fileName}` },
+          body: contents,
+        });
+      }
+      return route.fulfill(list(files));
+    }
     expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     if (request.method() === "DELETE") {
       files = [];
@@ -115,12 +136,14 @@ test("adds and deletes a task file and lists the newest activity first", async (
   await dialog.getByLabel("Add File").setInputFiles({
     name: file.fileName,
     mimeType: file.mediaType,
-    buffer: Buffer.from("Seat 12"),
+    buffer: Buffer.from(contents),
   });
-  await expect(dialog.getByRole("link", { name: /ticket\.txt/ })).toHaveAttribute(
-    "href",
-    `${taskPath}/attachments/${file.id}`
-  );
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: /ticket\.txt 2 KB/ }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(file.fileName);
+  expect(await readFile(await download.path(), "utf8")).toBe(contents);
   await dialog.getByRole("button", { name: "Delete ticket.txt" }).click();
   await expect(dialog.getByText("No files")).toBeVisible();
   await dialog.getByText("Activity", { exact: true }).click();
@@ -259,13 +282,16 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
     undoneAt: null,
   }));
   await page.route("**/web/api/v1/mcp/settings", (route) => {
-    if (route.request().method() === "PUT") settings = route.request().postDataJSON();
+    const request = route.request();
+    if (request.method() === "PUT") {
+      expectServerWrite(request, "PUT");
+      settings = request.postDataJSON();
+    }
     return route.fulfill({ json: { data: settings } });
   });
   await page.route("**/web/api/v1/mcp/actions?*", (route) => route.fulfill(list(actions)));
   await page.route("**/web/api/v1/mcp/actions/*/undo", (route) => {
-    expect(route.request().method()).toBe("POST");
-    expect(route.request().headers()["x-milestones-csrf"]).toBeUndefined();
+    expectServerWrite(route.request(), "POST");
     if (route.request().url().includes(actions[0].id))
       return route.fulfill({
         status: 412,
@@ -276,8 +302,7 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
   });
   await page.route("**/web/api/v1/mcp/connections", (route) => route.fulfill(list(tokens)));
   await page.route(`**/web/api/v1/mcp/connections/${tokens[0].id}`, (route) => {
-    expect(route.request().method()).toBe("DELETE");
-    expect(route.request().headers()["x-milestones-csrf"]).toBeUndefined();
+    expectServerWrite(route.request(), "DELETE");
     tokens = [];
     return route.fulfill({ status: 204 });
   });
@@ -348,8 +373,7 @@ test("keeps recent changes visible and undoable when one activity row is unreada
   });
   await page.route(`**${actionsPath}/*/undo`, (route) => {
     const request = route.request();
-    expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
+    expectServerWrite(request, "POST");
     undoRequests.push(new URL(request.url()).pathname);
     return route.fulfill({ json: { data: { skipped: 0 } } });
   });
