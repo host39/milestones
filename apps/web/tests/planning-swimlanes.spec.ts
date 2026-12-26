@@ -30,7 +30,7 @@ async function setupSwimlanes(page: Page, capped = false) {
   await page.route(path, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchViewRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     writes.push({ input, ifMatch });

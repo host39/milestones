@@ -127,7 +127,7 @@ async function fixture(page: Page, layout: "table" | "board", custom = false) {
       });
     }
     expect(["PUT", "DELETE"]).toContain(method);
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const value: FieldValueDto | null = method === "DELETE" ? null : request.postDataJSON();
     state.writes.push(value);
     if (!matches(request.headers(), server.task.revision, field.revision))

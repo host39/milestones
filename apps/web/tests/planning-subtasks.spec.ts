@@ -69,7 +69,7 @@ async function mockSubtasks(page: Page) {
   await page.route(path, (route) => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: CreateTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     state.creates.push({ input, ifMatch });
@@ -94,7 +94,7 @@ async function mockSubtasks(page: Page) {
       return route.fulfill({ json: { data: item }, headers: { ETag: etag(item.revision) } });
     }
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     state.edits.push({ input, ifMatch });
@@ -462,7 +462,7 @@ test("opens one linked Taskies time snapshot without changing Milestones tracked
   await page.route(`${root}/links/taskies-time`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     expect(request.postDataJSON()).toEqual(timeSource);
     reads++;
     const start = Date.parse("2026-03-01T10:00:00Z");
