@@ -20,7 +20,7 @@ pub async fn run(
     let (snapshot, replacement) =
         assert_validation(fields, work, id, change, other, &tasks).await?;
     device.confirm();
-    let (converted, _) = fields.convert_text(id, change, snapshot.clone()).await?;
+    let converted = fields.convert_text(id, change, snapshot.clone()).await?;
     assert_eq!(converted.field_type(), FieldType::SingleSelect);
     device.revert();
     assert_eq!(fields.get(owner, id, field.id()).await?, field);
