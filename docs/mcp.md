@@ -102,7 +102,7 @@ The local connector requires password sign-in without a second sign-in step. The
 | `projectIds` | Limits the connection to 1 to 100 projects. Null selects every project, including later ones |
 | `allowDestructive` | Adds the tools that delete records or change many tasks at once |
 
-Projects that are kept out of the Assistant stay out of MCP too. Goals, new projects and shared labels need access to every project. Each connection keeps the projects and deletion permission it was given. Changing the defaults in **Connected AI Apps** applies to future OAuth connections.
+Projects that are kept out of the Assistant stay out of MCP too. The hosted connector opens spaces owned by the account. Goals, new projects and shared labels need access to every project. Each connection keeps the projects and deletion permission it was given. Changing the defaults in **Connected AI Apps** applies to future OAuth connections.
 
 Turn off **Let AI Apps Connect** and save to pause access while keeping the connections. Select **Disconnect** to revoke one or **Disconnect All** to revoke every AI connection. The API offers `DELETE /api/v1/mcp/connections/{id}` and `DELETE /api/v1/mcp/connections`. Revoked tokens stay unusable when access resumes or a new connection starts.
 

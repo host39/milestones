@@ -9,7 +9,7 @@ Milestones stores planning records and attached files as encrypted envelopes for
 | Attachment contents | File ciphertext |
 | Record IDs and kinds, ordering and revision metadata used for sync, timestamps, account IDs, space IDs, and membership roles | Readable operational metadata |
 | Account display names and server copies of account keys | Sealed by RSAuth under the server’s configuration key |
-| Undo details for hosted AI actions | Sealed by RSAuth for the account and action |
+| Undo details for hosted AI actions, audit peer addresses, and pending invitation handles | Sealed by RSAuth for the corresponding account and row |
 | Audit outcomes, sign-in state, public identity keys and service settings needed to enforce access | Server-readable metadata |
 
 ## When a Server Opens an Account
