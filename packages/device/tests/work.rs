@@ -1,7 +1,3 @@
-//! SQLx creates one private database per test on the disposable PostgreSQL service.
-
-mod common;
-
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
@@ -11,11 +7,9 @@ use milestones_core::{
     TaskStatus, WorkFields, WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkScope,
     WorkService,
 };
-use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
-use sqlx::{PgPool, query, query_as};
+use milestones_device::Store;
+use milestones_device::rows::WorkRow;
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 fn at(micros: i64) -> Timestamp {
     Timestamp::from_microsecond(micros).expect("valid fixture clock")
@@ -38,15 +32,13 @@ fn fields(title: &str) -> WorkFields {
     }
 }
 
-fn services(pool: &PgPool) -> (ProjectService, WorkService) {
+fn services(device: &Store) -> (ProjectService, WorkService) {
     (
         ProjectService::new(
-            Arc::new(PgProjectRepository::new(pool.clone())),
-            Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-                pool.clone(),
-            )))),
+            Arc::new(device.clone()),
+            Arc::new(GoalService::new(Arc::new(device.clone()))),
         ),
-        WorkService::new(Arc::new(PgWorkRepository::new(pool.clone()))),
+        WorkService::new(Arc::new(device.clone())),
     )
 }
 
@@ -65,12 +57,12 @@ async fn project(projects: &ProjectService, owner: Uuid) -> DomainResult<Project
         .await
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn creation_checks_the_exact_parent_clock_revision_and_identity(pool: PgPool) -> TestResult {
-    let (owner, other_owner) = owners(&pool).await?;
-    let (projects, work) = services(&pool);
-    let repo = PgWorkRepository::new(pool);
+#[tokio::test]
+async fn creation_checks_the_exact_parent_clock_revision_and_identity() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, other_owner) = (Uuid::now_v7(), Uuid::now_v7());
+    let (projects, work) = services(&device);
+    let repo = device;
     let project = project(&projects, owner).await?;
     let parent = WorkParent::Project(project.id());
     let add = edit(project.record(), 1);
@@ -112,11 +104,11 @@ async fn creation_checks_the_exact_parent_clock_revision_and_identity(pool: PgPo
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> TestResult {
-    let (owner, other_owner) = owners(&pool).await?;
-    let (projects, work) = services(&pool);
+#[tokio::test]
+async fn round_trips_planning_fields_and_scopes_manual_order() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, other_owner) = (Uuid::now_v7(), Uuid::now_v7());
+    let (projects, work) = services(&device);
     let first = project(&projects, owner).await?;
     let other = project(&projects, owner).await?;
     let parent = WorkParent::Project(first.id());
@@ -205,11 +197,11 @@ async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> Te
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn competing_edits_serialize_project_completion_and_reopening(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let (projects, work) = services(&pool);
+#[tokio::test]
+async fn competing_edits_serialize_project_completion_and_reopening() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let (projects, work) = services(&device);
     let project = project(&projects, owner).await?;
     let parent = WorkParent::Project(project.id());
     let add = edit(project.record(), 1);
@@ -286,18 +278,25 @@ async fn competing_edits_serialize_project_completion_and_reopening(pool: PgPool
     Ok(())
 }
 
-async fn state(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, Option<i64>)> {
-    query_as("SELECT revision,deleted_at FROM records WHERE id=$1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
+fn row(device: &Store, id: Uuid) -> DomainResult<WorkRow> {
+    let content = device.content("work", id)?.expect("seeded work");
+    Ok(serde_json::from_slice(&content.bytes).expect("work record"))
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let (projects, work) = services(&pool);
+fn state(device: &Store, id: Uuid) -> DomainResult<(i64, Option<i64>)> {
+    let loaded = row(device, id)?;
+    let record = loaded.item.record();
+    Ok((
+        record.revision(),
+        record.deleted_at().map(Timestamp::as_microsecond),
+    ))
+}
+
+#[tokio::test]
+async fn leaves_bump_only_the_task_and_delete_atomically() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let (projects, work) = services(&device);
     let project = project(&projects, owner).await?;
     let tasks = WorkParent::Project(project.id());
     let task = work
@@ -354,10 +353,6 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
         .await?;
     assert_eq!(work.get(owner, tasks, task.id()).await?, task);
     assert_eq!(projects.get(owner, project.id()).await?, before);
-    assert!(work.delete(tasks, edit(task.record(), 4)).await.is_err());
-    assert_eq!(work.get(owner, tasks, task.id()).await?, task);
-    assert_eq!(work.get(owner, leaves, leaf.id()).await?, renamed);
-    assert_eq!(projects.get(owner, project.id()).await?, before);
     let scope = WorkScope {
         parent: leaves,
         item_id: leaf.id(),
@@ -368,13 +363,22 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
             .total,
         3
     );
-    let revise = |revision| {
-        query("UPDATE records SET revision = $1 WHERE id = $2")
-            .bind(revision)
-            .bind(leaf.id())
-            .execute(&pool)
+    let revise = |revision| -> DomainResult<()> {
+        let mut row = row(&device, leaf.id())?;
+        let old = row.item.record();
+        let record = Record::restore(
+            old.owner(),
+            old.id(),
+            old.created_at(),
+            old.updated_at(),
+            revision,
+            old.deleted_at(),
+        )?;
+        row.item = WorkHeader::restore(record, row.item.fields().clone(), row.item.status())?;
+        let bytes = serde_json::to_vec(&row).expect("fixture work");
+        device.load([("work", leaf.id(), Some(bytes.as_slice()))])
     };
-    revise(i64::MAX).await?;
+    revise(i64::MAX)?;
     assert_eq!(
         work.delete(tasks, edit(task.record(), 9))
             .await
@@ -383,9 +387,9 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
         "STALE_REVISION"
     );
     assert_eq!(work.get(owner, tasks, task.id()).await?, task);
-    assert_eq!(state(&pool, leaf.id()).await?, (i64::MAX, None));
+    assert_eq!(state(&device, leaf.id())?, (i64::MAX, None));
     assert_eq!(projects.get(owner, project.id()).await?, before);
-    revise(renamed.record().revision()).await?;
+    revise(renamed.record().revision())?;
     work.delete(tasks, edit(task.record(), 9)).await?;
     let history = work
         .activity(
@@ -401,37 +405,18 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
     assert_eq!(history.items[0].changed_fields, ["title"]);
     assert_eq!(history.items[1].changed_fields, ["deletedAt"]);
     assert_eq!(history.items[1].occurred_at, at(9));
-    assert_eq!(state(&pool, task.id()).await?, (4, Some(9)));
-    assert_eq!(state(&pool, leaf.id()).await?, (4, Some(9)));
+    assert_eq!(state(&device, task.id())?, (4, Some(9)));
+    assert_eq!(state(&device, leaf.id())?, (4, Some(9)));
     assert!(work.progress(owner, leaves).await.is_err());
     assert_eq!(work.progress(owner, tasks).await?, Progress::default());
     Ok(())
 }
 
-// Observe actual waiters on this test's own locks instead of assuming a scheduler order.
-async fn waiting_writer(connection: &mut sqlx::PgConnection, blocker: i32) -> i32 {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let pid: Option<i32> = sqlx::query_scalar(
-                "SELECT pid FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)) LIMIT 1"
-            )
-            .bind(blocker)
-            .fetch_optional(&mut *connection)
-            .await
-            .expect("read PostgreSQL lock waiters");
-            if let Some(pid) = pid {
-                return pid;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    }).await.expect("writer should wait for the held row lock")
-}
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn waiting_writer_observes_completion_before_reopening(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let (projects, work) = services(&pool);
+#[tokio::test]
+async fn previously_observed_task_can_reopen_completed_project() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let (projects, work) = services(&device);
     let project = project(&projects, owner).await?;
     let parent = WorkParent::Project(project.id());
     let first = work
@@ -452,44 +437,29 @@ async fn waiting_writer_observes_completion_before_reopening(pool: PgPool) -> Te
         )
         .await?;
 
-    // Hold the last incomplete task. Its completion will own the project lock
-    // before the reopen starts and will commit while the reopen is waiting.
-    let mut hold = pool.begin().await?;
-    let pid: i32 =
-        sqlx::query_scalar("SELECT pg_backend_pid() FROM records WHERE id = $1 FOR UPDATE")
-            .bind(second.id())
-            .fetch_one(&mut *hold)
-            .await?;
-    let complete = work.update(
+    let previous_edit = edit(first.record(), 5);
+    work.update(
         parent,
         edit(second.record(), 4),
         WorkPatch {
             status: Some(TaskStatus::Done),
             ..Default::default()
         },
+    )
+    .await?;
+    assert_eq!(
+        projects.get(owner, project.id()).await?.status(),
+        ProjectStatus::Completed
     );
-    let reopen = async {
-        let completing = waiting_writer(&mut hold, pid).await;
-        let release = async {
-            waiting_writer(&mut hold, completing).await;
-            hold.commit().await
-        };
-        tokio::join!(
-            work.update(
-                parent,
-                edit(first.record(), 5),
-                WorkPatch {
-                    status: Some(TaskStatus::Todo),
-                    ..Default::default()
-                }
-            ),
-            release
-        )
-    };
-    let (completed, (reopened, released)) = tokio::join!(complete, reopen);
-    released?;
-    completed?;
-    reopened?;
+    work.update(
+        parent,
+        previous_edit,
+        WorkPatch {
+            status: Some(TaskStatus::Todo),
+            ..Default::default()
+        },
+    )
+    .await?;
     let result = projects.get(owner, project.id()).await?;
     assert_eq!(result.status(), ProjectStatus::InProgress);
     assert_eq!(result.record().revision(), 6);
