@@ -90,20 +90,18 @@ async fn exercise(
         id,
         owner,
         first,
-        [
-            batch(owner, 3, 1, 2)?,
-            batch(owner, 1, 1, 1)?,
-            batch(other, 3, 1, 1)?,
-        ],
+        [batch(owner, 3, 1, 2)?, batch(other, 3, 1, 1)?],
     )
     .await?;
-    let items = work.patch_tasks(id, batch(owner, 3, 1, 1)?).await?;
+    // A slow device can edit both tasks without moving their timestamps backward.
+    let items = work.patch_tasks(id, batch(owner, 1, 1, 1)?).await?;
     assert_eq!(items.len(), 2);
     for (order, item) in items.iter().enumerate() {
         assert_eq!(item.fields().order, order as u32);
         assert_eq!(item.fields().details.priority, Priority::High);
         assert_eq!(item.status(), TaskStatus::Done);
         assert_eq!(item.record().revision(), 2);
+        assert_eq!(item.record().updated_at(), item.record().created_at());
         assert_eq!(&work.get(owner, parent, item.id()).await?, item);
     }
     assert_eq!(work.patch_tasks(id, batch(owner, 4, 2, 2)?).await?, items);
@@ -147,14 +145,14 @@ async fn assert_rejected_batches_rolled_back(
     project: Uuid,
     owner: Uuid,
     first: Uuid,
-    invalid_batches: [TaskBatch; 3],
+    invalid_batches: [TaskBatch; 2],
 ) -> DomainResult<()> {
     let parent = WorkParent::Project(project);
     let scope = WorkScope {
         parent,
         item_id: first,
     };
-    // Checking a stale revision or newer timestamp at the second task must leave the first intact.
+    // A stale task revision or an account mismatch must leave the batch intact.
     for batch in invalid_batches {
         assert!(work.patch_tasks(project, batch).await.is_err());
         assert_eq!(work.get(owner, parent, first).await?.record().revision(), 1);
