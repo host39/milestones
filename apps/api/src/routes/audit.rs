@@ -32,8 +32,6 @@ struct Filter {
 
 fn entry(row: AuditEntry) -> DomainResult<AuditEntryDto> {
     let event_type = match row.event_type.as_str() {
-        "backup.export.requested" => AuditEventDto::ExportRequested,
-        "backup.export" => AuditEventDto::Export,
         "backup.restore" => AuditEventDto::Restore,
         _ => {
             return Err(DomainError::internal(
@@ -43,7 +41,6 @@ fn entry(row: AuditEntry) -> DomainResult<AuditEntryDto> {
         }
     };
     let outcome = match row.outcome.as_str() {
-        "accepted" => AuditOutcomeDto::Accepted,
         "succeeded" => AuditOutcomeDto::Succeeded,
         "failed" => AuditOutcomeDto::Failed,
         _ => {
@@ -83,8 +80,6 @@ async fn list(
     let Query(filter) =
         query.map_err(|_| DomainError::validation("Use a valid event type, limit and offset."))?;
     let event = filter.event_type.map(|event| match event {
-        AuditEventDto::ExportRequested => "backup.export.requested",
-        AuditEventDto::Export => "backup.export",
         AuditEventDto::Restore => "backup.restore",
     });
     let page = Page {
