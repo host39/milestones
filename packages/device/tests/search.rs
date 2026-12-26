@@ -1,5 +1,3 @@
-mod common;
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -9,13 +7,8 @@ use milestones_core::{
     SearchTarget, TaskDetails, TaskStatus, WorkFields, WorkParent, WorkPatch, WorkScope,
     WorkService,
 };
-use milestones_database::repositories::{
-    PgGoalRepository, PgLabelRepository, PgProjectRepository, PgSearchRepository, PgWorkRepository,
-};
-use sqlx::{PgPool, query_scalar};
+use milestones_device::Store as Device;
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 const NOW: Timestamp = Timestamp::UNIX_EPOCH;
 
@@ -234,7 +227,7 @@ impl Store {
         Ok(())
     }
 
-    async fn rollback(&self) -> DomainResult<()> {
+    async fn rollback(&self, device: &Device) -> DomainResult<()> {
         let title = "界".repeat(80);
         let goal = self
             .goals
@@ -243,8 +236,8 @@ impl Store {
         let id = goal.id();
         let prefix = "界".repeat(64);
         assert_eq!(self.ids(&prefix).await?, [id]);
-        let conflict = self
-            .goals
+        device.confirm();
+        self.goals
             .update(
                 self.edit(id, 1),
                 GoalPatch {
@@ -253,8 +246,9 @@ impl Store {
                     ..GoalPatch::default()
                 },
             )
-            .await;
-        assert!(conflict.is_err());
+            .await?;
+        assert_eq!(self.ids("replaced").await?, [id]);
+        device.revert();
         assert_eq!(self.goals.get(self.owner, id).await?, goal);
         assert_eq!(self.ids(&prefix).await?, [id]);
         assert!(self.ids("replaced").await?.is_empty());
@@ -308,39 +302,20 @@ impl Store {
     }
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_planning_search(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
-    let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-        pool.clone(),
-    ))));
+#[tokio::test]
+async fn planning_search() -> DomainResult<()> {
+    let device = Device::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
+    let goals = Arc::new(GoalService::new(Arc::new(device.clone())));
     let store = Store {
         owner,
-        projects: ProjectService::new(
-            Arc::new(PgProjectRepository::new(pool.clone())),
-            Arc::clone(&goals),
-        ),
+        projects: ProjectService::new(Arc::new(device.clone()), Arc::clone(&goals)),
         goals,
-        work: WorkService::new(Arc::new(PgWorkRepository::new(pool.clone()))),
-        labels: LabelService::new(Arc::new(PgLabelRepository::new(pool.clone()))),
-        search: SearchService::new(Arc::new(PgSearchRepository::new(pool.clone()))),
+        work: WorkService::new(Arc::new(device.clone())),
+        labels: LabelService::new(Arc::new(device.clone())),
+        search: SearchService::new(Arc::new(device.clone())),
     };
     store.verify(other).await?;
-    let retired = query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM search_documents JOIN records USING (owner_id, id, kind)
-         WHERE deleted_at IS NOT NULL",
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(retired, 0);
-    // A second nonempty field fails after the source row and revision have changed.
-    sqlx::query(
-        "CREATE UNIQUE INDEX fail_second_field ON search_documents (owner_id, id)
-                 WHERE kind = 'goal' AND terms <> ''",
-    )
-    .execute(&pool)
-    .await?;
-    store.rollback().await?;
+    store.rollback(&device).await?;
     Ok(())
 }
