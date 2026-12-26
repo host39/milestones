@@ -18,7 +18,8 @@ use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
 use milestones_database::{DbPool, operations::migrate};
 use rsauth::vault::{
-    Envelope, Group, Header, Identity, Keys, OsRandom, PublicKey, RecoveryKey, Seat, Trust, new_id,
+    Access, Caller, Envelope, Group, Header, Identity, Keys, OsRandom, PublicKey, RecoveryKey,
+    Seat, Trust, new_id,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -183,18 +184,14 @@ impl<'a> Device<'a> {
             });
         }
         let random = &mut OsRandom;
+        let caller = Caller {
+            identity: &self.identity,
+            keys: &self.keys,
+            access: Access::OnlyMyDevices,
+        };
         let (group, change) = match group {
-            None => self
-                .identity
-                .create_group(random, &self.keys, &mut self.trust, id, &seats),
-            Some(group) => group.change(
-                random,
-                &self.identity,
-                &self.keys,
-                &mut self.trust,
-                &seats,
-                false,
-            ),
+            None => Group::create(random, caller, &mut self.trust, id, &seats),
+            Some(group) => group.change(random, caller, &mut self.trust, &seats, false),
         }
         .expect("group");
         let created = format!("/api/auth/sharing/groups/{id}");
@@ -225,7 +222,7 @@ impl<'a> Device<'a> {
         let reply = self.client.get(&path).await;
         let state = serde_json::from_value(reply.body["data"].clone()).expect("group state");
         self.identity
-            .open_group(&mut self.trust, id, &state)
+            .open_group(&mut self.trust, id, &state, Access::OnlyMyDevices)
             .expect("group opens")
     }
 }
