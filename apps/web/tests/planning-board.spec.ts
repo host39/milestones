@@ -180,22 +180,26 @@ test.describe("phone Board", () => {
       type: "touchMove",
       touchPoints: [{ x: frame.x + frame.width - 12, y: source.y }],
     });
-    await expect(progress.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
     const destination = progress.locator(`[data-board-card="${companion.id}"]`);
-    await expect(destination).toBeInViewport({ ratio: 0.9 });
     await expect
       .poll(async () => {
-        // The Board can still scroll while the finger stays near the edge. Aim at
-        // the current card position during the same gesture.
+        // The held contact can scroll past the destination before this poll runs.
+        // Steer back toward it and leave the edge as soon as the card is reachable.
         const target = await destination.boundingBox();
         if (!target) throw new Error("Missing destination card");
+        const x = target.x + target.width / 2;
+        const left = frame.x + 12;
+        const right = frame.x + frame.width - 12;
+        const point = { x: Math.max(left, Math.min(right, x)), y: target.y + target.height / 4 };
         await session.send("Input.dispatchTouchEvent", {
           type: "touchMove",
-          touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 4 }],
+          touchPoints: [point],
         });
         return destination.getAttribute("data-before");
       })
       .toBe("true");
+    await expect(progress.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    await expect(destination).toBeInViewport({ ratio: 0.9 });
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(progress.getByRole("button", { name: task.title, exact: true })).toBeInViewport();
     await expect(dialog).toHaveCount(0);
