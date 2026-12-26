@@ -6,7 +6,7 @@ use milestones_database::DbPool;
 use milestones_database::repositories::PgJobRepository;
 use serde_json::{Value, json};
 
-use crate::resources::sessions;
+use crate::resources::raw_sessions;
 use crate::{data, read, unauthorized};
 
 const PATH: &str = "/api/v1/admin/jobs";
@@ -23,7 +23,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn only_administrators_read_job_status(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = raw_sessions(pool.clone()).await;
     let jobs = PgJobRepository::new(pool);
     jobs.register(Job::PurgeAuth).await.expect("register");
     jobs.claim(Job::PurgeAuth)

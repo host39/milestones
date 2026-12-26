@@ -460,17 +460,14 @@ fn fill(template: &str, ids: &[(&str, &str)]) -> String {
 }
 
 /// Every documented route under a goal or project, so a new one cannot miss its check.
-async fn routes(router: &Router) -> Vec<(String, String)> {
-    let openapi = read(router, "/doc", None).await.body;
+fn routes() -> Vec<(String, String)> {
+    let openapi = crate::device::openapi();
     let paths = openapi["paths"].as_object().expect("paths");
     paths
         .iter()
         .filter(|(path, _)| path.contains("{projectId}") || path.contains("{goalId}"))
         // The server's assistant and files are closed to an encrypted account.
-        .filter(|(path, _)| {
-            let is_closed = path.starts_with("/api/v1/ai/") || path.contains("/attachments");
-            !crate::device::is_selected() || !is_closed
-        })
+        .filter(|(path, _)| !path.starts_with("/api/v1/ai/") && !path.contains("/attachments"))
         .flat_map(|(path, methods)| {
             let methods = methods.as_object().expect("methods").keys();
             methods.map(move |method| (method.to_uppercase(), path.clone()))
@@ -528,7 +525,7 @@ async fn every_route_of_a_project_checks_the_role(pool: DbPool) {
         ("commentId", MISSING),
     ];
     let cursor = owner.get("/api/v1/changes").await.body;
-    let routes = routes(&router).await;
+    let routes = routes();
     assert!(routes.len() > 60, "found {}", routes.len());
     for (method, template) in &routes {
         let path = fill(template, &ids);
@@ -946,8 +943,7 @@ async fn viewers_only_list_labels_used_in_the_project(pool: DbPool) {
     join(&owner, &viewer, &project, "observer", "viewer").await;
     let labels = format!("{project}/available-labels?limit=1");
     assert_eq!(owner.get(&labels).await.body["total"], 2);
-    let editor_total = if crate::device::is_selected() { 1 } else { 2 };
-    assert_eq!(editor.get(&labels).await.body["total"], editor_total);
+    assert_eq!(editor.get(&labels).await.body["total"], 1);
     assert_eq!(
         viewer.get(&labels).await.body,
         json!({"total":1,"items":[used]})

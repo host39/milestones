@@ -52,7 +52,7 @@ use crate::data;
 use crate::device::{Session, new_vault};
 use crate::providers::chat::{consent, exchange};
 use crate::providers::configured;
-use crate::resources::{Client, sessions_with_config, sessions_with_storage};
+use crate::resources::{Client, raw_sessions_with_config, raw_sessions_with_storage};
 use crate::sealed::{
     Device, DeviceFixture, files as stored, fill, has, open, seal, storage, tables_with,
 };
@@ -323,7 +323,7 @@ async fn shown(engine: &Engine<Line>, paths: &[String]) -> Vec<Value> {
 async fn the_default_vault_keeps_planning_private_and_reopens(pool: DbPool) {
     let (folder, files) = storage(&pool).await;
     let limit = Some((Arc::clone(&files), 1 << 20));
-    let (router, user, _) = sessions_with_storage(pool.clone(), limit).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), limit).await;
     let client = Client {
         router: &router,
         token: data(&user, "token"),
@@ -428,7 +428,7 @@ async fn the_assistant_gets_only_what_the_device_sends(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base = format!("http://{}/v1", listener.local_addr().expect("address"));
     let settings = configured(Some(&base));
-    let (router, user, _) = sessions_with_config(pool.clone(), None, settings).await;
+    let (router, user, _) = raw_sessions_with_config(pool.clone(), None, settings).await;
     let line = line(&router, &user, false);
     let (first, keys) = start(&line, &user).await;
     let project = create(&first, PROJECTS, json!({"title":"Rhubarb shed"})).await;
@@ -530,7 +530,8 @@ async fn replace_interrupted(
 /// The connection breaks at every possible place, before or after the server did its part.
 async fn interrupted(pool: DbPool, is_answer_lost: bool) {
     let (_folder, files) = storage(&pool).await;
-    let (router, session, _) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
+    let (router, session, _) =
+        raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
     let line = line(&router, &session, is_answer_lost);
     let engine = start_interrupted(&line, &session).await;
     create(&engine, PROJECTS, json!({"title":"Rhubarb bed"})).await;
@@ -556,7 +557,7 @@ async fn vault_creation_and_renewal_survive_answers_that_never_arrive(pool: DbPo
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, true);
     let (first, keys) = start(&line, &user).await;
     let second = Engine::open(line.clone(), me(&user), keys.clone(), None)
@@ -639,7 +640,7 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_failed_invitation_list_does_not_block_own_encrypted_work(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
     let connection = line(&router, &user, false);
     let (engine, keys) = start(&connection, &user).await;
     create(&engine, PROJECTS, json!({"title":"Diary"})).await;
@@ -671,7 +672,7 @@ async fn a_failed_invitation_list_does_not_block_own_encrypted_work(pool: DbPool
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let (recipient, _) = start(&line(&router, &root, false), &root).await;
     let id = create(&owner, PROJECTS, json!({"title":"Beds"})).await;
@@ -717,7 +718,7 @@ async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn stale_private_upload_leaves_no_bytes_and_a_fresh_device_can_attach(pool: DbPool) {
     let (folder, storage) = storage(&pool).await;
-    let (router, user, _) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let wire = line(&router, &user, false);
     let (tab, keys) = start(&wire, &user).await;
     let project = create(&tab, PROJECTS, json!({"title":"Beds"})).await;
@@ -759,7 +760,8 @@ async fn stale_private_upload_leaves_no_bytes_and_a_fresh_device_can_attach(pool
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
-    let (router, user, root) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
+    let (router, user, root) =
+        raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
     let inside = create(&owner, PROJECTS, json!({"title":"Beds","goalId":goal})).await;
@@ -944,7 +946,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let device = line(&router, &user, false);
     let (owner, keys) = start(&device, &user).await;
     let private = create(&owner, PROJECTS, json!({"title":"Diary"})).await;
@@ -1076,7 +1078,7 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn sharing_continues_after_an_interruption(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let other = crate::register(&router, "observer", None).await;
     let line = line(&router, &user, true);
     let (owner, _) = start(&line, &user).await;

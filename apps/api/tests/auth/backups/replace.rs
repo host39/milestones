@@ -15,7 +15,7 @@ use zip::ZipArchive;
 
 use crate::backups::{ENCRYPTION_FIXTURE, IMAGE, PASSPHRASE, encrypted};
 use crate::encrypted::{Line, ask, code, create, line, me, start};
-use crate::resources::{Client, FIRST, sessions_with_storage};
+use crate::resources::{Client, FIRST, raw_sessions_with_storage};
 use crate::sealed::{DeviceFixture, Fixture};
 use crate::tasks::SECOND;
 use crate::{Reply, app_with_storage, config, data, mcp, register, request, send};
@@ -163,7 +163,7 @@ async fn api_and_mcp_text_limits_survive_export_preview_and_restore(
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn restoring_a_deleted_project_never_revives_grants(pool: DbPool) -> Result<(), BoxError> {
-    let (router, user, admin) = crate::resources::sessions(pool).await;
+    let (router, user, admin) = crate::resources::raw_sessions(pool).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let (former, _) = start(&line(&router, &admin, false), &admin).await;
     for (device, peer) in [(&owner, me(&admin).id), (&former, me(&user).id)] {
@@ -217,7 +217,7 @@ async fn replace_requires_current_full_preview_and_rolls_back_files(
 ) -> Result<(), BoxError> {
     let (root, storage) = crate::sealed::storage(&pool).await;
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
+        raw_sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let (other, _) = start(&line(&router, &admin, false), &admin).await;
     let other_project = create(&other, "/api/v1/projects", json!({"title":"Other account"})).await;
@@ -411,7 +411,7 @@ async fn replace_requires_current_full_preview_and_rolls_back_files(
 async fn replacement_clears_outgoing_shares_and_preserves_incoming_ones(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, admin) = crate::resources::sessions(pool).await;
+    let (router, user, admin) = crate::resources::raw_sessions(pool).await;
     let invited = register(&router, "observer", None).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let (editor, _) = start(&line(&router, &admin, false), &admin).await;
