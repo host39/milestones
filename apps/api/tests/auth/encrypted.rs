@@ -28,6 +28,8 @@ mod recovery;
 mod removals;
 #[path = "encrypted/targets.rs"]
 mod targets;
+#[path = "encrypted/taskies.rs"]
+mod taskies;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
