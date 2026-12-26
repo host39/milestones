@@ -10,6 +10,7 @@ import type {
   TaskDto,
 } from "@milestones/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { openPlanning } from "./fixtures/order";
 import { openDisplay } from "./fixtures/screen";
 import { test, unshared } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
@@ -1597,9 +1598,16 @@ test("an archived project stays read-only after refreshing a stale task", async 
 });
 
 test("a rejected write drops the draft before rechecking the account", async ({ page }) => {
+  let writes = 0;
   await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
-  await page.route(taskPath, (route) => route.fulfill({ status: 403 }));
-  await page.goto(view);
+  await page.route(taskPath, (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ json: { data: task }, headers: { ETag: `"${task.revision}"` } });
+    expect(route.request().method()).toBe("PATCH");
+    writes++;
+    return route.fulfill({ status: 403 });
+  });
+  await openPlanning(page, () => page.goto(view));
   await button(page, task.title).click();
   await page.getByLabel("Task title").fill("Private draft");
   const check = Promise.withResolvers<void>();
@@ -1608,12 +1616,16 @@ test("a rejected write drops the draft before rechecking the account", async ({ 
     await route.fulfill({ json: { data: user } });
   });
   await button(page, "Save Changes").click();
+  await expect(page.getByText("Checking your session…")).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText(task.title)).toHaveCount(0);
   check.resolve();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace.");
+  await expect(page.getByText(task.title)).toHaveCount(0);
   await button(page, "Try Again").click();
   await expect(button(page, task.title)).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(writes).toBe(1);
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
 });
 
