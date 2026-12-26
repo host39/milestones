@@ -28,7 +28,7 @@ fn record(owner: Uuid) -> Record {
 fn link(id: &str) -> AppLink {
     AppLink::new(
         LinkApp::Taskies,
-        "https://tasks.example.org".into(),
+        "https://tasks.example.com".into(),
         id.into(),
     )
     .unwrap()
@@ -37,7 +37,7 @@ fn link(id: &str) -> AppLink {
 fn habit() -> AppLink {
     AppLink::new(
         LinkApp::Habits,
-        "https://habits.example.org".into(),
+        "https://habits.example.com".into(),
         "habit".into(),
     )
     .unwrap()
@@ -425,7 +425,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data() -> Doma
         push.data["links"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"app":"taskies","server":"https://tasks.example.org","id":"exercise"}));
+            .push(json!({"app":"taskies","server":"https://tasks.example.com","id":"exercise"}));
         push
     };
     repo.invalid(OTHER, task, add());
@@ -999,7 +999,7 @@ fn taskies_label_links_require_the_current_pair_and_the_label_scope() -> DomainR
     assert_eq!(linked["projectId"], Value::Null);
     assert_eq!(
         linked["links"],
-        json!([{"app":"taskies","server":"https://tasks.example.org","id":"tag"}])
+        json!([{"app":"taskies","server":"https://tasks.example.com","id":"tag"}])
     );
     let fields = repo
         .store
