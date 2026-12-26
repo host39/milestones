@@ -61,6 +61,14 @@ impl Encryption {
         }
     }
 
+    pub(crate) async fn snapshot_exceeds(
+        &self,
+        owner: Uuid,
+        limit: usize,
+    ) -> milestones_core::DomainResult<bool> {
+        self.records.snapshot_exceeds(owner, limit).await
+    }
+
     pub(crate) async fn taskies_positions(
         &self,
         owner: Uuid,

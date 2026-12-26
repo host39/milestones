@@ -1,5 +1,6 @@
-//! Exercise hosted opening near the snapshot limit using real device writes.
+//! Measure a large hosted read and reject an oversized snapshot using real device writes.
 
+use std::io::Write;
 use std::ops::Range;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -89,16 +90,19 @@ async fn hosted_opening_reads_a_large_account_then_enforces_the_snapshot_limit(
         StatusCode::OK,
     );
     let (token, _) = connection(&client, "Benchmark reader", false, false, None).await;
-    projects(&engine, 0..300).await?;
-    let bytes =
-        |owner: Uuid| {
-            sqlx::query_scalar::<_, i64>(
-        "SELECT coalesce(sum(octet_length(sealed)),0) FROM sealed_records WHERE space_id=$1"
-    ).bind(owner).fetch_one(&pool)
-        };
+    const LARGE: usize = 160;
+    const MIB: i64 = 1024 * 1024;
+    projects(&engine, 0..LARGE).await?;
+    let bytes = |owner: Uuid| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(SUM(octet_length(sealed)),0) FROM sealed_records WHERE space_id=$1",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+    };
     let sealed_bytes = bytes(engine.account()).await?;
     assert!(
-        (22_000_000..28_000_000).contains(&sealed_bytes),
+        (12 * MIB..=16 * MIB).contains(&sealed_bytes),
         "{sealed_bytes}"
     );
 
@@ -128,9 +132,10 @@ async fn hosted_opening_reads_a_large_account_then_enforces_the_snapshot_limit(
     let growth = peak
         .zip(before)
         .map(|(peak, before)| peak.saturating_sub(before));
-    eprintln!(
+    writeln!(
+        std::io::stderr(),
         "Hosted read of {sealed_bytes} sealed bytes in {elapsed:?}. Process RSS in KiB before {before:?}, sampled peak {peak:?}, growth {growth:?}, after {after:?}"
-    );
+    )?;
     assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
     assert_eq!(
         opened.body["result"]["isError"], false,
@@ -143,14 +148,21 @@ async fn hosted_opening_reads_a_large_account_then_enforces_the_snapshot_limit(
     let result: Value = serde_json::from_str(text)?;
     assert_eq!(result["title"], "Known project");
 
-    projects(&engine, 300..430).await?;
-    assert!(bytes(engine.account()).await? > 32 * 1024 * 1024);
+    projects(&engine, LARGE..400).await?;
+    let oversized = bytes(engine.account()).await?;
+    assert!(oversized > 32 * MIB, "{oversized}");
+    let start = Instant::now();
     let refused = read().await;
+    writeln!(
+        std::io::stderr(),
+        "Hosted refusal of {oversized} sealed bytes in {:?}",
+        start.elapsed()
+    )?;
     assert_eq!(refused.status, StatusCode::OK, "{}", refused.body);
-    assert!(
-        refused.body["error"]["message"]
-            .as_str()
-            .is_some_and(|error| error.contains("too large to open on the server")),
+    assert_eq!(refused.body["error"]["code"], -32000, "{}", refused.body);
+    assert_eq!(
+        refused.body["error"]["message"],
+        "This account is too large to open on the server. Open it on a device.",
         "{}",
         refused.body
     );

@@ -434,6 +434,21 @@ impl PgSealedRepository {
         }
     }
 
+    /// The hosted engine loads every space the account owns, including removed records.
+    /// Count envelopes in PostgreSQL so the ciphertext never has to leave the database.
+    pub async fn snapshot_exceeds(&self, owner: Uuid, limit: usize) -> DomainResult<bool> {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(octet_length(r.kid) + octet_length(r.sealed)), 0) > $2::bigint
+             FROM sealed_records r JOIN sealed_spaces s ON s.id = r.space_id
+             WHERE s.owner_id = $1",
+        )
+        .bind(owner)
+        .bind(i64::try_from(limit).map_err(invalid)?)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
     pub async fn taskies_positions(&self, owner: Uuid) -> DomainResult<TaskiesFeed> {
         // Read the space histories and the public feed positions in one database snapshot.
         let rows =

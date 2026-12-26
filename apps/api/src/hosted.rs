@@ -26,6 +26,9 @@ use crate::routes::mcp::Mcp;
 use crate::routes::sealed;
 
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+const TOO_LARGE_CODE: &str = "HOSTED_PLANNING_TOO_LARGE";
+const TOO_LARGE_MESSAGE: &str =
+    "This account is too large to open on the server. Open it on a device.";
 const JOB_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Hosted {
@@ -127,6 +130,19 @@ impl Hosted {
                     let _keys = keys_guard;
                     runtime.block_on(async {
                         tokio::time::timeout(remaining, async {
+                            // Only check size after the provider authorizes this opening. The
+                            // response budget still covers metadata and concurrent changes.
+                            if state
+                                .encryption
+                                .snapshot_exceeds(owner, MAX_SNAPSHOT_BYTES)
+                                .await?
+                            {
+                                return Err(HttpError::Status {
+                                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                                    code: TOO_LARGE_CODE,
+                                    message: TOO_LARGE_MESSAGE,
+                                });
+                            }
                             let transport = Transport {
                                 state,
                                 auth,
@@ -243,7 +259,9 @@ impl Server for Transport {
             return Some(Reply {
                 status: 422,
                 headers: Vec::new(),
-                body: br#"{"code":"HOSTED_PLANNING_TOO_LARGE","error":"This account is too large to open on the server. Open it on a device."}"#.to_vec(),
+                body: json!({"code":TOO_LARGE_CODE, "error":TOO_LARGE_MESSAGE})
+                    .to_string()
+                    .into_bytes(),
             });
         };
         self.budget.set(budget - body.len());
