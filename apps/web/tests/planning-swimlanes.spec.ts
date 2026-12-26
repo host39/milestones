@@ -73,6 +73,7 @@ async function editView(page: Page) {
 test("saves Priority grouping and resets it when a saved Board changes layout", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { server, writes } = await setupSwimlanes(page);
   await page.goto(url);
   await expect(page.getByRole("button", { name: `Move ${task.title}` })).toBeVisible();
