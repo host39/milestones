@@ -1,0 +1,45 @@
+(strip_identity) {
+	request_header -Remote-User
+	request_header -Remote-Name
+	request_header -Remote-Email
+	request_header -Remote-Groups
+}
+
+{$AUTHELIA_ORIGIN} {
+	route {
+		import strip_identity
+		reverse_proxy authelia:9091
+	}
+}
+
+{$WEB_ORIGIN} {
+	route {
+		import strip_identity
+
+		@exchange {
+			method POST
+			path /web/api/auth/forward/session
+		}
+		handle @exchange {
+			forward_auth authelia:9091 {
+				uri /api/authz/forward-auth
+				copy_headers Remote-User Remote-Name
+			}
+			reverse_proxy api:3000
+		}
+
+		@clients path /api/* /mcp /.well-known/oauth-* /oauth/register /oauth/token /web/api/* /health /health/* /auth/android/callback
+		handle @clients {
+			reverse_proxy api:3000 {
+				flush_interval -1
+			}
+		}
+
+		handle {
+			forward_auth authelia:9091 {
+				uri /api/authz/forward-auth
+			}
+			reverse_proxy api:3000
+		}
+	}
+}

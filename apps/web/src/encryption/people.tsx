@@ -163,7 +163,7 @@ export function KeyPrompt({
   );
 }
 
-function describe({ code, count, name, target, title }: Problem) {
+function describe({ account, code, count, name, target, title }: Problem) {
   const place = target ? `a shared ${target.kind}` : "your data";
   const named = title ? `“${title}”` : place;
   switch (code) {
@@ -171,28 +171,34 @@ function describe({ code, count, name, target, title }: Problem) {
       return `${count === 1 ? "1 record" : `${count} records`} in ${place} can’t be opened with your key`;
     case "CLOSED":
       return `The key of ${place} from ${name} can’t be trusted, so it stays closed`;
+    case "SHARE_UNAVAILABLE":
+      return `Couldn’t load ${place} from ${name} (${target?.id}). Refresh to try again`;
+    case "CONTACT_UNAVAILABLE":
+      return `Couldn’t check the key for ${name}. Sharing updates for ${named} are paused. Refresh to try again`;
     case "KEY_MISSING":
       return `${name} can’t open ${place} until they turn on encryption`;
     case "KEY_NEW":
       return `Sharing with ${name} waits until you check their key`;
     case "KEY_CHANGED":
       return `The key of ${name} changed. Check it to go on sharing with them`;
+    case "MEMBER_LEFT":
+      return `${name} gave up the key of ${place}. They get it again after they open Milestones, or you can remove them there`;
     case "MEMBER_NEW":
-      return `The server says that ${name} may open ${named}, but no device of yours let them in. If you didn’t either, remove them there`;
-    case "TASKS_RECOVERED":
-      return `An interrupted deletion left ${count === 1 ? "one task" : `${count} tasks`}. Find them in the private archived project “Recovered tasks”`;
+      return `Check whether ${name} should have direct access to ${named}. If they shouldn’t, remove them there`;
     case "TASKS_ORPHANED":
-      return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Recover them before making a full backup or turning encryption off`;
+      return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Check them on another device before making a full backup or turning encryption off`;
     case "ASSIGNMENTS_PENDING":
       return `Couldn’t remove former members from ${count === 1 ? "1 task" : `${count} tasks`} in ${named}. Assignments do not grant access`;
     case "WENT_BACK":
-      return "The server’s history changed, as after a backup restore. Check your tasks, files and sharing before clearing this device’s saved records. Some changes may need manual recovery";
+      return account
+        ? "The server’s history changed, as after a backup restore. Check your tasks, files and sharing before clearing this device’s saved records. Some changes may need manual recovery"
+        : "The server returned older data or a removal this device couldn’t verify. Check for missing work before making further changes";
     case "FILE_MISSING":
       return `“${title}” is missing from the restored records. This device kept the attachment details. If you still need the file, attach the original again. Remove the missing attachment if it’s still listed`;
     case "UNFINISHED":
       if (name && target)
         return `The sharing key for ${named} hasn’t been updated. ${name} has an invalid key. Check People to remove them or refresh to try again`;
-      return "A change to who can read something isn’t finished yet. Refresh to try again";
+      return "A sharing change isn’t finished. Refresh, then check who still has access";
   }
 }
 

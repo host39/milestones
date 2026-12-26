@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use rsauth::vault::{
     Envelope, Familiarity, Group, GroupState, Header, Identity, Keys, PublicKey, RetiredKey,
-    Sharing, Trust, VaultError,
+    SaveSharing, Sharing, Trust, VaultError,
 };
 use uuid::Uuid;
 
@@ -15,6 +15,7 @@ use crate::server::{Api, Server};
 const RECORD: &str = "milestones/record/v1";
 pub(crate) const VAULT: &str = "/api/auth/vault";
 const SHARING: &str = "/api/auth/sharing";
+pub(crate) const ENCRYPTION_OFF: &str = "ENCRYPTION_OFF";
 pub(crate) const GROUPS: &str = "/api/auth/sharing/groups";
 
 /// Someone's key as the server gives it out, for two people to compare.
@@ -58,18 +59,30 @@ pub struct Seen {
     pub settled: Option<String>,
 }
 
-/// The highest revision of the trust, and the sharing key it is of. Turning encryption off and on
-/// starts over with another one.
+/// The highest revision of the sharing state, and the vault key it was sealed with. Turning
+/// encryption off and on starts over with another one.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct SeenSharing {
-    key: String,
+    kid: String,
     revision: i64,
+}
+
+/// A sharing group of this account, as the server lists it.
+#[derive(serde::Deserialize)]
+pub(crate) struct Membership {
+    pub id: Uuid,
+    pub manager: bool,
+    /// `false` while it is an invitation.
+    pub accepted: bool,
 }
 
 /// The current key of the vault and the ones it replaced.
 pub(crate) struct Ring {
     pub current: Keys,
     past: HashMap<String, Keys>,
+    /// The first key of this encryption. Replacing the key keeps it, turning encryption off and on
+    /// does not.
+    origin: String,
 }
 
 impl Ring {
@@ -89,7 +102,11 @@ impl Ring {
             past.insert(end.kid.clone(), keys.clone());
             next = keys;
         }
-        Ok(Self { current, past })
+        Ok(Self {
+            current,
+            past,
+            origin: next.kid().to_string(),
+        })
     }
 
     /// Makes `keys` current. The key before it still opens the records it sealed.
@@ -102,6 +119,10 @@ impl Ring {
     /// a lost device, cannot make records that this device believes.
     pub fn retire(&mut self) {
         self.past.clear();
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
     }
 
     pub fn key(&self, kid: &str) -> Result<&Keys, VaultError> {
@@ -135,8 +156,9 @@ impl Circle {
         })
     }
 
-    /// Makes the sharing key the first time, and moves it under the current key after a
-    /// replacement. `seen` is what this device knows of it.
+    /// Makes the sharing key the first time. Only the current key opens it: whoever has a replaced
+    /// one, such as the finder of a lost device, could have sealed another. `seen` is what this
+    /// device knows of it.
     pub async fn open<S: Server>(
         api: &Api<'_, S>,
         ring: &Ring,
@@ -144,6 +166,8 @@ impl Circle {
         seen: Option<&SeenSharing>,
     ) -> Result<Self, Fault> {
         let name = account.to_string();
+        // Encryption that was turned off and on again starts over.
+        let seen = seen.filter(|seen| ring.key(&seen.kid).is_ok());
         let Some(stored) = api.find::<Sharing>(SHARING.to_owned()).await? else {
             if seen.is_some() {
                 // The server lost it, or hides whom the person accepted.
@@ -153,30 +177,32 @@ impl Circle {
             circle.store(api, ring).await?;
             return Ok(circle);
         };
-        let key = stored.public_key.fingerprint(&name)?;
-        let is_current = stored.kid == ring.current.kid().to_string();
-        let seen = match seen {
-            Some(seen) if seen.key == key => seen.revision,
-            // Encryption that starts over has a new key for everything. Only whoever has a
-            // replaced one would put another sharing key under it.
-            Some(_) if !is_current => return Err(VaultError::Rollback.into()),
-            _ => 0,
-        };
-        let (identity, trust) = stored.open(ring.key(&stored.kid)?, &name, seen)?;
-        let mut circle = Self {
+        let revision = seen.map_or(0, |seen| seen.revision);
+        let (identity, trust) = stored.open(&ring.current, &name, revision)?;
+        Ok(Self {
             identity,
             saved: trust.clone(),
             trust,
             revision: stored.revision,
-        };
-        if !is_current {
-            circle.store(api, ring).await?;
-        }
-        Ok(circle)
+        })
     }
 
-    /// Saves all of it under the current key.
-    pub async fn store<S: Server>(&mut self, api: &Api<'_, S>, ring: &Ring) -> Result<(), Fault> {
+    /// The circle with a new sharing key, and the state that the rotation to `keys` carries.
+    /// Shared goals and projects still open, because the trust keeps the earlier key.
+    pub fn renew(&self, keys: &Keys) -> Result<(Self, SaveSharing), VaultError> {
+        let mut trust = self.trust.clone();
+        let identity = trust.replace(&mut random, &self.identity)?;
+        let state = identity.save(&mut random, keys, &trust, self.revision)?;
+        let circle = Self {
+            identity,
+            saved: trust.clone(),
+            trust,
+            revision: self.revision + 1,
+        };
+        Ok((circle, state))
+    }
+
+    async fn store<S: Server>(&mut self, api: &Api<'_, S>, ring: &Ring) -> Result<(), Fault> {
         let body = self
             .identity
             .save(&mut random, &ring.current, &self.trust, self.revision)?;
@@ -188,15 +214,11 @@ impl Circle {
         Ok(())
     }
 
-    pub fn fingerprint(&self) -> Result<String, VaultError> {
-        self.identity.public().fingerprint(self.identity.account())
-    }
-
-    pub fn seen(&self) -> Result<SeenSharing, VaultError> {
-        Ok(SeenSharing {
-            key: self.fingerprint()?,
+    pub fn seen(&self, ring: &Ring) -> SeenSharing {
+        SeenSharing {
+            kid: ring.current.kid().to_string(),
             revision: self.revision,
-        })
+        }
     }
 
     /// After a conflict, [`Circle::open`] again and repeat what changed the trust.
@@ -238,6 +260,32 @@ impl Circle {
         group: Uuid,
         owner: Uuid,
     ) -> Result<Group, Fault> {
+        let (opened, trust) = self.checked_group(api, group, owner).await?;
+        self.trust = trust;
+        Ok(opened)
+    }
+
+    /// A preview cannot add a group to this account's saved trust. Keep advancing
+    /// existing history, including for a group the account is invited back to.
+    pub(crate) async fn preview_group<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        group: Uuid,
+        owner: Uuid,
+    ) -> Result<Group, Fault> {
+        let (opened, trust) = self.checked_group(api, group, owner).await?;
+        if self.trust.epoch(&group.to_string()).is_some() {
+            self.trust = trust;
+        }
+        Ok(opened)
+    }
+
+    async fn checked_group<S: Server>(
+        &self,
+        api: &Api<'_, S>,
+        group: Uuid,
+        owner: Uuid,
+    ) -> Result<(Group, Trust), Fault> {
         let group = group.to_string();
         let from = self
             .trust
@@ -257,9 +305,19 @@ impl Circle {
         if managers != HashSet::from([owner.to_string().as_str()]) {
             return Err(VaultError::Seal.into());
         }
-        self.trust = trust;
-        Ok(opened)
+        Ok((opened, trust))
     }
+}
+
+/// Reads the vault. A server that has none may hide it, or show an end of encryption that it once
+/// refused, so only the person can say that encryption is off.
+pub(crate) async fn read_header<S: Server>(api: &Api<'_, S>) -> Result<Header, Fault> {
+    api.find(VAULT.to_owned()).await?.ok_or_else(|| {
+        Fault::rule(
+            "The server says that encryption is off. Confirm it before you continue.",
+            ENCRYPTION_OFF,
+        )
+    })
 }
 
 /// Reads the vault and checks that `keys` open it. `seen` is the highest epoch this device knows.
@@ -268,7 +326,7 @@ pub(crate) async fn unlock<S: Server>(
     keys: Keys,
     seen: Option<i64>,
 ) -> Result<(Ring, Header), Fault> {
-    let header: Header = api.get(VAULT).await?;
+    let header = read_header(api).await?;
     keys.verify(&header, seen)?;
     let retired: Vec<RetiredKey> = api.list(format!("{VAULT}/retired")).await?;
     Ok((Ring::new(keys, &retired)?, header))

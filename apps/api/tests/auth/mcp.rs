@@ -1,6 +1,8 @@
 #[path = "mcp/undo.rs"]
 mod undo;
 
+use std::io::Cursor;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
@@ -19,7 +21,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::backups::run_export;
+use crate::backups::{export, preview, run_export};
 use crate::resources::Client;
 use crate::sealed::storage;
 use crate::{Reply, app_with_storage, config, data, read, register, request, send, unauthorized};
@@ -215,6 +217,7 @@ pub(crate) async fn call(
 pub(crate) async fn tokens(pool: &DbPool, setup: &str, enabled: bool) -> RsAuth {
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .public_url(crate::SERVER)
         .setup_token(setup)
         .opaque_setup(generate_setup())
         .encryption(EncryptionConfig::new(encryption_key.expose()).unwrap())
@@ -613,13 +616,21 @@ async fn paused_connections_keep_their_limits_and_disconnected_tokens_stay_revok
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_change_is_undone_once_by_its_client_or_by_the_account(pool: DbPool) {
+async fn a_change_is_undone_once_by_its_client_or_by_the_account(
+    pool: DbPool,
+) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await.unwrap();
     let setup = RandomTokens.issue().0;
     let auth = tokens(&pool, setup.expose(), true).await;
-    let (_folder, files) = storage(&pool).await;
-    let app = app_with_storage(pool.clone(), &auth, Some((files, 1 << 21)), config());
+    let (folder, files) = storage(&pool).await;
+    let app = app_with_storage(
+        pool.clone(),
+        &auth,
+        Some((files.clone(), 1 << 21)),
+        config(),
+    );
     let root = register(&app, "root", Some(setup.expose())).await;
+    let owner = crate::sharing::account(&root).parse()?;
     let user = register(&app, "gardener", None).await;
     let stranger = Client {
         router: &app,
@@ -702,6 +713,18 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(pool: DbPool) {
     let again = root.write("POST", &path, None, json!({})).await;
     assert_eq!(again.body["code"], "CANNOT_UNDO");
 
+    let archive = export(&pool, &files, &root, json!({})).await?;
+    let preview = preview(&root, &archive).await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    for collection in ["projects", "tasks", "attachments"] {
+        assert_eq!(preview.body["data"][collection], 1);
+    }
+    let (_, plan) = milestones_backup::merge::plan(Cursor::new(archive), owner, |_, _| Ok(None))
+        .expect("published MCP changes should pass restore validation");
+    assert_eq!(plan.data().projects[0].fields().title, "Launch");
+    assert_eq!(plan.data().work[0].1.fields().title, "Notes");
+    assert_eq!(plan.data().attachments[0].1.byte_size(), text.len() as u64);
+
     // A change that failed to undo can be tried again.
     settings(&root, on(true)).await;
     let third = rename("Third").await;
@@ -719,6 +742,8 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(pool: DbPool) {
     assert_eq!(entry(&second)["canUndo"], false);
     assert!(entry(&second)["undoneAt"].is_string());
     assert_eq!(entry(&third)["canUndo"], true);
+    tokio::fs::remove_dir_all(folder).await?;
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]

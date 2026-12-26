@@ -22,6 +22,7 @@ use crate::sync::{SEALED, Upload};
 
 /// A device keeps the whole archive in memory, once as it is and once encrypted.
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_INPUT_BYTES: u64 = MAX_BYTES + 1024 * 1024;
 
 /// What goes into a backup.
 #[derive(Clone, Debug)]
@@ -100,10 +101,16 @@ fn changed() -> Fault {
     )
 }
 
-fn open(file: Vec<u8>, password: Option<String>) -> Result<Vec<u8>, Fault> {
-    if file.len() as u64 > MAX_BYTES + 1024 * 1024 {
+/// Checks a local backup file's size before loading it. Allow for password protection overhead.
+pub fn check_backup_size(size: u64) -> Result<(), Fault> {
+    if size > MAX_INPUT_BYTES {
         return Err(too_large());
     }
+    Ok(())
+}
+
+fn open(file: Vec<u8>, password: Option<String>) -> Result<Vec<u8>, Fault> {
+    check_backup_size(file.len() as u64)?;
     let Some(password) = password else {
         return Ok(file);
     };
@@ -184,7 +191,9 @@ impl<S: Server> Engine<S> {
         let mut rows = backup.rows;
         let attachments = rows.remove("attachments").unwrap_or_default();
         let mut writer = Writer::new(Cursor::new(Vec::with_capacity(size as usize)));
-        for (kind, id) in state.backup_omissions() {
+        let mut omissions = backup.omissions;
+        omissions.extend(state.backup_omissions());
+        for (kind, id) in omissions {
             writer.omit(kind, id);
         }
         for (item, row) in backup.files.iter().zip(attachments) {
@@ -273,7 +282,7 @@ impl<S: Server> Engine<S> {
         }
         let files = self.upload_files(&state, &archive, &plan).await?;
         let is_first = Cell::new(true);
-        self.commit_in(&mut state, Upload::Whole, async || {
+        self.commit_in(&mut state, Upload::Whole, async |_| {
             // Another device was faster, and the person has not seen what it did.
             if !is_first.replace(false) && replacement.is_some() {
                 return Err(changed());
@@ -316,8 +325,15 @@ impl State {
 mod tests {
     use std::iter::repeat_n;
 
-    use crate::backup::{MAX_BYTES, export_size};
+    use crate::backup::{MAX_BYTES, MAX_INPUT_BYTES, check_backup_size, export_size};
     use crate::fault::Fault;
+
+    #[test]
+    fn backup_input_limit_includes_envelope_overhead() {
+        assert!(check_backup_size(MAX_INPUT_BYTES).is_ok());
+        let error = check_backup_size(MAX_INPUT_BYTES + 1).unwrap_err();
+        assert_eq!(error.code(), "BACKUP_TOO_LARGE");
+    }
 
     #[test]
     fn export_checks_selected_rows_and_file_counts_before_reading_the_files() {

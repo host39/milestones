@@ -84,6 +84,20 @@ impl<V: Clone> Table<V> {
         restore(&mut self.rows, std::mem::take(&mut self.pending));
     }
 
+    /// The rows that the write in progress touched.
+    pub fn touched(&self) -> Vec<Uuid> {
+        self.undo.keys().copied().collect()
+    }
+
+    /// Whether anything other than what `same` ignores changed since the last upload.
+    pub fn differs(&self, id: Uuid, same: impl Fn(&V, &V) -> bool) -> bool {
+        match (self.pending.get(&id), self.rows.get(&id)) {
+            (Some(Some(before)), Some(now)) => !same(before, now),
+            (Some(None), None) | (None, _) => false,
+            _ => true,
+        }
+    }
+
     /// Stores what the server has, which is nothing to upload.
     pub fn load(&mut self, id: Uuid, row: Option<V>) {
         match row {

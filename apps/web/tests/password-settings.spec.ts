@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 import { setup } from "./fixtures/order";
+import { bound } from "./fixtures/server";
 import { test } from "./fixtures/test";
 
 const endpoint = "/web/api/auth/opaque/password";
@@ -25,12 +26,16 @@ test("requires a recent factor and changes the password without sending it from 
   let loginState: string;
   let records = 0;
   await setup(page);
+  await page.addInitScript(() =>
+    localStorage.setItem(`milestones.device:${location.origin}:casey`, "known-device")
+  );
   await page.route(`**${endpoint}/start`, (route) => {
     const request = route.request();
     expect(request.headers()["x-milestones-owner"]).toBe(owner);
     expect(request.headers()["x-milestones-csrf"]).toBe("1");
     expect(request.headers().authorization).toBeUndefined();
-    const { credentialRequest, registrationRequest } = request.postDataJSON();
+    const { credentialRequest, registrationRequest, device } = request.postDataJSON();
+    expect(device).toBe("known-device");
     expect(request.postData()).not.toContain(current);
     expect(request.postData()).not.toContain(replacement);
     if (stepUp) {
@@ -55,24 +60,24 @@ test("requires a recent factor and changes the password without sending it from 
       },
     });
   });
-  await page.route(`**${endpoint}/finish`, (route) => {
+  await page.route(`**${endpoint}/finish`, async (route) => {
     const request = route.request();
     expect(request.headers()["x-milestones-owner"]).toBe(owner);
     expect(request.headers()["x-milestones-csrf"]).toBe("1");
     expect(request.headers().authorization).toBeUndefined();
-    const { change, credentialFinalization, registrationRecord } = request.postDataJSON();
+    const { change, credentialFinalization, registrationRecord, serverProof } =
+      request.postDataJSON();
     expect(change).toBe("disposable-account-bound-change");
     expect(request.postData()).not.toContain(current);
     expect(request.postData()).not.toContain(replacement);
-    expect(
-      server.finishLogin({
-        serverLoginState: loginState,
-        finishLoginRequest: credentialFinalization,
-      }).sessionKey
-    ).toBeTruthy();
+    const { sessionKey } = server.finishLogin({
+      serverLoginState: loginState,
+      finishLoginRequest: credentialFinalization,
+    });
+    expect(serverProof).toBe(bound(new URL(page.url()).origin, sessionKey));
     expect(registrationRecord).not.toBe(stored);
     records += 1;
-    return route.fulfill({ status: 204 });
+    return route.fulfill({ json: { data: { passkeysEnded: 0 } } });
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");

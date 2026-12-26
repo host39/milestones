@@ -43,6 +43,7 @@ use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::attachments::upload;
+pub(crate) use crate::backups::merge::{export, preview};
 use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{PASSWORD, data, request, send, unauthorized};
@@ -575,6 +576,7 @@ async fn wait_for_export(
         .ports(Fakes::new().ports())
         .config(
             AuthConfig::builder()
+                .public_url(crate::SERVER)
                 .opaque_setup(Fakes::SETUP)
                 .setup_token("test-only-setup-token")
                 .build()?,

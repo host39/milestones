@@ -5,6 +5,7 @@
  * records that the device keeps. Errors have a code as their `name`.
  */
 import init, {
+  checkBackupSize,
   confirmOptions as confirmWithOptions,
   createOptions as createWithOptions,
   Device as Engine,
@@ -12,9 +13,16 @@ import init, {
   unlockOptions as unlockWithOptions,
 } from "#pkg/milestones_wasm.js";
 
-export { newRecoveryKey };
+export { checkBackupSize, newRecoveryKey };
 
 export type Account = { id: string; name: string; username: string };
+export type RetainedGoalAttachment = {
+  id: string;
+  fileName: string;
+  revision: string;
+  history: string;
+};
+type Download = [string, string, Uint8Array<ArrayBuffer>];
 
 /** `[status, headers, body]`. */
 export type Answer = [number, string, Uint8Array<ArrayBuffer>];
@@ -87,12 +95,14 @@ export type Problem = {
   code:
     | "UNREADABLE"
     | "CLOSED"
+    | "SHARE_UNAVAILABLE"
+    | "CONTACT_UNAVAILABLE"
     | "KEY_NEW"
     | "KEY_CHANGED"
     | "KEY_MISSING"
     | "MEMBER_NEW"
+    | "MEMBER_LEFT"
     | "UNFINISHED"
-    | "TASKS_RECOVERED"
     | "TASKS_ORPHANED"
     | "ASSIGNMENTS_PENDING"
     | "FILE_MISSING"
@@ -201,7 +211,19 @@ export class Device {
   /** `[name, type, bytes]`. */
   download(path: string) {
     const file = this.#engine.download(path);
-    return file as Promise<unknown> as Promise<[string, string, Uint8Array<ArrayBuffer>]>;
+    return file as Promise<unknown> as Promise<Download>;
+  }
+
+  async retainedGoalAttachments(): Promise<RetainedGoalAttachment[]> {
+    return JSON.parse(await this.#engine.retainedGoalAttachments());
+  }
+
+  downloadRetainedGoalAttachment(id: string) {
+    return this.#engine.downloadRetainedGoalAttachment(id) as Promise<unknown> as Promise<Download>;
+  }
+
+  removeRetainedGoalAttachment(file: RetainedGoalAttachment) {
+    return this.#engine.removeRetainedGoalAttachment(file.id, file.revision, file.history);
   }
 
   /** An archive, encrypted if there is a password. */

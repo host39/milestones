@@ -1,7 +1,7 @@
 //! What the server's own tests cannot reach: daily upkeep, uploads that fail, and speed.
 //! `scripts/test-device.sh` runs the API's planning tests against the same store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -531,10 +531,24 @@ async fn catching_up_adds_cycles_and_one_progress_sample_a_day() {
         )
         .await;
 
+    let healthy = device.project().await;
+    let id = device.get(&project).await.id().parse().expect("project ID");
+    device.store.confirm();
+    device
+        .store
+        .catch_up(OWNER, now, &HashSet::from([id]))
+        .expect("catch up the healthy project");
+    assert_eq!(device.store.changed().len(), 1);
+    assert_eq!(device.get(&calendar).await.body["total"], 1);
+    let history = device.get(&format!("{project}/progress-history")).await;
+    assert_eq!(history.body["data"], json!([]));
+    let history = device.get(&format!("{healthy}/progress-history")).await;
+    assert_eq!(history.body["data"].as_array().map(Vec::len), Some(1));
+
     for _ in 0..2 {
         device
             .store
-            .catch_up(OWNER, Timestamp::now())
+            .catch_up(OWNER, Timestamp::now(), &HashSet::new())
             .expect("catch up");
     }
     assert_eq!(device.get(&calendar).await.body["total"], 2);
@@ -863,4 +877,46 @@ async fn a_valid_backup_from_a_fast_device_can_be_restored_and_edited() {
     let deleted: Value = serde_json::from_str(&backup.rows["tombstones"][0]).expect("row");
     assert_eq!(deleted["updatedAt"], at.as_microsecond());
     assert_eq!(deleted["deletedAt"], at.as_microsecond());
+}
+
+#[tokio::test]
+async fn work_changes_only_the_progress_of_its_project() {
+    let device = Device::new();
+    let project = device.project().await;
+    let tasks = format!("{project}/tasks");
+    let kinds = |device: &Device| -> Vec<&str> {
+        let changes = device.store.pending().expect("changes");
+        changes.iter().map(|change| change.kind).collect()
+    };
+    let has = |device: &Device, kind| kinds(device).contains(&kind);
+    assert!(has(&device, "project") && has(&device, "progress"));
+    let first = device.store.pending().expect("changes");
+    device.store.confirm();
+
+    let task = json!({"title":"Plant beans"});
+    device.add(Some(&project), &tasks, task).await;
+    assert!(!has(&device, "project") && has(&device, "progress"));
+    let second = device.store.pending().expect("changes");
+    device.store.confirm();
+    device
+        .change("PATCH", &project, json!({"title":"Orchard"}))
+        .await;
+    assert!(has(&device, "project") && has(&device, "progress"));
+    device.store.revert();
+
+    // Another device gets the same project, whichever record it reads first.
+    let mut rows = first;
+    rows.retain(|row| row.kind != "progress");
+    rows.extend(second);
+    let expected = device.get(&project).await;
+    for _ in 0..2 {
+        let other = Device::new();
+        let read = rows
+            .iter()
+            .map(|row| (row.kind, row.id, row.content.as_deref()));
+        other.store.load(read).expect("load");
+        assert_eq!(other.get(&project).await.body, expected.body);
+        assert_eq!(kinds(&other), Vec::<&str>::new());
+        rows.reverse();
+    }
 }

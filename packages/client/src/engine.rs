@@ -8,7 +8,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, Method, Request, Uri};
 use futures_util::lock::{Mutex, MutexGuard};
 use jiff::Timestamp;
-use milestones_contracts::EncryptionDto;
+use milestones_contracts::{EncryptionDto, SharedKindDto};
 use milestones_device::{ObservedOptions, Store, planning};
 use milestones_middleware::{Caller, People};
 use milestones_planning::Planning;
@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, KeyCheck, Seen, VAULT, unlock};
+use crate::keys::{Circle, KeyCheck, Seen, VAULT, read_header, unlock};
 use crate::problem::Problem;
 use crate::server::{Api, Call, Payload, Reply, Server};
 use crate::share::Action;
@@ -57,12 +57,12 @@ impl<S: Server> Engine<S> {
         let api = Api(&server);
         let seen = seen.unwrap_or_default();
         let (mut ring, header) = unlock(&api, keys, Some(seen.epoch)).await?;
+        server.bind_cache(ring.origin());
         let settled = seen.settled.filter(|kid| *kid == header.kid);
         if settled.is_some() {
             ring.retire();
         }
         let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref()).await?;
-        server.bind_cache(&circle.fingerprint()?);
         let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
         let (router, _) = milestones_planning::router()
@@ -106,7 +106,7 @@ impl<S: Server> Engine<S> {
     }
 
     /// Keep this after every synchronization and pass it to the next [`Engine::open`].
-    pub async fn seen(&self) -> Result<Seen, Fault> {
+    pub async fn seen(&self) -> Seen {
         self.lock().await.seen()
     }
 
@@ -115,33 +115,34 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         state.reseal(&self.api(), &self.store).await?;
-        self.commit(&mut state, async || {
-            Ok(self.store.catch_up(self.account, Timestamp::now())?)
-        })
-        .await?;
-        if state.spaces.len() == 1
-            && !state.went_back
-            && state.closed.is_empty()
-            && !state.has_unreadable()
-        {
-            // A refused repair must never prevent an account from opening.
-            let repair = self
-                .commit(&mut state, async || {
-                    Ok(self.store.recover_tasks(self.account, Timestamp::now())?)
-                })
-                .await;
-            match repair {
-                Ok(count) => state.recovered = count,
-                Err(error) => tracing::warn!(code = error.code(), "client.recovery.deferred"),
+        let upkeep = self.commit_in(&mut state, Upload::Action, async |state| {
+            // Daily upkeep writes project records. Recheck paused projects on every retry.
+            let paused = state
+                .spaces
+                .values()
+                .filter(|held| held.sharing_pending && held.info.owner.id == self.account)
+                .filter_map(|held| held.info.target)
+                .filter(|target| target.kind == SharedKindDto::Project)
+                .map(|target| target.id)
+                .collect();
+            Ok(self
+                .store
+                .catch_up(self.account, Timestamp::now(), &paused)?)
+        });
+        match upkeep.await {
+            Err(fault) if fault.is_refusal() => {
+                tracing::warn!(code = fault.code(), "client.upkeep.refused");
+                self.update(&mut state).await
             }
+            result => result.map(drop),
         }
-        Ok(())
     }
 
     /// Reads what other devices and people changed.
     pub async fn sync(&self) -> Result<(), Fault> {
         let mut state = self.lock().await;
         state.strangers.clear();
+        state.left.clear();
         self.update(&mut state).await
     }
 
@@ -171,6 +172,7 @@ impl<S: Server> Engine<S> {
         let api = self.api();
         state.refresh_keys(&api).await?;
         state.pull(&api, &self.store).await?;
+        state.finish_removals(&api, &self.store).await?;
         state.send_again(&api, &self.store).await?;
         if state.settle(&api, &self.store).await? {
             return Ok(true);
@@ -181,7 +183,7 @@ impl<S: Server> Engine<S> {
             && state.unreadable().next().is_none()
             && self.store.reconcile_crossed_edits(self.account, observed)?
         {
-            state.push(&api, &self.store, Upload::Whole).await?;
+            state.push_apart(&api, &self.store, Upload::Whole).await?;
         }
         Ok(false)
     }
@@ -198,20 +200,21 @@ impl<S: Server> Engine<S> {
         state: &mut State,
         change: impl AsyncFn() -> Result<T, Fault>,
     ) -> Result<T, Fault> {
-        self.commit_in(state, Upload::Action, change).await
+        self.commit_in(state, Upload::Action, async |_| change().await)
+            .await
     }
 
     pub(crate) async fn commit_in<T>(
         &self,
         state: &mut State,
         upload: Upload,
-        change: impl AsyncFn() -> Result<T, Fault>,
+        change: impl AsyncFn(&State) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         for attempt in 1.. {
             if state.behind {
                 self.update(state).await?;
             }
-            let result = match change().await {
+            let result = match change(state).await {
                 Ok(done) => state
                     .push(&self.api(), &self.store, upload)
                     .await
@@ -238,7 +241,7 @@ impl<S: Server> Engine<S> {
     }
 
     /// The change itself is saved. What sharing needs after it is repeated later if it fails now.
-    async fn follow_up(&self, state: &mut State) {
+    pub(crate) async fn follow_up(&self, state: &mut State) {
         let result = match state.settle(&self.api(), &self.store).await {
             Ok(false) => return,
             Ok(true) => self.update(state).await,
@@ -253,7 +256,7 @@ impl<S: Server> Engine<S> {
         };
         if let Err(fault) = result {
             tracing::warn!(code = fault.code(), "client.sharing.unfinished");
-            state.waiting.push(Problem::unfinished());
+            state.note_unfinished();
         }
     }
 
@@ -358,7 +361,7 @@ impl<S: Server> Engine<S> {
         // It is done. When the rest fails, the next synchronization repeats it.
         if let Err(fault) = self.update(state).await {
             tracing::warn!(code = fault.code(), "client.sharing.unfinished");
-            state.waiting.push(Problem::unfinished());
+            state.note_unfinished();
         }
         Ok(())
     }
@@ -398,7 +401,6 @@ impl<S: Server> Engine<S> {
             .unreadable()
             .map(|(space, count)| Problem::unreadable(space, count));
         unreadable
-            .chain(Problem::tasks("TASKS_RECOVERED", state.recovered))
             .chain(Problem::tasks(
                 "TASKS_ORPHANED",
                 self.store.orphaned_tasks(self.account),
@@ -412,6 +414,7 @@ impl<S: Server> Engine<S> {
             .chain(state.closed.iter().cloned())
             .chain(state.invitation_problems.iter().cloned())
             .chain(state.waiting.iter().cloned())
+            .chain(state.changed_owners())
             .collect()
     }
 
@@ -448,7 +451,10 @@ impl<S: Server> Engine<S> {
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
-        state.admit(target, account)?;
+        if let Err(fault) = state.admit(&self.api(), &self.store, target, account).await {
+            self.undo(&mut state, &fault);
+            return Err(fault);
+        }
         self.update(&mut state).await
     }
 
@@ -459,7 +465,7 @@ impl<S: Server> Engine<S> {
     }
 
     pub(crate) async fn read_vault(&self, state: &mut State) -> Result<Header, Fault> {
-        let header: Header = self.api().get(VAULT).await?;
+        let header = read_header(&self.api()).await?;
         state.ring.current.verify(&header, Some(state.epoch))?;
         state.epoch = header.epoch;
         Ok(header)

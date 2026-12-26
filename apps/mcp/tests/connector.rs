@@ -72,9 +72,14 @@ impl World {
     async fn new(pool: DbPool) -> Self {
         migrate::prepare(&pool, true).await.expect("migrate");
         let (setup, key) = (RandomTokens.issue().0, RandomTokens.issue().0);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
         let config = AuthConfig::builder()
             .setup_token(setup.expose())
             .opaque_setup(opaque::generate_setup())
+            .public_url(&url)
             .encryption(EncryptionConfig::new(key.expose()).expect("key"))
             .access_tokens(true)
             .vault(true)
@@ -99,10 +104,6 @@ impl World {
             auth: auth.build().await.expect("provider"),
             attachments: Some(Arc::new(files.expect("storage"))),
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("port");
-        let url = format!("http://{}", listener.local_addr().expect("address"));
         tokio::spawn(async move { axum::serve(listener, app).await });
 
         let http = Http::new(&url, None).expect("server");
@@ -444,6 +445,8 @@ async fn a_server_cannot_pass_an_encrypted_account_off_as_plain(pool: DbPool) {
     }
     // Also after signing out, and however the name is typed.
     world.run("logout", &[]).await.expect("signs out");
+    let device = world.location().device(&world.url, "Gardener");
+    assert!(device.is_some(), "strangers cannot lock this computer out");
     let line = format!("login --server {}/ --username Gardener", world.url);
     let refused = world.run(&line, &[PASSWORD]).await;
     assert!(matches!(refused, Err(Error::NotEncrypted)));

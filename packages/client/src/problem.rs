@@ -7,12 +7,15 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
     /// `UNREADABLE`: records that do not open. `CLOSED`: a shared goal or project whose key cannot
-    /// be trusted. `KEY_NEW`, `KEY_CHANGED` and `KEY_MISSING`: an account that waits for the shared
+    /// be trusted. `SHARE_UNAVAILABLE`: a guest space waiting for another read.
+    /// `CONTACT_UNAVAILABLE`: the owner needs to retry a member's key lookup.
+    /// `KEY_NEW`, `KEY_CHANGED` and `KEY_MISSING`: an account that waits for the shared
     /// key until its own key is accepted, or until it turns on encryption. `MEMBER_NEW`: the server
-    /// says that an account is in something, and no device of the owner let it in. `UNFINISHED`: a
+    /// says that an account is in something, and no device of the owner let it in. `MEMBER_LEFT`: an
+    /// account that left and gets the key again once its own device asks for it. `UNFINISHED`: a
     /// change of who can read something, which the next synchronization repeats.
     /// `ASSIGNMENTS_PENDING`: departed people still listed on tasks. `WENT_BACK`: the
-    /// server served older records than before.
+    /// server served older records than before or an unverified removal.
     pub code: &'static str,
     pub target: Option<SpaceTargetDto>,
     pub account: Option<Uuid>,
@@ -32,6 +35,15 @@ impl Problem {
             name: None,
             title: None,
             count,
+        }
+    }
+
+    pub(crate) fn unavailable(space: &SpaceDto) -> Self {
+        Self {
+            target: space.target,
+            account: Some(space.owner.id),
+            name: Some(space.owner.name.clone()),
+            ..Self::plain("SHARE_UNAVAILABLE")
         }
     }
 

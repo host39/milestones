@@ -17,7 +17,7 @@ use milestones_database::{DbPool, operations::migrate, repositories::lock_creden
 use milestones_middleware::REQUEST_ID_HEADER;
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
-use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url};
+use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url, bind_to_server};
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::oneshot;
@@ -28,7 +28,7 @@ use crate::{
 };
 
 const OWNER: &str = "X-Milestones-Owner";
-const SITE: &str = "https://app.example.org:8443";
+const SITE: &str = crate::SERVER;
 const CSRF: &str = "x-milestones-csrf";
 const PROFILE: &str = "/web/api/auth/me";
 const LOGOUT: &str = "/web/api/auth/logout";
@@ -56,6 +56,7 @@ pub fn unreachable() -> DbPool {
 async fn browser_on(db: DbPool, mfa: bool) -> (Router, String, Arc<MemoryStore>) {
     let setup = RandomTokens.issue().0;
     let mut builder = AuthConfig::builder()
+        .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP);
     if mfa {
@@ -107,6 +108,13 @@ async fn empty(router: &Router, builder: Builder) -> Reply {
     send(router, builder.body(Body::empty()).expect("request")).await
 }
 
+/// The proof of a client that signs in at [`SITE`]. The fake protocol derives its session key
+/// from the password.
+fn server_proof(password: &str) -> String {
+    let key = [b"session:", password.as_bytes()].concat();
+    bind_to_server(SITE, &base64url::encode(&key))
+}
+
 fn password_start() -> Value {
     json!({
         "credentialRequest": base64url::encode(&FakeOpaque::request()),
@@ -118,6 +126,7 @@ fn password_finish(start: &Reply, current: &str, password: &str) -> Value {
     json!({
         "change": data(&start.body, "change"),
         "credentialFinalization": base64url::encode(&FakeOpaque::finalization(current)),
+        "serverProof": server_proof(current),
         "registrationRecord": base64url::encode(&FakeOpaque::upload(password)),
     })
 }
@@ -176,6 +185,7 @@ async fn browser_password_requires_two_connections_for_a_vault_enabled_server() 
             .expect("one-connection pool");
         let setup = RandomTokens.issue().0;
         let settings = AuthConfig::builder()
+            .public_url(SITE)
             .setup_token(setup.expose())
             .opaque_setup(Fakes::SETUP)
             .vault(true)
@@ -275,6 +285,7 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     let fakes = Fakes::new();
     let setup = RandomTokens.issue().0;
     let settings = AuthConfig::builder()
+        .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
         .vault(true)
@@ -310,7 +321,7 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     )
     .await;
     let reply = submit(&router, password([PASSWORD_FINISH, DEVICE_FINISH]), proof).await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert!(!reply.headers.contains_key(SET_COOKIE));
     assert_eq!(
         empty(&router, request("GET", PROFILE).header(COOKIE, cookie))
@@ -611,6 +622,7 @@ async fn native_and_browser_setup_share_the_provider_rate_limit() {
         .clock
         .set("2026-03-01T12:00:00Z".parse().expect("start time"));
     let config = AuthConfig::builder()
+        .public_url(SITE)
         .setup_token("test-only-setup-token")
         .opaque_setup(Fakes::SETUP)
         .trusted_proxies(vec!["10.0.0.1".parse().expect("trusted proxy address")])
@@ -721,7 +733,8 @@ async fn opaque(router: &Router, password: &str, start: Builder, finish: Builder
         finish,
         json!({
             "login": data(&start.body, "login"),
-            "credentialFinalization": base64url::encode(&FakeOpaque::finalization(password))
+            "credentialFinalization": base64url::encode(&FakeOpaque::finalization(password)),
+            "serverProof": server_proof(password),
         }),
     )
     .await
@@ -978,7 +991,8 @@ async fn key_options(router: &Router, builder: Builder, body: Value) -> Vec<u8> 
     let reply = submit(router, builder, body).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(!reply.headers.contains_key(SET_COOKIE));
-    base64url::decode(data(&reply.body, "challenge")).expect("WebAuthn challenge")
+    base64url::decode(&bind_to_server(SITE, data(&reply.body, "challenge")))
+        .expect("WebAuthn challenge")
 }
 
 async fn register_key(router: &Router, cookie: &str, id: &[u8], mut body: Value) -> Reply {
@@ -1139,6 +1153,7 @@ async fn unknown_browser_routes_stay_private() {
 #[tokio::test]
 async fn the_browser_reaches_the_vault_and_sharing_routes() {
     let settings = AuthConfig::builder()
+        .public_url(SITE)
         .setup_token(RandomTokens.issue().0.expose())
         .opaque_setup(Fakes::SETUP)
         .vault(true);

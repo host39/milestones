@@ -2,6 +2,7 @@ import type { AppLinkDto } from "@milestones/contracts";
 import { expect } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 import { projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { bound } from "./fixtures/server";
 import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
@@ -25,7 +26,7 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   const links: AppLinkDto[] = [{ app: "habits", server: foreign, id: "another-habit" }];
   const mutations: string[] = [];
   let denied = false;
-  let encrypted = false;
+  let deviceOnly = false;
   let remoteFinished = false;
   let nextOccurrence: string | null = "2026-03-28";
   let signedOut = false;
@@ -114,7 +115,7 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   page.on("request", (request) => {
     if (request.url().startsWith(foreign)) foreignRequests.push(request.url());
   });
-  await page.route(`${apiOrigin}/**`, (route) => {
+  await page.route(`${apiOrigin}/**`, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const headers = {
@@ -143,12 +144,11 @@ test("links, reads and unlinks a habit using only the configured Habits server",
     }
     if (path === "/api/auth/opaque/login/finish") {
       const body = request.postDataJSON();
-      expect(
-        server.finishLogin({
-          serverLoginState,
-          finishLoginRequest: body.credentialFinalization,
-        }).sessionKey
-      ).toBeTruthy();
+      const { sessionKey } = server.finishLogin({
+        serverLoginState,
+        finishLoginRequest: body.credentialFinalization,
+      });
+      expect(body.serverProof).toBe(bound(apiOrigin, sessionKey));
       remoteFinished = true;
       return route.fulfill({
         headers,
@@ -182,7 +182,7 @@ test("links, reads and unlinks a habit using only the configured Habits server",
       });
     expect(path).toBe("/api/v1/habits/walk/summary");
     expect(new URL(request.url()).search).toBe("?on=2026-03-26");
-    if (encrypted) return route.fulfill({ status: 409, headers, json: {} });
+    if (deviceOnly) return route.fulfill({ status: 403, headers, json: { code: "VAULT_CLOSED" } });
     if (denied) return route.fulfill({ status: 401, headers });
     return route.fulfill({
       headers,
@@ -225,10 +225,10 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   await editor.getByText("Habits", { exact: true }).click();
   await expect(editor.getByText("7", { exact: true })).toBeVisible();
 
-  encrypted = true;
+  deviceOnly = true;
   await editor.getByRole("button", { name: "Refresh Summary" }).click();
-  await expect(editor.getByText("Encryption is on for this Habits account")).toBeVisible();
-  encrypted = false;
+  await expect(editor.getByText("This Habits account is set to Only My Devices")).toBeVisible();
+  deviceOnly = false;
   denied = true;
   await editor.getByRole("button", { name: "Refresh Summary" }).click();
   await expect(editor.getByText("Your Habits session expired. Sign in again.")).toBeVisible();

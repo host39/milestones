@@ -36,6 +36,12 @@ impl ApiContext {
         if auth_config.forward().is_some() && config.web_origin.is_none() {
             return Err("api.auth.forward.requires_web_origin".into());
         }
+        // Browsers bind each sign-in to the origin they are on.
+        if let Some(origin) = &config.web_origin
+            && origin.as_str() != auth_config.public_url()
+        {
+            return Err("api.auth.public_url.differs_from_web_origin".into());
+        }
         let oidc_issuer = auth_config.oidc().map(|config| config.issuer().to_owned());
         milestones_logger::init(LoggerOptions {
             environment: config.environment,
@@ -115,11 +121,7 @@ impl ApiContext {
 fn auth_config(env: &Env) -> Result<AuthConfig, BoxError> {
     // Without an explicit token, rsauth generates and logs one when no administrator exists.
     let mut parser = EnvParser::new(env);
-    for name in [
-        "AUTH_SETUP_TOKEN",
-        "AUTH_ENCRYPTION_KEY",
-        "AUTH_OPAQUE_SETUP",
-    ] {
+    for name in ["AUTH_SETUP_TOKEN", "AUTH_ENCRYPTION_KEY"] {
         if env.get(name).is_none() {
             parser.reject(name);
         }
@@ -138,7 +140,7 @@ mod tests {
         let error = auth_config(&env).expect_err("missing secrets");
         assert_eq!(
             error.to_string(),
-            "api.auth.env.invalid AUTH_SETUP_TOKEN, AUTH_ENCRYPTION_KEY, AUTH_OPAQUE_SETUP"
+            "api.auth.env.invalid AUTH_SETUP_TOKEN, AUTH_ENCRYPTION_KEY"
         );
     }
 
@@ -152,6 +154,7 @@ mod tests {
             ("AUTH_SETUP_TOKEN", setup.expose()),
             ("AUTH_ENCRYPTION_KEY", key.expose()),
             ("AUTH_OPAQUE_SETUP", Fakes::SETUP),
+            ("AUTH_PUBLIC_URL", "https://planner.example.com"),
             ("AUTH_METHODS", methods),
             ("AUTH_OIDC_ISSUER", issuer),
             ("AUTH_OIDC_CLIENT_ID", client_id),
@@ -175,8 +178,9 @@ mod tests {
         use rsauth::testing::FAKE_ISSUER;
         use rsauth::{AuthMethod, NewAccounts};
 
-        let password = oidc_config("password", "unused", "").expect("password only");
+        let password = oidc_config("password", "", "").expect("password only");
         assert!(password.oidc().is_none());
+        assert!(oidc_config("password", FAKE_ISSUER, "milestones").is_err());
         let methods = "password,oidc";
         assert!(oidc_config(methods, FAKE_ISSUER, "").is_err());
         assert!(oidc_config(methods, "invalid", "milestones").is_err());

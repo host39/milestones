@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{Error, Result};
 
 const SERVICE: &str = "milestones-mcp";
+/// No profile can have this name.
+const DEVICES: &str = "sign-in.devices";
 
 /// What AI clients may do with an encrypted account.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -113,7 +116,7 @@ impl Location {
         Ok(lock)
     }
 
-    pub fn load(&self) -> Result<Option<Profile>> {
+    fn read(&self) -> Result<Option<Zeroizing<String>>> {
         let text = match self {
             Self::SecretStore(name) => match Self::entry(name)?.get_password() {
                 Err(keyring::Error::NoEntry) => return Ok(None),
@@ -124,7 +127,49 @@ impl Location {
                 text => text?,
             },
         };
+        Ok(Some(Zeroizing::new(text)))
+    }
+
+    fn write(&self, value: &impl Serialize) -> Result<()> {
+        let text = serde_json::to_string(value).map_err(|_| Error::Answer)?;
         let text = Zeroizing::new(text);
+        match self {
+            Self::SecretStore(name) => Self::entry(name)?
+                .set_password(&text)
+                .map_err(|error| Error::Store(error.to_string())),
+            Self::File(path) => write_private(path, text.as_bytes()),
+        }
+    }
+
+    /// Where every profile finds the device tokens. They outlive signing out.
+    fn devices(&self) -> Self {
+        match self {
+            Self::SecretStore(_) => Self::SecretStore(DEVICES.to_owned()),
+            Self::File(path) => Self::File(path.with_file_name(format!("{DEVICES}.json"))),
+        }
+    }
+
+    fn known_devices(&self) -> BTreeMap<String, String> {
+        let text = self.devices().read().ok().flatten();
+        text.and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// What the last sign-in of `username` on `server` gave this computer.
+    pub fn device(&self, server: &str, username: &str) -> Option<String> {
+        self.known_devices().remove(&sign_in(server, username))
+    }
+
+    pub fn keep_device(&self, server: &str, username: &str, device: &str) -> Result<()> {
+        let mut known = self.known_devices();
+        known.insert(sign_in(server, username), device.to_owned());
+        self.devices().write(&known)
+    }
+
+    pub fn load(&self) -> Result<Option<Profile>> {
+        let Some(text) = self.read()? else {
+            return Ok(None);
+        };
         // Forgetting a damaged profile silently would also forget that the account is encrypted.
         serde_json::from_str(&text)
             .map(Some)
@@ -143,15 +188,12 @@ impl Location {
     }
 
     pub fn save(&self, profile: &Profile) -> Result<()> {
-        let text = serde_json::to_string(profile).map_err(|_| Error::Answer)?;
-        let text = Zeroizing::new(text);
-        match self {
-            Self::SecretStore(name) => Self::entry(name)?
-                .set_password(&text)
-                .map_err(|error| Error::Store(error.to_string())),
-            Self::File(path) => write_private(path, text.as_bytes()),
-        }
+        self.write(profile)
     }
+}
+
+fn sign_in(server: &str, username: &str) -> String {
+    format!("{server} {}", username.to_lowercase())
 }
 
 pub(crate) fn folder() -> Result<PathBuf> {

@@ -138,6 +138,17 @@ impl Manifest {
             return None;
         }
         let summaries = self.omissions.iter().map(|item| {
+            if item.kind == RecordKind::Work.as_str() {
+                let work = if item.count == 1 {
+                    "work item"
+                } else {
+                    "work items"
+                };
+                return format!(
+                    "{} {work} with missing data, first ID {}",
+                    item.count, item.first_id
+                );
+            }
             let kind = item.kind.replace('_', " ");
             format!(
                 "{} missing ({kind}), first ID {}",
@@ -246,6 +257,7 @@ impl<R: Read + Seek> Files<R> {
     }
 }
 
+/// Preview an archive whose contents stay fixed for the duration of the read.
 pub fn preview(input: impl Read + Seek) -> Result<Preview, PreviewError> {
     checked(input, |_, _| Ok(None), |_, _| true)
 }
@@ -267,9 +279,11 @@ fn checked(
             return Err(PreviewError::Manifest);
         }
     }
-    let bytes = archive.data(manifest.data.size, &manifest.data.sha256)?;
-    let summary = data::check(&bytes, &manifest, files, &mut collect)?;
-    drop(bytes);
+    let summary = {
+        let (reader, ranges) =
+            archive.data(manifest.data.size, &manifest.data.sha256, data::index)?;
+        data::check(reader, ranges, &manifest, files, &mut collect)?
+    };
     for AttachmentObject(item) in &manifest.attachments {
         let id = data::id(&item.id).ok_or(PreviewError::Manifest)?;
         let mut file = stage(id, item.size)?;

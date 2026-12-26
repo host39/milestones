@@ -1,5 +1,6 @@
 import {
   authRoutes,
+  bindToServer,
   type MfaChallengeResponse,
   mfaChallengeBodySchema,
   opaqueLoginStartBodySchema,
@@ -11,6 +12,7 @@ import {
 import { serverFetch } from "@web/api/browser";
 import { readError } from "@web/api/errors";
 import { AuthError, enroll, request, sessionBody } from "@web/auth/api";
+import { deviceToken, keepDevice } from "@web/auth/device";
 import { messages } from "@web/auth/messages";
 import type { Command, Reply } from "@web/auth/worker";
 import { rememberName } from "@web/encryption/client";
@@ -26,6 +28,7 @@ export function openWorker() {
   });
   let closed = false;
   let exportKey: string | undefined;
+  let sessionKey: string | undefined;
   let cancel: (() => void) | undefined;
   const close = () => {
     closed = true;
@@ -45,7 +48,7 @@ export function openWorker() {
         window.clearTimeout(timeout);
         cancel = undefined;
         if (data.kind === "message") {
-          exportKey = data.exportKey;
+          ({ exportKey, sessionKey } = data);
           resolve(data.value);
         } else if (data.kind === "invalid")
           reject(new AuthError(401, messages.errors.INVALID_CREDENTIALS));
@@ -53,7 +56,12 @@ export function openWorker() {
       };
       worker.postMessage(command);
     });
-  return { ask, close, exportKey: () => exportKey };
+  /** `server` is the address that this client sends the sign-in to. */
+  const serverProof = async (server: string) => {
+    if (!sessionKey) throw new Error();
+    return bindToServer(server, sessionKey);
+  };
+  return { ask, close, exportKey: () => exportKey, serverProof };
 }
 
 async function register(
@@ -105,9 +113,10 @@ function keepExportKey(username: string, key: string | undefined) {
 
 /** The export key of the account's password. The account signs in with it again. */
 export async function readExportKey(username: string, password: string) {
-  const { ask, close, exportKey } = openWorker();
+  const worker = openWorker();
+  const { ask, close, exportKey } = worker;
   try {
-    await login(ask, username, await ask({ kind: "login", password }));
+    await login(worker, username, await ask({ kind: "login", password }));
     const key = exportKey();
     if (!key) throw new Error();
     return key;
@@ -116,17 +125,31 @@ export async function readExportKey(username: string, password: string) {
   }
 }
 
-async function login(ask: Ask, username: string, credentialRequest: string) {
-  const start = await request(authRoutes.opaqueLoginStart, { username, credentialRequest });
+async function login(
+  { ask, serverProof }: ReturnType<typeof openWorker>,
+  username: string,
+  credentialRequest: string
+) {
+  const start = await request(authRoutes.opaqueLoginStart, {
+    username,
+    credentialRequest,
+    device: deviceToken(location.origin, username),
+  });
   const { login, credentialResponse } = opaqueLoginStartBodySchema.parse(await start.json()).data;
   const credentialFinalization = await ask({
     kind: "finish",
     response: credentialResponse,
   });
-  const finish = await request(authRoutes.opaqueLoginFinish, { login, credentialFinalization });
-  if (finish.status === 202) return mfaChallengeBodySchema.parse(await finish.json()).data;
-  if (finish.status !== 200) throw new Error();
-  return sessionBody.parse(await finish.json()).data;
+  const finish = await request(authRoutes.opaqueLoginFinish, {
+    login,
+    credentialFinalization,
+    serverProof: await serverProof(location.origin),
+  });
+  if (finish.status !== 200 && finish.status !== 202) throw new Error();
+  const schema = finish.status === 202 ? mfaChallengeBodySchema : sessionBody;
+  const { data } = schema.parse(await finish.json());
+  keepDevice(location.origin, username, data.device);
+  return data;
 }
 
 export type Challenge = {
@@ -141,7 +164,8 @@ export async function authenticate(
   password: string,
   account?: Registration
 ): Promise<Challenge | undefined> {
-  const { ask, close, exportKey } = openWorker();
+  const worker = openWorker();
+  const { ask, close, exportKey } = worker;
   let retained = false;
   try {
     const first = await ask({ kind: account ? "register" : "login", password });
@@ -149,7 +173,7 @@ export async function authenticate(
       await register(ask, { username, registrationRequest: first }, account);
       return;
     }
-    const result = await login(ask, username, first);
+    const result = await login(worker, username, first);
     rememberName(username);
     keepExportKey(username, exportKey());
     const { rekey } = result;
@@ -195,12 +219,14 @@ type PasswordStart = ReturnType<typeof opaquePasswordStartRequestSchema.parse>;
 type PasswordFinish = ReturnType<typeof opaquePasswordFinishRequestSchema.parse>;
 
 export type PasswordTransport = {
+  server: string;
   start(body: PasswordStart): Promise<unknown>;
   finish(body: PasswordFinish): Promise<void>;
 };
 
 function browserPassword(owner: string): PasswordTransport {
   return {
+    server: location.origin,
     async start(body) {
       const response = await serverFetch(authRoutes.opaquePasswordStart, { owner, body });
       if (!response.ok) throw await readError(response);
@@ -209,13 +235,14 @@ function browserPassword(owner: string): PasswordTransport {
     async finish(body) {
       const response = await serverFetch(authRoutes.opaquePasswordFinish, { owner, body });
       if (!response.ok) throw await readError(response);
-      if (response.status !== 204) throw new Error("Unexpected password change response");
+      if (response.status !== 200) throw new Error("Unexpected password change response");
     },
   };
 }
 
 export async function changePassword(
   owner: string,
+  username: string,
   current: string,
   password: string,
   transport = browserPassword(owner)
@@ -228,7 +255,11 @@ export async function changePassword(
       replacement.ask({ kind: "register", password }),
     ]);
     const start = await transport.start(
-      opaquePasswordStartRequestSchema.parse({ credentialRequest, registrationRequest })
+      opaquePasswordStartRequestSchema.parse({
+        credentialRequest,
+        registrationRequest,
+        device: deviceToken(transport.server, username),
+      })
     );
     const { change, credentialResponse, registrationResponse } =
       opaquePasswordStartBodySchema.parse(start).data;
@@ -240,6 +271,7 @@ export async function changePassword(
       opaquePasswordFinishRequestSchema.parse({
         change,
         credentialFinalization,
+        serverProof: await old.serverProof(transport.server),
         registrationRecord,
       })
     );

@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::backups::merge::export;
 use crate::backups::replace::preview;
 use crate::resources::{Client, FIRST, sessions, sessions_with_storage};
+use crate::sealed::{Device, files as stored, seal, storage};
 use crate::sharing::{account, join};
 use crate::tasks::{create_item, project};
 use crate::{PASSWORD, data, login, projects, unauthorized};
@@ -189,9 +190,15 @@ async fn access_must_still_hold_when_the_body_arrives(pool: DbPool) -> Result<()
             owner.write(method, &member, None, body).await.status,
             StatusCode::NO_CONTENT
         );
-        for edit in edits {
-            edit.finish(StatusCode::FORBIDDEN).await?;
-        }
+        let [update, upload] = edits;
+        // The whole update runs after its body arrived, so a removed person finds no task.
+        let refused = if method == "DELETE" {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        update.finish(refused).await?;
+        upload.finish(StatusCode::FORBIDDEN).await?;
     }
     join(&owner, &editor, &shared, "gardener", "editor").await;
     project(&editor).await;
@@ -259,5 +266,86 @@ async fn access_must_still_hold_when_the_body_arrives(pool: DbPool) -> Result<()
     server.await??;
     storage.reconcile().await?;
     tokio::fs::remove_dir_all(&root).await?;
+    Ok(())
+}
+
+/// Records and files of encrypted accounts can be larger than what the guard of RSAuth reads.
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn large_sealed_bodies_need_a_session_when_they_end(pool: DbPool) -> Result<(), BoxError> {
+    let (folder, storage) = storage(&pool).await;
+    let files = Some((storage, 1 << 24));
+    let (router, user, _) = sessions_with_storage(pool.clone(), files).await;
+    let owner = Device::new(&router, &user).await;
+    owner.turn_on().await;
+    let space = account(&user);
+    let file = owner
+        .observed(&format!("/api/v1/sealed/spaces/{space}/files"))
+        .await;
+    let mut large = b"RSF1".to_vec();
+    large.resize(3 << 20, 7);
+    owner.upload(&file, &large).await;
+
+    let change = async |id: Uuid| {
+        let text = "a".repeat(750_000);
+        let changes: Vec<_> = (0..3)
+            .map(|part| {
+                let id = if part == 0 { id } else { Uuid::now_v7() };
+                let id = id.to_string();
+                json!({"spaceId":space,"kind":"goal","id":id,"version":1,"fileId":null,
+                    "content":seal(&owner.keys, space, "goal", &id, 1, &json!(text))})
+            })
+            .collect();
+        json!(changes)
+    };
+    let saved = owner.save(change(Uuid::now_v7()).await).await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (stop, stopped) = oneshot::channel();
+    let server = tokio::spawn(serve(listener, router.clone(), Limits::default(), async {
+        let _ = stopped.await;
+    }));
+    let count =
+        || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sealed_records").fetch_one(&pool);
+    let before = (count().await?, stored(&folder).len());
+    let session = login(&router, "gardener", PASSWORD).await;
+    let ended = Client {
+        router: &router,
+        token: data(&session, "token"),
+    };
+    let history = owner.history().await;
+    let mut late = change(Uuid::now_v7()).await;
+    for change in late.as_array_mut().expect("changes") {
+        change["history"] = history.clone();
+    }
+    let late = json!({ "changes": late }).to_string();
+    let binary = "application/octet-stream";
+    let (json, changes) = ("application/json", "/api/v1/sealed/changes");
+    let held = [
+        Held::start(address, &ended, "POST", &file, binary, None, &large).await?,
+        Held::start(
+            address,
+            &ended,
+            "POST",
+            changes,
+            json,
+            None,
+            late.as_bytes(),
+        )
+        .await?,
+    ];
+    let logout = ended
+        .write("POST", "/api/auth/logout", None, Value::Null)
+        .await;
+    assert_eq!(logout.status, StatusCode::NO_CONTENT);
+    for request in held {
+        request.finish(StatusCode::UNAUTHORIZED).await?;
+    }
+    assert_eq!((count().await?, stored(&folder).len()), before);
+    stop.send(()).expect("server still running");
+    server.await??;
+    tokio::fs::remove_dir_all(&folder).await?;
     Ok(())
 }

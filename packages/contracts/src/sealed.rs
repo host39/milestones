@@ -122,8 +122,9 @@ pub struct SealedRecordDto {
     /// Counts up from 1 and is part of what the content is sealed with.
     pub version: i64,
     pub seq: i64,
-    /// Null when the record was removed from the space.
-    pub content: Option<EnvelopeDto>,
+    pub content: EnvelopeDto,
+    /// A device removed the record from the space. The content is sealed JSON null, as proof.
+    pub removed: bool,
     /// The file of an attachment.
     pub file_id: Option<Uuid>,
 }
@@ -141,8 +142,10 @@ pub struct SealedChangeDto {
     pub id: Uuid,
     /// One more than the version it replaces.
     pub version: i64,
-    /// Null removes the record from the space.
-    pub content: Option<EnvelopeDto>,
+    pub content: EnvelopeDto,
+    /// Removes the record from the space. The content is then JSON null, sealed under its next version.
+    #[serde(default)]
+    pub removed: bool,
     pub file_id: Option<Uuid>,
 }
 

@@ -15,6 +15,7 @@ pub async fn administrator(pool: &PgPool) -> Result<(RsAuth, Principal), BoxErro
     let setup = RandomTokens.issue().0;
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .public_url("https://app.example.org")
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
         .encryption(EncryptionConfig::new(encryption_key.expose())?)

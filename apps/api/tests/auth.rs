@@ -81,10 +81,12 @@ use milestones_middleware::{Caller, REQUEST_ID_HEADER, request_id};
 use rsauth::opaque::{Login, Registration, generate_setup};
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FakeOpaque, Fakes};
-use rsauth::{AuthConfig, BuildError, EncryptionConfig, RsAuth, base64url};
+use rsauth::{AuthConfig, BuildError, EncryptionConfig, RsAuth, base64url, bind_to_server};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+/// The address the test clients sign in at.
+const SERVER: &str = "https://app.example.org:8443";
 const ME: &str = "/api/auth/me";
 const PROBE: &str = "/api/test/caller";
 const REGISTER_START: &str = "/api/auth/opaque/register/start";
@@ -209,6 +211,7 @@ fn unauthorized(response: &Reply) {
 async fn mounts_public_and_guarded_provider_routes() {
     let setup = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .public_url(SERVER)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
         .build()
@@ -374,6 +377,7 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     let setup = RandomTokens.issue().0;
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .public_url(SERVER)
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
         .encryption(EncryptionConfig::new(encryption_key.expose()).expect("encryption key"))
@@ -459,6 +463,7 @@ async fn login(router: &Router, username: &str, password: &str) -> Value {
         json!({
             "login": data(&started, "login"),
             "credentialFinalization": base64url::encode(&proof.finalization),
+            "serverProof": bind_to_server(SERVER, &base64url::encode(&proof.session_key)),
         }),
         StatusCode::OK,
     )
@@ -506,7 +511,7 @@ async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(poo
             "registration": data(&started, "registration"),
             "registrationRecord": base64url::encode(&upload.upload)
         }),
-        StatusCode::NO_CONTENT,
+        StatusCode::OK,
     )
     .await;
     let signed_in = login(&router, "gardener", password).await;

@@ -171,3 +171,5 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 ## License
 
 [PolyForm Noncommercial 1.0.0 and the RustInit required notice](./LICENSE).
+
+See [BRANDING.md](BRANDING.md) for logo and icon reuse, including in forks.

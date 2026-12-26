@@ -64,63 +64,10 @@ async fn marked_requests_still_require_a_session() {
 
 #[test]
 fn preview_refuses_writes_and_requires_safe_change_revisions() {
-    let request = SyncRequest {
-        task_id: None,
-        project_id: None,
-        paired_create: None,
-        paired_time: None,
-        paired_label: None,
-        labels_project_id: None,
-        paired_deletion_state: None,
-        cursor: 0,
-        push: vec![WirePush {
-            kind: "tasks".into(),
-            id: "one".into(),
-            base: Some(1 << 53),
-            data: Value::Null,
-            updated_at: 1,
-            completion_for: None,
-            notes_for: None,
-            title_for: None,
-            planning_for: None,
-            deletion_for: None,
-        }],
-    };
-    assert_eq!(
-        request.writes(true).unwrap_err().into_response().status(),
-        StatusCode::BAD_REQUEST
-    );
-    let request = SyncRequest {
-        task_id: None,
-        project_id: None,
-        paired_create: None,
-        paired_time: None,
-        paired_label: None,
-        labels_project_id: None,
-        paired_deletion_state: None,
-        cursor: 0,
-        push: vec![],
-    };
-    assert_eq!(
-        request.writes(false).unwrap_err().into_response().status(),
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-}
-
-#[test]
-fn project_preview_only_allows_cursor_and_optional_task_filter() {
-    let project = Uuid::now_v7();
-    let mut request: SyncRequest = serde_json::from_value(json!({
-        "projectId": project,
-        "taskId": Uuid::now_v7(),
-        "cursor": 42,
-    }))
-    .unwrap();
-    assert_eq!(request.project_preview().unwrap(), Some(project));
-    request.push.push(WirePush {
+    let change = || WirePush {
         kind: "tasks".into(),
-        id: "ignored".into(),
-        base: Some(1),
+        id: "one".into(),
+        base: Some(1 << 53),
         data: Value::Null,
         updated_at: 1,
         completion_for: None,
@@ -128,9 +75,40 @@ fn project_preview_only_allows_cursor_and_optional_task_filter() {
         title_for: None,
         planning_for: None,
         deletion_for: None,
-    });
-    let error = HttpError::from(request.project_preview().unwrap_err());
-    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    };
+    for (writes, status) in [
+        (true, StatusCode::BAD_REQUEST),
+        (false, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let refused = references(vec![change()], writes).unwrap_err();
+        assert_eq!(refused.into_response().status(), status);
+    }
+}
+
+#[test]
+fn project_preview_only_allows_cursor_and_optional_task_filter() {
+    let (project, task) = (Uuid::now_v7(), Uuid::now_v7());
+    let action = |body: Value| {
+        let request: SyncRequest = serde_json::from_value(body).unwrap();
+        request.action()
+    };
+    let preview = action(json!({"projectId": project, "taskId": task, "cursor": 42}));
+    assert!(matches!(
+        preview,
+        Ok(SyncAction::Project(id, Some(item))) if (id, item) == (project, task)
+    ));
+    let push = json!([{"kind": "tasks", "id": "ignored", "data": null, "updatedAt": 1}]);
+    let deletion = json!({"taskId": task, "server": "https://tasks.example.com", "id": "one"});
+    for other in [
+        json!({"projectId": project, "push": push}),
+        json!({"projectId": project, "pairedDeletionState": deletion}),
+        json!({"labelsProjectId": project, "projectId": project}),
+        json!({"pairedDeletionState": deletion, "cursor": 1}),
+        json!({"pairedDeletionState": deletion, "taskId": task}),
+    ] {
+        let error = HttpError::from(action(other).err().expect("one request asks for one thing"));
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    }
 }
 
 #[test]

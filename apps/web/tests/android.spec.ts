@@ -231,6 +231,7 @@ test("changes a phone password through the guarded native bridge", async ({ page
           owner,
           change: owner,
           credentialFinalization: expect.any(String),
+          serverProof: expect.any(String),
           registrationRecord: expect.any(String),
         });
         expect(
@@ -707,6 +708,7 @@ test("Android signs in with the password worker and reads projects and tasks onl
   let signedIn = false;
   let guest: { origin?: string } = {};
   let mfa = true;
+  let known: string | undefined;
   await bridge(page, (name, args) => {
     expect(JSON.stringify(args ?? {})).not.toContain(password);
     switch (name) {
@@ -717,7 +719,12 @@ test("Android signs in with the password worker and reads projects and tasks onl
         guest = { origin };
         return { origin };
       case "plugin:reader|start": {
-        expect(args).toEqual({ origin, username, credentialRequest: expect.any(String) });
+        expect(args).toEqual({
+          origin,
+          username,
+          credentialRequest: expect.any(String),
+          device: known,
+        });
         const login = server.startLogin({
           serverSetup,
           userIdentifier: username,
@@ -732,14 +739,19 @@ test("Android signs in with the password worker and reads projects and tasks onl
         };
       }
       case "plugin:reader|finish":
-        expect(args).toEqual({ origin, login: "step", credentialFinalization: expect.any(String) });
+        expect(args).toEqual({
+          origin,
+          login: "step",
+          credentialFinalization: expect.any(String),
+          serverProof: expect.any(String),
+        });
         expect(
           server.finishLogin({ serverLoginState, finishLoginRequest: args.credentialFinalization })
             .sessionKey
         ).toBeTruthy();
         if (mfa) return { code: "MFA", message: "private details" };
         signedIn = true;
-        return account;
+        return { ...account, device: "known-device" };
       case "plugin:reader|projects":
         expect(signedIn).toBe(true);
         expect(args).toEqual({ origin, owner, offset: 0 });
@@ -788,6 +800,9 @@ test("Android signs in with the password worker and reads projects and tasks onl
   await page.context().setOffline(false);
   await page.reload();
   await expect(page.getByLabel("Password")).toBeVisible();
+  known = "known-device";
+  await login();
+  await expect(card).toBeVisible();
   expect(failures).toEqual([]);
 });
 
@@ -876,7 +891,26 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
         encryption = { state: "unlocked", stay };
         return {};
       case "plugin:reader|problems":
-        return { items: [] };
+        return {
+          items: [
+            {
+              code: "SHARE_UNAVAILABLE",
+              target: { kind: "project", id: task.id },
+              account: "01994860-38b2-7123-8316-78234be12234",
+              name: "Robin Diaz",
+              title: null,
+              count: 1,
+            },
+            {
+              code: "CONTACT_UNAVAILABLE",
+              target: { kind: "project", id: project.id },
+              account: "01994860-38b2-7123-8316-78234be12235",
+              name: "Jordan Lee",
+              title: project.title,
+              count: 1,
+            },
+          ],
+        };
       case "plugin:reader|sync":
         return {};
       case "plugin:reader|projects":
@@ -910,6 +944,16 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
 
   await page.locator("main").getByRole("button").first().click();
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+  await expect(
+    page.getByText(
+      `Couldn’t load a shared project from Robin Diaz (${task.id}). Refresh to try again`
+    )
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      `Couldn’t check the key for Jordan Lee. Sharing updates for “${project.title}” are paused. Refresh to try again`
+    )
+  ).toBeVisible();
   await accountMenu(page).click();
   await page.getByRole("button", { name: "Settings" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });

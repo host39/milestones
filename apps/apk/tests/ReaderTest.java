@@ -114,12 +114,11 @@ public final class ReaderTest {
         } catch (Server.Failure expected) {
             assert expected.code.equals("STEP_UP_REQUIRED");
         }
-        status = 204;
+        status = 200;
         body = "{}";
-        assert server.request(Server.Route.PASSWORD_FINISH, locked, "{}", null, 0).isEmpty();
+        assert server.request(Server.Route.PASSWORD_FINISH, locked, "{}", null, 0).equals("{}");
         assert connection.getURL().toString().equals(path + "/finish");
         assert connection.getRequestProperty("X-Milestones-Owner").equals(OWNER);
-        status = 200;
     }
 
     private static void taskRequests(Server server, Session session, String project) throws Exception {

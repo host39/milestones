@@ -110,7 +110,10 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
         &json!({"title":"short"}),
     );
     done(&device.save(change(&id, 2, shorter)).await);
-    done(&device.save(change(&id, 3, Value::Null)).await);
+    let marker = seal(&device.keys, space, "goal", &id, 3, &Value::Null);
+    let mut removal = change(&id, 3, marker);
+    removal[0]["removed"] = json!(true);
+    done(&device.save(removal).await);
 }
 
 #[sqlx::test(migrations = false)]

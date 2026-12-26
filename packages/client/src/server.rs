@@ -46,8 +46,8 @@ pub trait Server {
     /// `None` when there was no answer.
     async fn send(&self, call: Call) -> Option<Reply>;
 
-    /// Once per engine, before the first read. This public identity survives key replacement
-    /// but changes when encryption is turned off and on again.
+    /// Once per engine, before the first read. The identity is not a secret. It survives key
+    /// replacement but changes when encryption is turned off and on again.
     fn bind_cache(&self, _identity: &str) {}
 
     /// The sealed records of a space that this device kept, in the order of their positions.

@@ -1,5 +1,6 @@
 import { authRoutes, opaqueLoginStartBodySchema, signInBodySchema } from "@rsauth/contracts";
 import { decode } from "@web/api/planning";
+import { deviceToken, keepDevice } from "@web/auth/device";
 import { openWorker } from "@web/auth/password";
 import { z } from "zod";
 
@@ -25,6 +26,7 @@ const summary = z.strictObject({
   lastCompletion: z.iso.date().nullable(),
   nextOccurrence: z.iso.date().nullable(),
 });
+const deviceOnly = z.object({ code: z.literal("VAULT_CLOSED") });
 const civilDay = new Intl.DateTimeFormat("sv-SE", {
   year: "numeric",
   month: "2-digit",
@@ -38,7 +40,8 @@ export type HabitSummary = z.infer<typeof summary>;
 export class HabitsSignInError extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    readonly code?: "VAULT_CLOSED"
   ) {
     super(message);
   }
@@ -122,7 +125,7 @@ export async function signInHabits(
     const credentialRequest = await worker.ask({ kind: "login", password });
     const start = check(
       await request(apiOrigin, authRoutes.opaqueLoginStart, signal, {
-        body: { username, credentialRequest },
+        body: { username, credentialRequest, device: deviceToken(apiOrigin, username) },
       })
     );
     const {
@@ -134,12 +137,17 @@ export async function signInHabits(
     });
     const finish = check(
       await request(apiOrigin, authRoutes.opaqueLoginFinish, signal, {
-        body: { login, credentialFinalization },
+        body: {
+          login,
+          credentialFinalization,
+          serverProof: await worker.serverProof(apiOrigin),
+        },
       })
     );
     const {
-      data: { token, user },
+      data: { token, user, device },
     } = await decode(finish, signInBodySchema);
+    keepDevice(apiOrigin, username, device);
     if (!token || user.pending || user.disabled) {
       if (token) revoke(apiOrigin, token);
       throw new HabitsSignInError(403, "This account cannot access Habits.");
@@ -190,6 +198,16 @@ export class HabitsSession {
     if (response.status === 401) {
       this.#token = undefined;
       this.#lifetime.abort();
+    }
+    if (response.status === 403) {
+      const error: unknown = await response.json().catch(() => undefined);
+      if (deviceOnly.safeParse(error).success) {
+        throw new HabitsSignInError(
+          403,
+          "This Habits account is set to Only My Devices. Open Habits to view its summary.",
+          "VAULT_CLOSED"
+        );
+      }
     }
     return check(response);
   }

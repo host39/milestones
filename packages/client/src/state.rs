@@ -3,11 +3,11 @@ use std::collections::{HashMap, HashSet};
 use milestones_contracts::sealed::PersonDto;
 use milestones_core::Invitation;
 use milestones_middleware::Person;
-use rsauth::vault::{Header, PublicKey};
+use rsauth::vault::PublicKey;
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, Ring, Seen, VAULT};
+use crate::keys::{Circle, Ring, Seen, read_header};
 use crate::problem::Problem;
 use crate::server::{Api, Server};
 use crate::sync::{Held, Opened, Resent};
@@ -25,12 +25,17 @@ pub(crate) struct State {
     /// Keys of other people that the server gave out since the start.
     pub keys: HashMap<Uuid, PublicKey>,
     pub spaces: HashMap<Uuid, Held>,
+    /// Guest bindings awaiting a fresh read. These spaces cannot serve or receive records.
+    pub deferred: HashMap<Uuid, Held>,
     /// Shared spaces whose records are on their way back to the account.
     pub ending: HashSet<Uuid>,
     /// Whom the person let into which space here. The server can say that others are in it too.
     pub invited: HashSet<(Uuid, Uuid)>,
     /// Who is in which space without having been let in, as far as this device knows.
     pub strangers: HashSet<(Uuid, Uuid)>,
+    /// Who left which space and has to ask for a new seat, as the server said since the last
+    /// synchronization.
+    pub left: HashSet<(Uuid, Uuid)>,
     pub invitations: Vec<Invitation>,
     pub invitation_problems: Vec<Problem>,
     /// Authors who left what they wrote in, and `None` for those who are gone.
@@ -41,8 +46,6 @@ pub(crate) struct State {
     pub resent: Vec<Resent>,
     /// The server served something older than what it had before.
     pub went_back: bool,
-    /// Work recovered from an interrupted project deletion during this unlock.
-    pub recovered: usize,
     /// Keys that were looked for and not found.
     pub unknown: HashSet<(Uuid, String)>,
     /// The server may have something that the store lacks: pull before the next change.
@@ -65,9 +68,11 @@ impl State {
             circle,
             keys: HashMap::new(),
             spaces: HashMap::new(),
+            deferred: HashMap::new(),
             ending: HashSet::new(),
             invited: HashSet::new(),
             strangers: HashSet::new(),
+            left: HashSet::new(),
             invitations: Vec::new(),
             invitation_problems: Vec::new(),
             authors: HashMap::new(),
@@ -75,7 +80,6 @@ impl State {
             unapplied: Vec::new(),
             resent: Vec::new(),
             went_back: false,
-            recovered: 0,
             unknown: HashSet::new(),
             behind: true,
             stale: false,
@@ -84,12 +88,12 @@ impl State {
         }
     }
 
-    pub fn seen(&self) -> Result<Seen, Fault> {
-        Ok(Seen {
+    pub fn seen(&self) -> Seen {
+        Seen {
             epoch: self.epoch,
-            sharing: Some(self.circle.seen()?),
+            sharing: Some(self.circle.seen(&self.ring)),
             settled: self.settled.clone(),
-        })
+        }
     }
 
     /// Remembers that the server may have more or other records than this device thinks.
@@ -102,7 +106,7 @@ impl State {
 
     /// Fails when another device replaced the key: this one has to be unlocked again.
     pub async fn require_current_key<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
-        let header: Header = api.get(VAULT).await?;
+        let header = read_header(api).await?;
         if header.kid != self.ring.current.kid().to_string() {
             return Err(Fault::rule(
                 "Your key was replaced on another device. Unlock your data again.",
@@ -118,9 +122,10 @@ impl State {
     pub async fn refresh_keys<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
         if self.stale {
             self.require_current_key(api).await?;
-            let seen = self.circle.seen()?;
+            let seen = self.circle.seen(&self.ring);
             self.circle = Circle::open(api, &self.ring, self.account, Some(&seen)).await?;
             self.unknown.clear();
+            self.keys.clear();
         }
         Ok(())
     }

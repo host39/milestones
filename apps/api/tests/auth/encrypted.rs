@@ -5,12 +5,22 @@
 mod atomic;
 #[path = "encrypted/bridge.rs"]
 mod bridge;
+#[path = "encrypted/broken.rs"]
+mod broken;
+#[path = "encrypted/editor.rs"]
+mod editor;
 #[path = "encrypted/lies.rs"]
 mod lies;
+#[path = "encrypted/planted.rs"]
+mod planted;
 #[path = "encrypted/privacy.rs"]
 mod privacy;
 #[path = "encrypted/recovery.rs"]
 mod recovery;
+#[path = "encrypted/removals.rs"]
+mod removals;
+#[path = "encrypted/targets.rs"]
+mod targets;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -24,7 +34,7 @@ use milestones_contracts::sealed::SealedRecordDto;
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
-use rsauth::vault::{Keys, PublicKey, Slot};
+use rsauth::vault::{Group, Keys, PublicKey, Slot};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -44,6 +54,8 @@ const SECRET: &str = "Rhubarb";
 
 /// Changes the answer to a request for a path.
 type Lie = Rc<dyn Fn(&str, &mut Value)>;
+/// Answers a request in place of the server.
+type Impostor = Rc<dyn Fn(&Call) -> Option<Reply>>;
 type Copies = BTreeMap<uuid::Uuid, BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
 
 /// A connection that can break: after `left` requests the server either gets nothing or its answer
@@ -54,8 +66,10 @@ pub struct Line {
     pub left: Rc<Cell<Option<usize>>>,
     is_answer_lost: bool,
     lie: Rc<RefCell<Option<Lie>>>,
-    unavailable_once: Rc<RefCell<Option<String>>>,
+    impostor: Rc<RefCell<Option<Impostor>>>,
+    unavailable_once: Rc<RefCell<Option<(String, u16)>>>,
     sharing_write_error: Rc<Cell<Option<u16>>>,
+    lose_group_answer: Rc<Cell<bool>>,
     /// What the device keeps for its next start.
     copies: Rc<RefCell<Copies>>,
 }
@@ -63,10 +77,18 @@ pub struct Line {
 #[async_trait(?Send)]
 impl Server for Line {
     async fn send(&self, call: Call) -> Option<Reply> {
-        if call.method == "PUT"
-            && call.path.starts_with("/api/auth/sharing/groups/")
-            && let Some(status) = self.sharing_write_error.take()
-        {
+        let answer = self.impostor.borrow().as_ref().and_then(|asks| asks(&call));
+        if answer.is_some() {
+            return answer;
+        }
+        let group_write =
+            call.method == "PUT" && call.path.starts_with("/api/auth/sharing/groups/");
+        if group_write && self.lose_group_answer.take() {
+            let reply = self.session.send(call).await.expect("group response");
+            assert!(reply.is_success(), "group update returned {}", reply.status);
+            return None;
+        }
+        if group_write && let Some(status) = self.sharing_write_error.take() {
             return Some(Reply {
                 status,
                 headers: Vec::new(),
@@ -82,17 +104,20 @@ impl Server for Line {
             }
             self.left.set(Some(left - 1));
         }
-        let unavailable = self
-            .unavailable_once
-            .borrow()
-            .as_ref()
-            .is_some_and(|path| call.method == "GET" && call.path.starts_with(path));
-        if unavailable {
-            self.unavailable_once.replace(None);
+        if call.method == "GET"
+            && let Some((_, status)) = self
+                .unavailable_once
+                .borrow_mut()
+                .take_if(|(path, _)| call.path.starts_with(path.as_str()))
+        {
             return Some(Reply {
-                status: 503,
+                status,
                 headers: Vec::new(),
-                body: b"{\"code\":\"TEMPORARILY_UNAVAILABLE\"}".to_vec(),
+                body: if status == 429 {
+                    b"{\"code\":\"RATE_LIMITED\"}".to_vec()
+                } else {
+                    b"{\"code\":\"TEMPORARILY_UNAVAILABLE\"}".to_vec()
+                },
             });
         }
         let path = call.path.clone();
@@ -144,8 +169,10 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         left: Rc::new(Cell::new(None)),
         is_answer_lost,
         lie: Rc::default(),
+        impostor: Rc::default(),
         unavailable_once: Rc::default(),
         sharing_write_error: Rc::default(),
+        lose_group_answer: Rc::default(),
         copies: Rc::default(),
     }
 }
@@ -220,9 +247,49 @@ pub async fn titles(engine: &Engine<Line>, path: &str) -> Vec<String> {
         .collect()
 }
 
+/// Invites the account "root" to a project. Its device is not the app, so it can do what no app does.
+async fn join(
+    owner: &Engine<Line>,
+    user: &Value,
+    project: &str,
+    member: &mut Device<'_>,
+    role: &str,
+) -> (String, Group) {
+    member.turn_on().await;
+    let them = member.account.parse().expect("account ID");
+    let key = owner.key_of(them).await.expect("key").expect("key");
+    let accepted = owner.accept_key(them, &key.code, true).await;
+    accepted.expect("accepted");
+    let invite = json!({"account":"root","role":role});
+    ask(owner, "POST", &format!("{project}/members"), "", invite).await;
+    let invitations = member.client.get("/api/v1/sealed/invitations").await.body;
+    let invitation = &invitations["items"][0];
+    assert_eq!(invitation["role"], role);
+    let space = invitation["spaceId"].as_str().expect("shared space");
+    let accept = format!("/api/v1/sealed/spaces/{space}/invitation");
+    let accept = member.observed(&accept).await;
+    let joined = member.client.write("POST", &accept, None, Value::Null);
+    assert_eq!(joined.await.status, StatusCode::NO_CONTENT);
+    member.take_seat(space).await;
+    owner.sync().await.expect("sync");
+    let us = account(user);
+    let identity = format!("/api/auth/sharing/people/{us}");
+    let identity = member.client.get(&identity).await.body["data"].clone();
+    let public: PublicKey = serde_json::from_value(identity).expect("owner");
+    member.trust.accept(us, &public, true).expect("accepted");
+    let group = format!("/api/auth/sharing/groups/{space}");
+    let state = member.client.get(&group).await.body["data"].clone();
+    let state = serde_json::from_value(state).expect("group state");
+    let group = member
+        .identity
+        .open_group(&mut member.trust, space, &state)
+        .expect("group");
+    (space.to_owned(), group)
+}
+
 async fn sealed_under(pool: &DbPool, space: &str) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT DISTINCT kid FROM sealed_records WHERE space_id=$1::uuid AND sealed IS NOT NULL",
+        "SELECT DISTINCT kid FROM sealed_records WHERE space_id=$1::uuid AND NOT removed",
     )
     .bind(space)
     .fetch_all(pool)
@@ -306,6 +373,20 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
     files.reconcile().await.expect("removes the plain files");
     assert!(stored(&folder).iter().all(|file| !has(file, SECRET)));
     ask(&second, "DELETE", &path, "1", Value::Null).await;
+    first
+        .sync()
+        .await
+        .expect("the first device verifies the removal");
+    assert!(first.download(&path).await.is_err());
+    assert!(first.problems().await.is_empty());
+    let id = data(&attachment, "id");
+    let marker: bool = sqlx::query_scalar("SELECT removed AND file_id IS NULL FROM sealed_records WHERE space_id=$1 AND id=$2::uuid AND kind='attachment'")
+        .bind(me(&user).id)
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .expect("attachment marker");
+    assert!(marker);
 
     // The server refuses the ordinary routes, and serves them again with the same answers.
     let refused = client.get(PROJECTS).await;
@@ -389,7 +470,7 @@ async fn start_interrupted(
         line.left.set(Some(limit));
         let me = me(session);
         let opened = match Engine::open(line.clone(), me.clone(), keys.clone(), None).await {
-            Err(fault) if fault.code() == "VAULT_MISSING" => {
+            Err(fault) if fault.code() == "ENCRYPTION_OFF" => {
                 Engine::start(line.clone(), me, keys.clone(), slots.to_vec()).await
             }
             other => other,
@@ -459,9 +540,10 @@ async fn interrupted(pool: DbPool, is_answer_lost: bool) {
     let engine = replace_interrupted(&pool, &line, &session, engine, keys).await;
     for limit in 0.. {
         line.left.set(Some(limit));
-        if engine.disable().await.is_ok() {
+        let Err(fault) = engine.disable().await else {
             break;
-        }
+        };
+        assert!(limit < 100, "{fault:?}");
     }
     assert_eq!(answers(&client, &content).await, before);
 }
@@ -609,7 +691,7 @@ async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
     .bind(them)
     .execute(&pool)
     .await
-    .expect("legacy invitation");
+    .expect("no title");
     let inbox = "/api/v1/invitations";
     let list = get(&recipient, inbox).await;
     assert_eq!(list["items"][0]["title"], "An encrypted project");
@@ -722,8 +804,10 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
         .accept_key(us, &theirs.code, false)
         .await
         .expect("accepted");
+    let before_join = member.seen().await.sharing;
     let open = get(&member, "/api/v1/invitations").await;
     assert_eq!(open["items"][0]["title"], "Garden");
+    assert_eq!(member.seen().await.sharing, before_join);
     let id = open["items"][0]["id"].as_str().expect("invitation");
     assert_eq!(
         try_ask(&member, "GET", &tasks, "", Value::Null)
@@ -741,6 +825,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     .await;
 
     // The member reads, downloads and writes, and sees nothing else.
+    assert_ne!(member.seen().await.sharing, before_join);
     let people = get(&member, &members).await;
     assert_eq!(people["items"][0]["savedName"], "gardener");
     assert_eq!(people["items"][0]["username"], "gardener");
@@ -795,6 +880,14 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let current = revision(&get(&owner, &taken).await);
     let to = json!({"projectId":outside});
     ask(&owner, "POST", &format!("{taken}/move"), &current, to).await;
+    let removed = "SELECT removed FROM sealed_records WHERE space_id=$1::uuid AND id=$2::uuid AND kind='work'";
+    let marker = || {
+        sqlx::query_scalar::<_, bool>(removed)
+            .bind(&space)
+            .bind(data(&task, "id"))
+            .fetch_one(&pool)
+    };
+    assert!(marker().await.expect("moved away"));
     member.sync().await.expect("sync");
     assert_eq!(member.problems().await, []);
     assert_eq!(titles(&member, &tasks).await, ["Water"]);
@@ -805,6 +898,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let current = revision(&get(&owner, &kept).await);
     let back = json!({"projectId":inside,"confirmSharing":true});
     ask(&owner, "POST", &format!("{kept}/move"), &current, back).await;
+    assert!(!marker().await.expect("moved back"));
     member.sync().await.expect("sync");
     assert_eq!(member.problems().await, []);
     assert_eq!(titles(&member, &tasks).await, ["Dig", "Water"]);
@@ -879,6 +973,7 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
         .write("POST", &accept, None, Value::Null)
         .await;
     assert_eq!(joined.status, StatusCode::NO_CONTENT);
+    editor.take_seat(&space).await;
     let us = account(&user);
     let reply = editor
         .client
@@ -943,14 +1038,9 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
         "content":content,"fileId":null}]);
     let saved = editor.save(changes).await;
     assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
-    let known = Engine::open(
-        device,
-        me(&user),
-        keys.clone(),
-        Some(owner.seen().await.expect("seen")),
-    )
-    .await
-    .expect("known device");
+    let known = Engine::open(device, me(&user), keys.clone(), Some(owner.seen().await))
+        .await
+        .expect("known device");
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
         .expect("new device");
@@ -1060,7 +1150,14 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
         let is_done = line.left.get() != Some(0);
         line.left.set(None);
         owner.sync().await.expect("sync");
-        assert!(owner.problems().await.is_empty());
+        let problems = owner.problems().await;
+        if limit == 0 {
+            // The private decision reached the server, but the membership request did not.
+            assert_eq!(problems.len(), 1);
+            assert_eq!(problems[0].code, "UNFINISHED");
+        } else {
+            assert!(problems.is_empty(), "{problems:?}");
+        }
         if is_done {
             break;
         }

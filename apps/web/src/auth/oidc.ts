@@ -1,4 +1,9 @@
-import { authRoutes, oidcSessionRequestSchema, setupStatusBodySchema } from "@rsauth/contracts";
+import {
+  authRoutes,
+  bindToServer,
+  oidcSessionRequestSchema,
+  setupStatusBodySchema,
+} from "@rsauth/contracts";
 import { request, sessionBody } from "@web/auth/api";
 import { oidcCallback } from "@web/auth/oidc-paths";
 import { rememberName } from "@web/encryption/client";
@@ -81,7 +86,7 @@ export async function startOidc() {
     redirect_uri: redirectUri(),
     scope: "openid profile email",
     state: flow.state,
-    nonce: flow.nonce,
+    nonce: await bindToServer(location.origin, flow.nonce),
     code_challenge: await oauth.calculatePKCECodeChallenge(flow.verifier),
     code_challenge_method: "S256",
   }).toString();
@@ -117,7 +122,7 @@ export async function finishOidc() {
     server,
     client,
     tokenResponse,
-    { expectedNonce: flow.nonce, requireIdToken: true }
+    { expectedNonce: await bindToServer(location.origin, flow.nonce), requireIdToken: true }
   );
   const body = oidcSessionRequestSchema.parse({ idToken, nonce: flow.nonce });
   const session = await request(authRoutes.oidcSession, body);

@@ -51,6 +51,7 @@ import {
   readTurn,
 } from "@web/assistant/api";
 import { AuthError } from "@web/auth/api";
+import { deviceToken, keepDevice } from "@web/auth/device";
 import { messages } from "@web/auth/messages";
 import { openWorker, type PasswordTransport } from "@web/auth/password";
 import type { KeyAccess } from "@web/encryption/people";
@@ -293,6 +294,7 @@ export function passwordTransport({
   owner,
 }: Pick<Account, "origin" | "owner">): PasswordTransport {
   return {
+    server: origin,
     async start(body) {
       return { data: await invoke("plugin:reader|password_start", { origin, owner, ...body }) };
     },
@@ -308,16 +310,27 @@ export async function signInOidc(origin: string) {
 
 /** `owner` signs in again to an account that is open. */
 async function authenticate(origin: string, username: string, password: string, owner?: string) {
-  const { ask, close, exportKey } = openWorker();
+  const { ask, close, exportKey, serverProof } = openWorker();
   try {
     const credentialRequest = await ask({ kind: "login", password });
-    const start = opaqueLoginStartRequestSchema.parse({ username, credentialRequest });
+    const start = opaqueLoginStartRequestSchema.parse({
+      username,
+      credentialRequest,
+      device: deviceToken(origin, username),
+    });
     const { login, credentialResponse } = opaqueLoginStartResponseSchema
       .strict()
       .parse(await invoke("plugin:reader|start", { origin, owner, ...start }));
     const credentialFinalization = await ask({ kind: "finish", response: credentialResponse });
-    const finish = opaqueLoginFinishRequestSchema.parse({ login, credentialFinalization });
-    const signedIn = account.parse(await invoke("plugin:reader|finish", { origin, ...finish }));
+    const finish = opaqueLoginFinishRequestSchema.parse({
+      login,
+      credentialFinalization,
+      serverProof: await serverProof(origin),
+    });
+    const { device, ...signedIn } = account
+      .extend({ device: z.string().optional() })
+      .parse(await invoke("plugin:reader|finish", { origin, ...finish }));
+    keepDevice(origin, username, device);
     return { signedIn, exportKey: exportKey() };
   } finally {
     close();
@@ -373,12 +386,14 @@ const problem = z.object({
   code: z.enum([
     "UNREADABLE",
     "CLOSED",
+    "SHARE_UNAVAILABLE",
+    "CONTACT_UNAVAILABLE",
     "KEY_NEW",
     "KEY_CHANGED",
     "KEY_MISSING",
     "MEMBER_NEW",
+    "MEMBER_LEFT",
     "UNFINISHED",
-    "TASKS_RECOVERED",
     "TASKS_ORPHANED",
     "ASSIGNMENTS_PENDING",
     "FILE_MISSING",

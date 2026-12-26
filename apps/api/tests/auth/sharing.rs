@@ -78,21 +78,6 @@ async fn tag(client: &Client<'_>, path: &str) -> String {
     reply.headers[ETAG].to_str().expect("ETag").to_owned()
 }
 
-/// Reproduce an installation where the former deletion path kept the grant.
-pub async fn stale_member(pool: &DbPool, project: &str, member: &Value) {
-    let rows = sqlx::query(
-        "INSERT INTO members (owner_id, record_id, kind, account_id, role, invited_as, accepted_at)
-         SELECT owner_id, id, kind, $2, 'editor', 'root', now() FROM records
-         WHERE id = $1 AND deleted_at IS NOT NULL",
-    )
-    .bind(Uuid::parse_str(project.rsplit('/').next().unwrap()).unwrap())
-    .bind(Uuid::parse_str(account(member)).unwrap())
-    .execute(pool)
-    .await
-    .expect("legacy grant");
-    assert_eq!(rows.rows_affected(), 1);
-}
-
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn deleting_shared_records_ends_access_and_allows_encryption(pool: DbPool) {
@@ -129,7 +114,6 @@ async fn deleting_shared_records_ends_access_and_allows_encryption(pool: DbPool)
         }
     }
 
-    stale_member(&pool, &direct, &root).await;
     let before = reader.get("/api/v1/changes").await.body;
     crate::tasks::project(writer).await;
     assert_eq!(reader.get("/api/v1/changes").await.body, before);
@@ -413,6 +397,50 @@ async fn a_goal_shares_all_its_projects_with_the_higher_role(pool: DbPool) {
         .await;
     done(&removed);
     missing(&member.get(&goal).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_inherited_editor_changes_tasks_without_revising_the_goal(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor) = (client(&user), client(&root));
+    let (goal_id, goal) = create(&owner, GOALS, None, json!({"title":"Garden"})).await;
+    let (_, project) = create(
+        &owner,
+        COLLECTION,
+        None,
+        json!({"title":"Beds","goalId":goal_id}),
+    )
+    .await;
+    join(&owner, &editor, &goal, "root", "editor").await;
+    let people = editor.get(&format!("{project}/members")).await.body;
+    assert_eq!(people["items"][1]["inherited"], true);
+    let original = owner.get(&goal).await;
+
+    let tasks = format!("{project}/tasks");
+    let (_, task) = create(&editor, &tasks, Some(FIRST), json!({"title":"Dig"})).await;
+    let changes = json!({"title":"Plant","status":"done"});
+    let edited = editor.write("PATCH", &task, Some(FIRST), changes).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(data(&owner.get(&task).await.body, "title"), "Plant");
+    let current = tag(&editor, &task).await;
+    done(
+        &editor
+            .write("DELETE", &task, Some(&current), Value::Null)
+            .await,
+    );
+    missing(&owner.get(&task).await);
+    assert_eq!(owner.get(&goal).await.body, original.body);
+
+    let renamed = owner
+        .write("PATCH", &goal, Some(FIRST), json!({"title":"Orchard"}))
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(data(&editor.get(&goal).await.body, "title"), "Orchard");
 }
 
 /// Routes a shared goal or project keeps to its owner, by the end of the path.

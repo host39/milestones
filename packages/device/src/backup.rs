@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupTombstone, DependencyId,
-    DomainError, DomainResult, FieldValue, Goal, IterationSchedule, MergePlan, Presentation,
-    ProjectFields, ProjectHeader, ProjectStatus, Record, Schedule, TaskDetails, TaskSort,
-    TaskStatus, WipLimit, WorkFields, WorkHeader, WorkParent,
+    DomainError, DomainResult, FieldType, FieldValue, Goal, IterationSchedule, MergePlan,
+    Presentation, ProjectFields, ProjectHeader, ProjectStatus, Record, Schedule, TaskDetails,
+    TaskSort, TaskStatus, WipLimit, WorkFields, WorkHeader, WorkParent,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -51,6 +52,8 @@ pub struct Backup {
     pub rows: BTreeMap<&'static str, Vec<String>>,
     /// The attachments, in the order of their rows.
     pub files: Vec<Attachment>,
+    /// Records that the archive could only keep in part.
+    pub omissions: BTreeSet<(RecordKind, Uuid)>,
 }
 
 /// Where the sealed file of a restored attachment is, and its key.
@@ -97,10 +100,12 @@ struct Reader<'a> {
     owner: Uuid,
     /// `None` for the whole account.
     selected: Option<&'a BTreeSet<Uuid>>,
+    include_attachments: bool,
     /// Entries of each record in the order they were made.
     history: HashMap<Uuid, Vec<&'a Event>>,
     rows: BTreeMap<&'static str, Vec<String>>,
     files: Vec<Attachment>,
+    omissions: BTreeSet<(RecordKind, Uuid)>,
 }
 
 impl<'a> Reader<'a> {
@@ -250,10 +255,30 @@ impl<'a> Reader<'a> {
                 self.push("workLinks", &row);
             }
             for (field, value) in &work.values {
-                let is_kept = self.data.fields.get(*field);
-                if is_kept.is_some_and(|row| is_live(row.record(), self.owner)) {
-                    self.push_value(project, id, *field, value)?;
+                let Some(definition) = self
+                    .data
+                    .fields
+                    .get(*field)
+                    .filter(|row| is_live(row.record(), self.owner))
+                else {
+                    continue;
+                };
+                // An option removal or field conversion can cross a value written
+                // on another device. Keep the live value and mark the backup as partial.
+                let unavailable = match value {
+                    FieldValue::Text(_) => true,
+                    FieldValue::SingleSelect(option) => !definition.has_option(*option),
+                    _ => false,
+                };
+                if unavailable
+                    && work.is_task()
+                    && definition.field.project_id() == project
+                    && definition.field.field_type() == FieldType::SingleSelect
+                {
+                    self.omissions.insert((RecordKind::Work, id));
+                    continue;
                 }
+                self.push_value(project, id, *field, value)?;
             }
             for (view, rank) in &work.ranks {
                 let is_kept = self.data.views.get(*view);
@@ -454,15 +479,29 @@ impl<'a> Reader<'a> {
                 self.push_record("dependencies", dependency.record(), row);
             }
         }
+        if !self.include_attachments {
+            return;
+        }
         for AttachmentRow { item, .. } in data.attachments.values() {
+            if !is_live(item.record(), self.owner) {
+                continue;
+            }
             let target = target_id(item.target());
             let (goal, work) = match item.target() {
                 // The server leaves the files of goals out of a selection.
-                AttachmentTarget::Goal(id) if self.selected.is_none() => (Some(id), None),
+                AttachmentTarget::Goal(id) if self.selected.is_none() => {
+                    if data.retained_goal_attachment(self.owner, item) {
+                        // Keep a file that arrived after a different device deleted
+                        // its goal. The archive cannot restore it to that target.
+                        self.omissions.insert((RecordKind::Attachment, item.id()));
+                        continue;
+                    }
+                    (Some(id), None)
+                }
                 AttachmentTarget::Goal(_) => continue,
                 _ => (None, work.get(&target)),
             };
-            if !is_live(item.record(), self.owner) || goal.is_none() && work.is_none() {
+            if goal.is_none() && work.is_none() {
                 continue;
             }
             let row = json!({
@@ -616,6 +655,7 @@ impl Writer<'_> {
         clear_about!(events, |row| row.record);
         for id in before.keys() {
             self.data.work_links.remove(*id);
+            self.data.progress.remove(*id);
         }
         self.before = before;
     }
@@ -810,6 +850,19 @@ impl Writer<'_> {
 }
 
 impl Store {
+    /// A task without a readable, live project would silently disappear from an export.
+    pub fn orphaned_tasks(&self, owner: Uuid) -> usize {
+        self.read(|data| {
+            data.work
+                .values()
+                .filter(|row| {
+                    is_live(row.record(), owner)
+                        && data.live_project(owner, row.parent.project_id()).is_none()
+                })
+                .count()
+        })
+    }
+
     /// What a backup of the account has, or of the `selected` ones of its projects.
     pub fn back_up(
         &self,
@@ -832,21 +885,18 @@ impl Store {
                 data,
                 owner,
                 selected,
+                include_attachments,
                 history,
                 rows: BTreeMap::new(),
                 files: Vec::new(),
+                omissions: BTreeSet::new(),
             };
             reader.read_all()?;
-            let Reader {
-                mut rows,
-                mut files,
-                ..
-            } = reader;
-            if !include_attachments {
-                rows.remove("attachments");
-                files.clear();
-            }
-            Ok(Backup { rows, files })
+            Ok(Backup {
+                rows: reader.rows,
+                files: reader.files,
+                omissions: reader.omissions,
+            })
         })
     }
 

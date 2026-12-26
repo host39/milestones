@@ -31,6 +31,7 @@ Encryption is a switch for the whole account and off by default. An encrypted ac
 | Field | Why the server needs it | What it tells |
 | --- | --- | --- |
 | `sealed_records.kind` | Decides what an editor may change | How many tasks, comments, labels, activities and so on there are |
+| `sealed_records.removed` | Lets sharing end once all live records have moved out | Which rows now carry a removal marker |
 | `id`, `version`, `seq`, `kid`, size | Sync, conflicts and replaced keys | When something changes, and about how long it is |
 | `file_id` and `sealed_files` | Checks access and storage limits, removes unused files | Number, size and upload time of files, and which attachment has which |
 | `sealed_spaces` | A shared goal or project has a key of its own | Its random id, whether it is a goal or a project, and which goal it belongs to |

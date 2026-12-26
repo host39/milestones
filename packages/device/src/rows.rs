@@ -6,11 +6,14 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use milestones_core::{
     ActivitySource, AppLinks, Attachment, DomainError, DomainResult, Edit, FieldOption, FieldValue,
-    Iteration, IterationSchedule, ProjectField, ProjectHeader, ProjectView, Record, WipLimit,
-    WorkHeader, WorkParent,
+    Iteration, IterationSchedule, ProjectField, ProjectHeader, ProjectStatus, ProjectView, Record,
+    Shared, WipLimit, WorkHeader, WorkParent,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// How many edits of its tasks a project can have since its owner last changed it.
+const MAX_AHEAD: i64 = 1 << 40;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Totals {
@@ -18,12 +21,22 @@ pub struct Totals {
     pub total: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Only the owner's devices write it. The revision, the status and the time of the last change in
+/// it are those of the owner's last edit: [`ProgressRow`] has the current ones.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProjectRow {
     pub header: ProjectHeader,
     pub assistant_excluded: bool,
     /// Progress by day in `YYYY-MM-DD`.
     pub samples: BTreeMap<String, Totals>,
+}
+
+/// The part of a project that changes with its tasks, under the ID of the project. Editors write it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProgressRow {
+    pub revision: i64,
+    pub updated_at: Timestamp,
+    pub status: ProjectStatus,
 }
 
 /// A task or subtask.
@@ -106,6 +119,23 @@ pub struct Choice {
     pub muted: Vec<Uuid>,
 }
 
+/// The owner's decision about direct access to one group. An old project seat alone does not
+/// distinguish a direct invitation from access through its goal.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DirectGrant {
+    Invited,
+    Removed,
+    Confirm,
+}
+
+/// What the owner made a group for. The server also says so, and could name something private.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Share {
+    pub target: Shared,
+    /// Nothing is sealed for the group anymore, even when the server brings it back.
+    pub ended: bool,
+}
+
 /// The only one has the ID of the account. The notifications are not in it: a device finds them in
 /// the records it reads, so the server does not see when somebody is told something.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -114,6 +144,12 @@ pub struct Inbox {
     /// RSAuth fingerprints include both the account and its public key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contacts: BTreeMap<String, String>,
+    /// By group. A group that is missing here is not one that the owner made.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shares: BTreeMap<Uuid, Share>,
+    /// Group, then account. Only the owner's devices can read or change these decisions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<Uuid, BTreeMap<Uuid, DirectGrant>>,
     /// Oldest first.
     pub choices: Vec<Choice>,
     pub read: BTreeSet<Uuid>,
@@ -126,6 +162,39 @@ impl ProjectRow {
 
     pub fn id(&self) -> Uuid {
         self.header.id()
+    }
+
+    pub fn progress(&self) -> ProgressRow {
+        ProgressRow {
+            revision: self.record().revision(),
+            updated_at: self.record().updated_at(),
+            status: self.header.status(),
+        }
+    }
+
+    /// Brings the project to the state of its tasks. An editor's device could write any revision:
+    /// one that this project cannot have reached is not used, or the owner could not edit it.
+    pub fn advance_to(&mut self, progress: ProgressRow) -> DomainResult<()> {
+        let record = *self.record();
+        let ahead = progress.revision.saturating_sub(record.revision());
+        if record.is_deleted() || !(0..=MAX_AHEAD).contains(&ahead) {
+            return Ok(());
+        }
+        let record = Record::restore(
+            record.owner(),
+            record.id(),
+            record.created_at(),
+            progress.updated_at.max(record.updated_at()),
+            progress.revision,
+            None,
+        )?;
+        self.header = ProjectHeader::restore(
+            record,
+            self.header.goal_id(),
+            self.header.fields().clone(),
+            progress.status,
+        )?;
+        Ok(())
     }
 }
 

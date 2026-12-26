@@ -52,6 +52,7 @@ pub fn config() -> AppConfig {
 pub async fn app_with(config: AppConfig) -> Router {
     let auth_config = AuthConfig::builder()
         .opaque_setup(Fakes::SETUP)
+        .public_url("http://localhost:3000")
         .setup_token("test-only-setup-token")
         .build()
         .expect("auth config");

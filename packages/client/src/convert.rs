@@ -8,31 +8,26 @@ use milestones_contracts::sealed::{
     PlainRecordsDto,
 };
 use milestones_core::domains::sealed::RecordKind;
-use rsauth::vault::{Keys, Slot};
-use serde_json::Value;
+use rsauth::vault::{Keys, RetiredKey, Slot, Standing, standing};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::engine::{Engine, Me, require_recovery};
 use crate::fault::Fault;
 use crate::files::seal_file;
-use crate::keys::{GROUPS, Seen, VAULT, seal};
+use crate::keys::{ENCRYPTION_OFF, GROUPS, Membership, Seen, VAULT, seal};
 use crate::random;
 use crate::server::{Api, Server};
 use crate::state::State;
 use crate::sync::SEALED;
 
 const ATTACHMENT: &str = "attachment";
+const VAULT_IN_USE: &str = "VAULT_IN_USE";
 const ATTEMPTS: usize = 3;
 
 #[derive(serde::Deserialize)]
 struct Next {
     epoch: i64,
-}
-
-#[derive(serde::Deserialize)]
-struct Membership {
-    id: Uuid,
-    manager: bool,
 }
 
 /// Points the row of an attachment to another copy of its file.
@@ -49,10 +44,6 @@ fn file_of(content: &Value) -> Result<Uuid, Fault> {
     let file = content.pointer("/item/file_id").and_then(Value::as_str);
     file.and_then(|file| file.parse().ok())
         .ok_or_else(|| Fault::Answer("an attachment without a file".to_owned()))
-}
-
-fn is_missing_vault(fault: &Fault) -> bool {
-    fault.is_missing()
 }
 
 impl<S: Server> Engine<S> {
@@ -183,6 +174,18 @@ impl<S: Server> Engine<S> {
                 "TASKS_ORPHANED",
             ));
         }
+        if self.store.has_retained_goal_attachments(self.account()) {
+            return Err(Fault::rule(
+                "Some files belong to deleted goals. Keep encryption on and preserve this account until you recover those files.",
+                "ATTACHMENTS_ORPHANED",
+            ));
+        }
+        self.end_groups(state).await?;
+        match self.check_end().await {
+            // The vault protects the sealed records until they are back in plaintext.
+            Err(fault) if fault.code() == VAULT_IN_USE => {}
+            result => result?,
+        }
         let mut records = Vec::new();
         for (kind, id) in state.own_records() {
             // The server already has its own inbox. Device-only state stays private.
@@ -224,30 +227,54 @@ impl<S: Server> Engine<S> {
         Ok(())
     }
 
-    async fn delete_vault(&self, state: &mut State) -> Result<(), Fault> {
+    /// Groups without a space are left over from interrupted changes and declined invitations.
+    async fn end_groups(&self, state: &State) -> Result<(), Fault> {
         let api = self.api();
-        // Groups without a space are left over from interrupted changes.
-        let groups: Vec<Membership> = api.list(GROUPS.to_owned()).await?;
-        for Membership { id, manager } in groups {
+        let proof = json!({"proof": state.ring.current.proof()});
+        for Membership { id, manager, .. } in api.list(GROUPS.to_owned()).await? {
             if manager {
-                api.act("DELETE", format!("{GROUPS}/{id}")).await?;
+                api.send("DELETE", format!("{GROUPS}/{id}"), &proof).await?;
             } else {
                 api.act("POST", format!("{GROUPS}/{id}/leave")).await?;
             }
         }
+        Ok(())
+    }
+
+    /// Whether the server would end the encryption now. A signed end cannot be taken back, so this
+    /// comes before every one.
+    async fn check_end(&self) -> Result<(), Fault> {
+        let end = format!("{VAULT}/disable");
+        self.api().act("GET", end).await.map(drop)
+    }
+
+    async fn delete_vault(&self, state: &mut State) -> Result<(), Fault> {
+        let api = self.api();
         let header = match self.read_vault(state).await {
             Ok(header) => header,
-            Err(fault) if is_missing_vault(&fault) => return Ok(()),
+            Err(fault) if fault.code() == ENCRYPTION_OFF => {
+                // An earlier attempt ended it, and its answer was lost. The person asks for the
+                // end here and now.
+                let retired: Vec<RetiredKey> = api.list(format!("{VAULT}/retired")).await?;
+                let keys = &state.ring.current;
+                return match standing(Some(keys), state.epoch, None, &retired, true)? {
+                    Standing::Off => Ok(()),
+                    _ => Err(fault),
+                };
+            }
             Err(fault) => return Err(fault),
         };
+        self.end_groups(state).await?;
+        self.check_end().await?;
         let request = state.ring.current.disable(&header, Some(state.epoch))?;
         api.send("POST", format!("{VAULT}/disable"), &request)
             .await
             .map(drop)
     }
 
-    /// Replaces the key of the account. Every device has to be unlocked again, with one of the new
-    /// `slots`. The files keep their own keys.
+    /// Replaces the key of the account and its sharing key. Every device has to be unlocked again,
+    /// with one of the new `slots`, and the people this account shares with have to accept its new
+    /// code. The files keep their own keys.
     ///
     /// An interrupted replacement continues with the next [`Engine::open`].
     pub async fn replace_key(&self, keys: Keys, slots: Vec<Slot>) -> Result<(), Fault> {
@@ -256,21 +283,30 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         state.require_recovered()?;
+        if state.spaces.values().any(|held| held.sharing_pending) {
+            return Err(Fault::rule(
+                "Finish updating sharing before replacing your key.",
+                "SHARING_UNAVAILABLE",
+            ));
+        }
         let header = self.read_vault(&mut state).await?;
+        let (circle, sharing) = state.circle.renew(&keys)?;
         let (request, header) = keys.rotate(
             &mut random,
             &state.ring.current,
             &header,
             slots,
             Some(state.epoch),
+            Some(sharing),
         )?;
         api.send("POST", format!("{VAULT}/rotate"), &request)
             .await?;
         state.ring.replace(keys);
+        state.circle = circle;
         state.settled = None;
         state.epoch = header.epoch;
-        let State { circle, ring, .. } = &mut *state;
-        circle.store(&api, ring).await?;
+        // Every shared goal and project lists the new sharing key and gets a new key of its own.
+        self.follow_up(&mut state).await;
         state.reseal(&api, &self.store).await
     }
 }

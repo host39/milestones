@@ -106,7 +106,7 @@ async fn refused(fault: Fault) -> Error {
     }
     match fault.code().as_str() {
         "OFFLINE" => Error::Offline,
-        "ACCOUNT_NOT_ENCRYPTED" => Error::NotEncrypted,
+        "ACCOUNT_NOT_ENCRYPTED" | "ENCRYPTION_OFF" => Error::NotEncrypted,
         "ENCRYPTION_LOCKED" => Error::Locked,
         "UNAUTHORIZED" => Error::Expired,
         _ => Error::Refused(fault.message().await),
@@ -137,8 +137,6 @@ impl<S: Server> Device<S> {
         let owner = me.id;
         let engine = match Engine::open(server, me, keys.clone(), seen).await {
             Ok(engine) => engine,
-            // Turning encryption off deletes the vault.
-            Err(Fault::Refused(reply)) if reply.status == 404 => return Err(Error::NotEncrypted),
             Err(fault) => return Err(refused(fault).await),
         };
         match engine.is_encrypted().await {
@@ -179,11 +177,8 @@ impl<S: Server> Device<S> {
     }
 
     /// Keep this after every answer.
-    pub async fn seen(&self) -> Result<Seen> {
-        match self.engine.seen().await {
-            Ok(seen) => Ok(seen),
-            Err(fault) => Err(refused(fault).await),
-        }
+    pub async fn seen(&self) -> Seen {
+        self.engine.seen().await
     }
 
     fn grant(&self) -> McpGrant {

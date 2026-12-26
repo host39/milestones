@@ -1,0 +1,67 @@
+# Dynamic configuration for the Traefik file provider.
+# Replace the example hosts and use private, directly reachable upstreams.
+http:
+  routers:
+    authelia-portal:
+      entryPoints: [websecure]
+      rule: Host(`auth.example.com`)
+      middlewares: [strip-identity]
+      service: authelia
+      tls: {}
+    milestones-exchange:
+      entryPoints: [websecure]
+      rule: Host(`milestones.example.com`) && Method(`POST`) && Path(`/web/api/auth/forward/session`)
+      priority: 30
+      middlewares: [strip-identity, authelia-exchange]
+      service: milestones
+      tls: {}
+    milestones-clients:
+      entryPoints: [websecure]
+      rule: >-
+        Host(`milestones.example.com`) &&
+        (PathPrefix(`/api/`) || Path(`/mcp`) || PathPrefix(`/.well-known/oauth-`) ||
+        Path(`/oauth/register`) || Path(`/oauth/token`) || PathPrefix(`/web/api/`) ||
+        Path(`/health`) || PathPrefix(`/health/`) || Path(`/auth/android/callback`))
+      priority: 20
+      middlewares: [strip-identity]
+      service: milestones-clients
+      tls: {}
+    milestones-browser:
+      entryPoints: [websecure]
+      rule: Host(`milestones.example.com`)
+      priority: 10
+      middlewares: [strip-identity, authelia-browser]
+      service: milestones
+      tls: {}
+  middlewares:
+    strip-identity:
+      headers:
+        customRequestHeaders:
+          Remote-User: ""
+          Remote-Name: ""
+          Remote-Email: ""
+          Remote-Groups: ""
+    authelia-exchange:
+      forwardAuth:
+        address: http://authelia:9091/api/authz/forward-auth
+        trustForwardHeader: true
+        authResponseHeaders: [Remote-User, Remote-Name]
+    authelia-browser:
+      forwardAuth:
+        address: http://authelia:9091/api/authz/forward-auth
+        trustForwardHeader: true
+  services:
+    authelia:
+      loadBalancer:
+        servers:
+          - url: http://authelia:9091
+    milestones:
+      loadBalancer:
+        servers:
+          - url: http://api:3000
+    milestones-clients:
+      loadBalancer:
+        responseForwarding:
+          flushInterval: "-1ms"
+        servers:
+          - url: http://api:3000

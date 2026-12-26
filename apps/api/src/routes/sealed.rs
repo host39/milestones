@@ -42,6 +42,7 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 /// Shown for an account that was deleted while the request ran.
 const UNKNOWN: &str = "Unknown";
 
+/// Requests of an ordinary size.
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(encryption))
@@ -53,13 +54,16 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(invite))
         .routes(routes!(set_role, remove_member))
         .routes(routes!(accept, decline))
-        .route_layer(DefaultBodyLimit::max(64 * 1024))
-        .merge(
-            OpenApiRouter::new()
-                .routes(routes!(records))
-                .routes(routes!(save))
-                .route_layer(DefaultBodyLimit::max(MAX_BODY)),
-        )
+        .routes(routes!(records))
+        .route_layer(from_fn(deadline))
+        .route_layer(from_fn(check_expected_owner))
+}
+
+/// Records and files, which can be large.
+pub fn uploads() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(save))
+        .route_layer(DefaultBodyLimit::max(MAX_BODY))
         .route_layer(from_fn(deadline))
         .merge(convert::router())
         .merge(files::router())
@@ -128,10 +132,11 @@ fn record(record: SealedRecord) -> SealedRecordDto {
         id: record.id,
         version: record.version,
         seq: record.seq,
-        content: record.content.map(|content| EnvelopeDto {
-            kid: content.kid,
-            sealed: content.data,
-        }),
+        content: EnvelopeDto {
+            kid: record.content.kid,
+            sealed: record.content.data,
+        },
+        removed: record.removed,
         file_id: record.file,
     }
 }
@@ -153,7 +158,8 @@ fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
         kind: kind(&input.kind)?,
         id: input.id,
         version: input.version,
-        content: input.content.map(envelope).transpose()?,
+        content: envelope(input.content)?,
+        removed: input.removed,
         file: input.file_id,
     })
 }

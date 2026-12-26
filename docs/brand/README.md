@@ -86,3 +86,7 @@ Every text token in `colors/tokens.css` is 4.5:1 or more on its canvas and surfa
 - Headings: Outfit SemiBold (600).
 - Body and interface: Inter, 400 and 500.
 - The wordmark is outlined, so it needs no font installed.
+
+## Branding Permissions
+
+See [BRANDING.md](../../BRANDING.md) for logo and icon reuse, including in forks.

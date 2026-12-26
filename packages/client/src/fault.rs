@@ -71,8 +71,29 @@ impl Fault {
         )
     }
 
+    /// What this device asked for cannot be done, now or on another try with the same content.
+    pub(crate) fn is_refusal(&self) -> bool {
+        match self {
+            Self::Refused(reply) => matches!(reply.status, 400 | 403 | 404 | 413 | 422),
+            Self::Domain(_) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_missing(&self) -> bool {
         matches!(self, Self::Refused(reply) if reply.status == 404)
+    }
+
+    /// A busy proxy may return just the status. Keep named account and history errors.
+    pub(crate) fn is_temporary_read(&self) -> bool {
+        let Self::Refused(reply) = self else {
+            return false;
+        };
+        matches!(reply.status, 429 | 503)
+            && matches!(
+                reply.code(),
+                None | Some("TEMPORARILY_UNAVAILABLE" | "RATE_LIMITED")
+            )
     }
 
     /// The code and the message for an app that unlocks an account or changes its keys.
@@ -149,5 +170,25 @@ impl Reply {
             headers: vec![("content-type".to_owned(), "application/json".to_owned())],
             body: body.to_string().into_bytes(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temporary_reads_exclude_session_vault_and_history_errors() {
+        for (status, code) in [
+            (401, "UNAUTHORIZED"),
+            (403, "FORBIDDEN"),
+            (503, "ENCRYPTION_UNAVAILABLE"),
+            (409, "SHARING_CONFLICT"),
+            (409, "SEALED_HISTORY_CHANGED"),
+        ] {
+            let fault = Fault::Refused(Reply::error(status, String::new(), code));
+            assert!(!fault.is_temporary_read());
+        }
+        assert!(!Fault::Offline.is_temporary_read());
     }
 }

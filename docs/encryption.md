@@ -18,7 +18,7 @@ Resetting a forgotten sign-in password does not unlock the data. Unlock with ano
 
 **Replace Key** changes the key for your private records. Save the new recovery key, unlock your other devices again and add your security keys again.
 
-Your sharing code and the keys for shared goals and projects stay the same. **A lost device may still read new shared work.** Choose **Review and End Sessions** before you create the key. End the lost device’s session or choose **End Other Sessions** to keep only your current session. If the server does not offer session management, contact its administrator. Signing a device out cannot erase copies it already has.
+Your sharing code changes in the same step. Everybody you share with has to compare the new code with you before sharing goes on. Shared goals and projects of yours get a new key when your device next synchronizes, and those of others when their owner accepted your new code. After that, a lost device cannot open new shared work. It can still open what was shared before. Choose **Review and End Sessions** before you create the key. End the lost device’s session or choose **End Other Sessions** to keep only your current session. If the server does not offer session management, contact its administrator. Signing a device out cannot erase copies it already has.
 
 ## What the Server Still Sees
 
@@ -43,14 +43,20 @@ Conversion failure logs retain stable error codes. PostgreSQL validation failure
 
 ## Share Encrypted Projects and Goals
 
-Before you invite someone or join a project or goal, check the account and key code, even if you have shared work before. The first name you confirmed for that key stays in your encrypted account. **People**, invitations and inbox notifications show the saved name alongside the current name and username when the device can match the key. An open invitation hides the recipient’s username until they join. A saved name identifies the key you confirmed. It cannot prove who wrote a particular comment.
+Both people need encryption. Before inviting someone or joining their project or goal, check the account and compare the key code over a call or in person, including when you have shared work before. Each shared project has a key of its own.
 
-Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone revokes their app access. The owner’s device then updates the group key. Check **People** for an unfinished key update. Members may have kept records they already read.
+The first name you confirm for a key stays in your encrypted account. **People**, invitations and inbox notifications show the saved name alongside the current name and username when the device can match the key. An open invitation hides the recipient’s username until they join.
+
+Removing someone from a goal ends their access through that goal. A separate project invitation can still give them access. For older projects you may need to confirm who has direct access. When someone loses their last way into a project, your device changes its key. They can still have copies of what they read earlier.
+
+If a sharing change is unfinished, refresh and check **People** for a pending key update. If the person you removed is still listed, remove them again. A task that is too large or an attachment whose file is missing can also hold a change up. Shorten or delete it in the project that you stopped sharing. Everything else keeps working meanwhile, and people who left have no key. To give them access again later, send a new invitation.
+
+Someone who left a project or goal gets its key again only after they accept a new invitation and open Milestones. Until then the app tells the owner that they gave up the key.
 
 - The encrypted copy contains the project’s labels and any account labels assigned to live tasks or subtasks. The viewer’s label picker shows labels in use.
 - A task’s links to other apps stay private. Deleting a task removes its text and comments from the shared copy. People who already had access may have saved them.
 - You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
-- Viewers and editors are limited by the server. It cannot see what an editor writes, so someone with a changed app could rename the project or write in another member’s name.
+- Only the owner can change the details of a shared goal or project. Editors can add, edit and delete tasks in its projects. The server refuses an editor who changes the project itself: its title, goal, settings, archive state or deletion. An editor with a changed app can still write anything into tasks, comments and the project’s progress, and the server cannot verify the author named in a comment.
 
 Encrypted comments retain the author’s account ID after the person leaves. The server resolves a name only while the two accounts share a space. A comment can still be read when its author’s name is unavailable.
 
@@ -58,17 +64,21 @@ If a task moves while you’re writing a comment and the thread becomes unavaila
 
 ## Back Up and Restore
 
+When a device reports older data or an unverified removal, check the affected projects before editing. Every deletion leaves a sealed proof, so a record that is missing without one may have been withheld by the server. Compare your recent work with another device or a backup.
+
 **Download Backup** and **Import Backup** in **Settings** work on your device. The server gets nothing of the file, and only sealed records of what you import. The archive is the same as that of [any other account](./deployment-container.md#account-exports), so it also restores into an account without encryption, and the other way round.
 
-An older device could lose the connection midway through deleting a project. On opening a private account, Milestones moves surviving tasks to a new archived **Recovered tasks** project when it can verify the deletion and preserve the tasks. The project is excluded from the assistant and AI apps. The original project stays deleted. If the device cannot safely move the tasks, for example because a parent is unreadable or they have project-specific values, it leaves them encrypted and warns you. Full backups and turning encryption off wait for recovery. You can still back up individual intact projects.
+If a server restore brings back only part of a deleted project, tasks can be left without their project. They stay encrypted in the account and Milestones warns you. Full backups and turning encryption off wait until another device has them again. You can still back up individual intact projects.
 
 - The app suggests an archive protected by a password. Without one, anybody who gets the file can read all of it. Nobody can recover the password.
-- The backup preview lists records this device could not read by kind, count and an example ID. You can merge the readable records from an incomplete backup. Keep the original account and any other device copies until you have recovered the rest.
+- The backup preview lists missing data by kind, count and an example ID. You can merge the readable data from an incomplete backup. If another device converts a text field to single select while you add a text value, the backup keeps the task and its history and lists the missing value under work items. Open the task’s **Custom Fields** to copy the earlier text. **Clear Earlier Text** removes that value when you’re ready to make a complete backup or turn encryption off. If a saved choice is no longer available, **Clear Earlier Choice** in the task’s **Custom Fields** removes that value. Until then, a backup reports the missing choice with the affected task. A file uploaded after another device deletes its goal stays encrypted in the account, and a backup that includes attachments lists it as missing. In the browser or PWA, open **Settings**, **Encryption**, then **Files From Deleted Goals**. Use **Download a Copy** to save an unencrypted copy. The original file stays encrypted in the account until you confirm **Remove Retained Copy**. Confirm that you have saved any copies you need before removing the retained files to turn encryption off. Keep the original account and any other device copies until you have recovered the rest.
 - **Replace All Planning Data** needs a full backup, and sharing has to end first.
 - Your device holds the whole archive in memory, so it can have at most 512 MiB. Select fewer projects or leave out the attachments of a larger account.
 - A backup does not have your keys. Keep the recovery key as well.
 
 ## Devices
+
+If a project or goal shared with you is temporarily unavailable, Milestones keeps the rest of your workspace open and shows a notice for that share. Refresh to try again.
 
 When devices edit the same links at once, an owner's device checks them after synchronization. It keeps one copy of each label assignment and dependency, choosing the lowest ID. A deleted label cannot be applied again. When a task moves, account-wide labels follow the task and its subtasks. Project labels stay in their project. The device checks dependencies in a consistent order and removes links that lead back to a predecessor on the same path.
 
@@ -80,6 +90,8 @@ When devices edit the same links at once, an owner's device checks them after sy
 
 The Android app opens encrypted accounts too. Signing in with your password unlocks them, or enter your passphrase or recovery key. **Stay Unlocked on This Phone** keeps the key behind the Android Keystore. Turn it off in the app’s settings to be asked at each start. Security keys, turning encryption on or off, replacing keys, backups and sharing need the browser.
 
+Turning encryption off ends it for the device you do it on. Each other device stops and asks once.
+
 A browser or phone remembers that it saw your account encrypted, also after you sign out. It asks you before it continues when:
 
 | Message | What happened |
@@ -88,7 +100,7 @@ A browser or phone remembers that it saw your account encrypted, also after you 
 | **The Server Is Behind** | The server sent older keys than this device has seen. Continue only if its administrator restored a backup. |
 | **Let Them In** | The server names someone in a shared project whom none of your devices let in. Compare the code of their key first. |
 
-After a server restore, check tasks, files and sharing on each device before clearing its saved records. A device can resend changes from a private account when no one has edited the restored copy yet. If two histories have diverged, the device shows the server’s current records and preserves its older encrypted copy. Matching version numbers do not prove the contents match. Keep that device’s storage until you have checked what is missing. Files uploaded after the backup may need to be attached again from the originals.
+After a server restore, check tasks, files and sharing on each device before clearing its saved records. A device can resend changes from a private account when no one has edited the restored copy yet. If two histories have diverged, the device shows the server’s current records and preserves its older encrypted copy. Matching version numbers do not prove the contents match. Keep that device’s storage until you have checked what is missing. Recovery notices can show the names of missing attachments from your earlier private work and projects you own and still share. If an earlier copy contains many missing attachments, more names can appear after the next sync. Attach the originals again when the backup predates the files.
 
 If the server and your browser both changed after a restore, the current server version opens. Choose **Recover Earlier Copy** before signing out or clearing the encrypted cache. **Download Earlier ZIP** saves this browser’s older private planning records. Anyone with the ZIP can read it. Compare its `data.json` with your current work and copy across the changes you want to keep. This ZIP excludes shared spaces, attachments, comments and status updates. It cannot replace all planning data.
 

@@ -224,7 +224,8 @@ async fn enable(
             kind,
             id,
             version: 1,
-            content: Some(content),
+            content,
+            removed: false,
             file,
         });
     }
@@ -273,7 +274,7 @@ async fn enable(
         (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT when something changed since the records were read, or ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
-        (status = 422, description = "SHARING_ACTIVE, FILE_MISSING or RECORD_ID_RESERVED", body = ErrorResponse),
+        (status = 422, description = "SHARING_ACTIVE, FILE_MISSING, ATTACHMENTS_ORPHANED or RECORD_ID_RESERVED", body = ErrorResponse),
         (status = 429, description = "ENCRYPTION_BUSY", body = ErrorResponse)
     )
 )]

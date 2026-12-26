@@ -162,6 +162,8 @@ async function encryption(
     route.fulfill({ json: { data: { epoch: server.epoch } } })
   );
   await page.route("**/web/api/auth/vault/disable", (route) => {
+    // The question before the end changes nothing.
+    if (route.request().method() === "GET") return route.fulfill({ status: 204 });
     server.vault = undefined;
     server.sharing = undefined;
     server.epoch++;
@@ -235,13 +237,14 @@ async function createKey(page: Page) {
   return { dialog, recovery };
 }
 
-type Change = { kind: string; id: string; version: number; content: object | null };
+type Change = { kind: string; id: string; version: number; content: object; removed?: boolean };
 
 /** Keeps the sealed records of the account. */
 async function sealedRecords(page: Page, server: Awaited<ReturnType<typeof encryption>>) {
   const { records } = server;
-  function save({ kind, id, version, content }: Change) {
-    records.set(`${kind} ${id}`, { kind, id, version, content, fileId: null, seq: ++server.seq });
+  function save({ kind, id, version, content, removed = false }: Change) {
+    const row = { kind, id, version, content, removed, fileId: null, seq: ++server.seq };
+    records.set(`${kind} ${id}`, row);
   }
   await page.route("**/web/api/v1/sealed/**", (route) => {
     const request = route.request();
@@ -415,7 +418,9 @@ async function createProject(page: Page, title: string) {
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
 }
 
-test("Replace Key explains what stays shared before creating a new key", async ({ page }) => {
+test("Replace Key says that the sharing code changes before creating a new key", async ({
+  page,
+}) => {
   test.slow();
   const server = await encryption(page);
   await sealedRecords(page, server);
@@ -430,10 +435,8 @@ test("Replace Key explains what stays shared before creating a new key", async (
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Encryption", exact: true }).click();
   await dialog.getByRole("button", { name: "Replace Key" }).click();
-  await expect(dialog).toContainText(
-    "Your sharing code and the keys for shared work stay the same."
-  );
-  await expect(dialog).toContainText("A lost device may still read new shared work.");
+  await expect(dialog).toContainText("Your sharing code changes.");
+  await expect(dialog).toContainText("Everybody you share with has to compare it with you again.");
   await expect(dialog.getByLabel("Unlock with")).toBeVisible();
   await expect(dialog.locator("output")).toHaveCount(0);
 
@@ -482,6 +485,22 @@ test("Replace Key explains what stays shared before creating a new key", async (
   await expect(dialog.getByLabel("Unlock with")).toBeVisible();
   await expect(dialog.locator("output")).toHaveCount(0);
   expect(ended).toBe(1);
+});
+
+test("Encryption settings shows when no files from deleted goals are available", async ({
+  page,
+}) => {
+  test.slow();
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  const { dialog } = await turnOn(page);
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  await openSettings(page);
+  await dialog.getByRole("button", { name: "Files From Deleted Goals" }).click();
+  await expect(dialog).toContainText("No files from deleted goals are available.");
+  await expect(dialog.getByRole("button", { name: "Download a Copy" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Files From Deleted Goals" })).toBeVisible();
 });
 
 test("an unavailable invitation inbox does not block encrypted planning", async ({ page }) => {
@@ -699,6 +718,42 @@ test("two tabs show restored projects while one reviews the earlier copy", async
   expect((await readFile(await zip.path())).includes("Earlier pond")).toBe(true);
   await page.getByRole("button", { name: "Keep Both for Now" }).click();
   expect(await cachedRecords(other)).toEqual(previous);
+});
+
+test("the encrypted backup preview checks the file size before reading it", async ({ page }) => {
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  const connecting = page.waitForEvent("worker");
+  await turnOn(page);
+  const worker = await connecting;
+  await worker.evaluate(() => {
+    const size = Object.getOwnPropertyDescriptor(Blob.prototype, "size")?.get;
+    const read = Blob.prototype.arrayBuffer;
+    Object.defineProperty(File.prototype, "size", {
+      get(this: File) {
+        return this.name === "oversized.zip.age" ? 513 * 1024 * 1024 + 1 : size?.call(this);
+      },
+    });
+    Object.defineProperty(File.prototype, "arrayBuffer", {
+      value(this: File) {
+        if (this.name === "oversized.zip.age") throw new Error("The backup file was read.");
+        return read.call(this);
+      },
+    });
+  });
+  await menu(page).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Import Backup", exact: true }).click();
+  await page.getByLabel("Backup File").setInputFiles({
+    name: "oversized.zip.age",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.alloc(1),
+  });
+  await page.getByLabel("Backup Password").fill("example key");
+  await page.getByRole("button", { name: "Preview Backup", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "A device can handle backups of up to 512 MiB. Select fewer projects or leave out the attachments."
+  );
 });
 
 test("an encrypted account writes and restores its backups on the device", async ({ page }) => {

@@ -1,12 +1,14 @@
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 
 use milestones_core::{MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_DATA_BYTES};
 use sha2::{Digest, Sha256};
+use zip::read::ZipFile;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::{MAX_BYTES, PreviewError as Error};
 
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
+const DATA_PATH: &str = "data.json";
 
 pub(super) struct Archive<R>(ZipArchive<R>);
 
@@ -107,13 +109,23 @@ impl<R: Read + Seek> Archive<R> {
         Ok(bytes)
     }
 
-    pub(super) fn data(&mut self, size: u64, digest: &str) -> Result<Vec<u8>, Error> {
+    pub(super) fn data<T>(
+        &mut self,
+        size: u64,
+        digest: &str,
+        index: impl FnOnce(&mut dyn Read) -> T,
+    ) -> Result<(impl Read + Seek + '_, T), Error> {
         if size > MAX_BACKUP_DATA_BYTES as u64 {
             return Err(Error::Limit);
         }
-        let mut bytes = Vec::new();
-        self.read("data.json", size, digest, Some(&mut bytes))?;
-        Ok(bytes)
+        let mut bytes = self.entry(DATA_PATH, size)?;
+        let ranges = index(&mut bytes);
+        // A parser can stop early. Finish reading and checking the entry before
+        // reporting any JSON errors or revisiting its stored collection ranges.
+        io::copy(&mut bytes, &mut io::sink()).map_err(|_| Error::Integrity)?;
+        bytes.verify(digest)?;
+        let reader = self.0.by_name_seek(DATA_PATH).map_err(|_| Error::Archive)?;
+        Ok((reader, ranges))
     }
 
     pub(super) fn read(
@@ -123,25 +135,60 @@ impl<R: Read + Seek> Archive<R> {
         digest: &str,
         mut output: Option<&mut dyn std::io::Write>,
     ) -> Result<(), Error> {
-        let mut file = self.0.by_name(path).map_err(|_| Error::Archive)?;
-        if file.size() != size || file.name_raw() != path.as_bytes() {
-            return Err(Error::Integrity);
-        }
-        let mut hash = Sha256::new();
-        let mut remaining = size;
+        let mut file = self.entry(path, size)?;
         let mut buffer = [0; 64 * 1024];
         loop {
             let n = file.read(&mut buffer).map_err(|_| Error::Integrity)?;
             if n == 0 {
                 break;
             }
-            remaining = remaining.checked_sub(n as u64).ok_or(Error::Integrity)?;
-            hash.update(&buffer[..n]);
             if let Some(bytes) = &mut output {
                 bytes.write_all(&buffer[..n]).map_err(|_| Error::Storage)?;
             }
         }
-        if remaining != 0 || hex::encode(hash.finalize()) != digest {
+        file.verify(digest)
+    }
+
+    fn entry(&mut self, path: &str, size: u64) -> Result<CheckedEntry<ZipFile<'_, R>>, Error> {
+        let file = self.0.by_name(path).map_err(|_| Error::Archive)?;
+        if file.size() != size || file.name_raw() != path.as_bytes() {
+            return Err(Error::Integrity);
+        }
+        Ok(CheckedEntry {
+            reader: file,
+            remaining: size,
+            hash: Sha256::new(),
+            failed: false,
+        })
+    }
+}
+
+struct CheckedEntry<R> {
+    reader: R,
+    remaining: u64,
+    hash: Sha256,
+    failed: bool,
+}
+
+impl<R: Read> Read for CheckedEntry<R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let read = self.reader.read(bytes).and_then(|read| {
+            self.remaining = self.remaining.checked_sub(read as u64).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "archive entry exceeds its size")
+            })?;
+            self.hash.update(&bytes[..read]);
+            Ok(read)
+        });
+        if let Err(error) = &read {
+            self.failed |= error.kind() != io::ErrorKind::Interrupted;
+        }
+        read
+    }
+}
+
+impl<R> CheckedEntry<R> {
+    fn verify(self, digest: &str) -> Result<(), Error> {
+        if self.failed || self.remaining != 0 || hex::encode(self.hash.finalize()) != digest {
             return Err(Error::Integrity);
         }
         Ok(())

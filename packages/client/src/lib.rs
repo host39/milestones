@@ -22,11 +22,11 @@ mod state;
 mod sync;
 mod ways;
 
-pub use crate::backup::BackupChoice;
+pub use crate::backup::{BackupChoice, check_backup_size};
 pub use crate::bridge::Bridge;
 pub use crate::engine::{Engine, Me};
 pub use crate::fault::{Fault, vault_code};
-pub use crate::files::Download;
+pub use crate::files::{Download, RetainedGoalAttachment};
 #[cfg(not(target_family = "wasm"))]
 pub use crate::folder::Folder;
 pub use crate::keys::{KeyCheck, Seen};

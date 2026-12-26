@@ -220,12 +220,17 @@ mod tests {
         let first = Uuid::now_v7();
         writer.omit(RecordKind::Project, Uuid::now_v7());
         writer.omit(RecordKind::Project, first);
+        writer.omit(RecordKind::Work, Uuid::now_v7());
+        writer.omit(RecordKind::Work, first);
         let bytes = writer.finish(Collections::new(), None, true)?;
         let preview = crate::preview(bytes).expect("a readable partial backup");
         assert_eq!(preview.full_digest, None);
         assert_eq!(
             preview.omissions,
-            Some(vec![format!("2 missing (project), first ID {first}")])
+            Some(vec![
+                format!("2 missing (project), first ID {first}"),
+                format!("2 work items with missing data, first ID {first}"),
+            ])
         );
         Ok(())
     }

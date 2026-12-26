@@ -7,18 +7,19 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use milestones_api::LocalAttachments;
 use milestones_client::{BackupChoice, Call, Engine, Payload};
-use milestones_core::BoxError;
+use milestones_core::{AttachmentScope, BoxError};
 use milestones_database::{DbPool, operations::migrate};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::attachments::downloaded;
 use crate::backups::merge::{export, fixture, independent, merge};
 use crate::backups::replace::{preview, rows, submit};
 use crate::backups::{IMAGE, PASSPHRASE};
-use crate::data;
 use crate::encrypted::{Line, ask, code, create, line, me, start, titles};
-use crate::resources::{Client, sessions_with_storage};
+use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::sealed::tables_with;
+use crate::{data, register};
 
 const EVERYTHING: BackupChoice = BackupChoice {
     projects: None,
@@ -181,16 +182,16 @@ async fn crossed_links_converge_and_restore_on_another_device(
     Ok(())
 }
 
-async fn select_option(engine: &Engine<Line>, task: &str, field: &str, option: &Value) {
+async fn set_field_value(engine: &Engine<Line>, path: &str, revision: &str, value: Value) {
     let reply = engine
         .request(Call {
             method: "PUT".to_owned(),
-            path: format!("{task}/fields/{field}"),
+            path: path.to_owned(),
             headers: vec![
                 ("if-match".to_owned(), "\"1\"".to_owned()),
-                ("x-field-revision".to_owned(), "2".to_owned()),
+                ("x-field-revision".to_owned(), revision.to_owned()),
             ],
-            payload: Payload::Json(json!({"type":"singleSelect","value":option}).to_string()),
+            payload: Payload::Json(value.to_string()),
         })
         .await;
     assert!(
@@ -198,6 +199,174 @@ async fn select_option(engine: &Engine<Line>, task: &str, field: &str, option: &
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn converted_text_crossing_a_new_value_yields_a_merge_only_backup(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let temp = tempfile::tempdir()?;
+    let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
+    let (router, user, admin) = sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let project = create(&first, "/api/v1/projects", json!({"title":"Beds"})).await;
+    let root = format!("/api/v1/projects/{project}");
+    let field = ask(
+        &first,
+        "POST",
+        &format!("{root}/fields"),
+        "1",
+        json!({"title":"Notes","type":"text"}),
+    )
+    .await;
+    let field = data(&field, "id");
+    let task = ask(
+        &first,
+        "POST",
+        &format!("{root}/tasks"),
+        "2",
+        json!({"title":"Plant"}),
+    )
+    .await;
+    let task = data(&task, "id");
+    let value_path = format!("{root}/tasks/{task}/fields/{field}");
+    let token = first
+        .preview_backup(written(&first).await, None)
+        .await
+        .expect("full backup before the conversion")
+        .replacement_token
+        .expect("full");
+    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("second device");
+
+    ask(
+        &first,
+        "POST",
+        &format!("{root}/fields/{field}/convert"),
+        "1",
+        json!({"type":"singleSelect","tasks":[]}),
+    )
+    .await;
+    let late = json!({"type":"text","value":"New text from the second device"});
+    set_field_value(&second, &value_path, "1", late.clone()).await;
+    first
+        .sync()
+        .await
+        .expect("first device sees the late value");
+    second
+        .sync()
+        .await
+        .expect("second device sees the conversion");
+
+    let archive = written(&first).await;
+    let second_archive = written(&second).await;
+    let archived = rows(&archive)?;
+    assert_eq!(rows(&second_archive)?, archived);
+    assert_eq!(archived["fieldValues"], json!([]));
+    assert_eq!(archived["fields"][0]["fieldType"], "single_select");
+    for (engine, bytes) in [(&first, archive.clone()), (&second, second_archive)] {
+        let preview = engine
+            .preview_backup(bytes, None)
+            .await
+            .expect("partial backup");
+        assert_eq!((preview.projects, preview.tasks), (1, 1));
+        assert_eq!(
+            preview.omissions,
+            Some(vec![format!(
+                "1 work item with missing data, first ID {task}"
+            )])
+        );
+        assert!(preview.replacement_token.is_none());
+    }
+    let replace = first
+        .restore_backup(archive.clone(), None, Some(token))
+        .await;
+    assert_eq!(code(replace), "FULL_BACKUP_REQUIRED");
+    for engine in [&first, &second] {
+        let kept = ask(engine, "GET", &value_path, "", Value::Null).await;
+        assert_eq!(kept["data"], late);
+    }
+
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let restored = submit(&destination, "merge?reassign=foreign", &archive, None).await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    let projects = destination.get("/api/v1/projects").await;
+    let project = projects.body["items"][0]["id"]
+        .as_str()
+        .expect("restored project");
+    let tasks = destination
+        .get(&format!("/api/v1/projects/{project}/tasks"))
+        .await;
+    assert_eq!(tasks.body["items"][0]["title"], "Plant");
+    let task_value = ask(
+        &first,
+        "GET",
+        &format!("{root}/tasks/{task}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    let field_value = ask(
+        &first,
+        "GET",
+        &format!("{root}/fields/{field}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    let cleared = first
+        .request(Call {
+            method: "DELETE".to_owned(),
+            path: value_path.clone(),
+            headers: vec![
+                (
+                    "if-match".to_owned(),
+                    format!("\"{}\"", data(&task_value, "revision")),
+                ),
+                (
+                    "x-field-revision".to_owned(),
+                    data(&field_value, "revision").to_owned(),
+                ),
+            ],
+            payload: Payload::Empty,
+        })
+        .await;
+    assert_eq!(cleared.status, StatusCode::NO_CONTENT.as_u16());
+    second
+        .sync()
+        .await
+        .expect("second device sees explicit clear");
+    for engine in [&first, &second] {
+        let value = ask(engine, "GET", &value_path, "", Value::Null).await;
+        assert_eq!(value, json!({"data":null}));
+    }
+
+    let full = written(&first).await;
+    assert_eq!(rows(&full)?, rows(&written(&second).await)?);
+    let complete = second
+        .preview_backup(full, None)
+        .await
+        .expect("complete backup after clearing the earlier text");
+    assert!(complete.omissions.is_none());
+    assert!(complete.replacement_token.is_some());
+    first
+        .disable()
+        .await
+        .expect("explicit clear allows turning encryption off");
+    let plain = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let value = plain.get(&value_path).await;
+    assert_eq!(value.status, StatusCode::OK);
+    assert_eq!(value.body, json!({"data":null}));
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]
@@ -263,8 +432,15 @@ async fn retired_option_crosses_task_choices_and_board_limits(
 
     // The second device keeps the original field until it syncs. Its compatible choices stay.
     ask(&first, "PUT", &options, "2", json!({"options":[active]})).await;
-    select_option(&second, &plant, field, &retired["id"]).await;
-    select_option(&second, &water, field, &active["id"]).await;
+    for (task, option) in [(&plant, retired), (&water, active)] {
+        set_field_value(
+            &second,
+            &format!("{task}/fields/{field}"),
+            "2",
+            json!({"type":"singleSelect","value":option["id"]}),
+        )
+        .await;
+    }
     let limits = format!("{board}/wip-limits");
     let lane = |option: &Value| json!({"lane":{"kind":"singleSelect","id":option},"maxItems":2});
     ask(
@@ -305,6 +481,247 @@ async fn retired_option_crosses_task_choices_and_board_limits(
         .expect("archive restores");
     assert_eq!(rows(&written(&destination).await)?, expected);
     first.disable().await.expect("back to plain text");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn option_retirement_crossing_an_editors_choice_yields_a_merge_only_backup(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let temp = tempfile::tempdir()?;
+    let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
+    let (router, user, admin) = sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (editor, _) = start(&line(&router, &admin, false), &admin).await;
+    let project = create(&owner, "/api/v1/projects", json!({"title":"Beds"})).await;
+    let root = format!("/api/v1/projects/{project}");
+    let created = ask(
+        &owner,
+        "POST",
+        &format!("{root}/fields"),
+        "1",
+        json!({"title":"Lane","type":"singleSelect"}),
+    )
+    .await;
+    let field = data(&created, "id");
+    let field_path = format!("{root}/fields/{field}");
+    let options = format!("{field_path}/options");
+    let choices = ask(
+        &owner,
+        "PUT",
+        &options,
+        "1",
+        json!({
+            "options":[{"name":"Review","color":[255,0,0],"description":""},
+                       {"name":"Later","color":[0,0,0],"description":""}]
+        }),
+    )
+    .await;
+    let (retired, active) = (
+        &choices["data"]["options"][0],
+        &choices["data"]["options"][1],
+    );
+    let tasks = format!("{root}/tasks");
+    let plant = ask(
+        &owner,
+        "POST",
+        &tasks,
+        "2",
+        json!({"title":"Plant","description":"Sow beans"}),
+    )
+    .await;
+    let water = ask(&owner, "POST", &tasks, "3", json!({"title":"Water"})).await;
+    let (plant, water) = (data(&plant, "id"), data(&water, "id"));
+    let plant_task = format!("{tasks}/{plant}");
+    let plant_value = format!("{plant_task}/fields/{field}");
+    let water_value = format!("{tasks}/{water}/fields/{field}");
+    let value = |option: &Value| json!({"type":"singleSelect","value":option["id"]});
+    set_field_value(&owner, &water_value, "2", value(active)).await;
+
+    for (device, peer) in [(&owner, me(&admin).id), (&editor, me(&user).id)] {
+        let key = device
+            .key_of(peer)
+            .await
+            .expect("sharing key lookup")
+            .expect("sharing key");
+        device
+            .accept_key(peer, &key.code, true)
+            .await
+            .expect("accept sharing key");
+    }
+    ask(
+        &owner,
+        "POST",
+        &format!("{root}/members"),
+        "",
+        json!({"account":"root","role":"editor"}),
+    )
+    .await;
+    let inbox = "/api/v1/invitations";
+    editor.sync().await.expect("read invitation");
+    let invitation = ask(&editor, "GET", inbox, "", Value::Null).await;
+    let invite = invitation["items"][0]["id"]
+        .as_str()
+        .expect("invitation ID");
+    ask(
+        &editor,
+        "POST",
+        &format!("{inbox}/{invite}/accept"),
+        "",
+        Value::Null,
+    )
+    .await;
+    editor.sync().await.expect("read current project");
+
+    let before = ask(&editor, "GET", &plant_task, "", Value::Null).await;
+    assert_eq!(data(&before, "revision"), "1");
+    assert_eq!(
+        ask(&editor, "GET", &plant_value, "", Value::Null).await["data"],
+        Value::Null
+    );
+    let field_row = ask(
+        &editor,
+        "GET",
+        &format!("{root}/fields/{field}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    let earlier_revision = data(&field_row, "revision");
+    let updated = ask(
+        &owner,
+        "PUT",
+        &options,
+        earlier_revision,
+        json!({"options":[active]}),
+    )
+    .await;
+    assert_eq!(updated["data"]["options"], json!([active]));
+    set_field_value(&editor, &plant_value, earlier_revision, value(retired)).await;
+    owner.sync().await.expect("read the editor's saved task");
+    editor
+        .sync()
+        .await
+        .expect("read the owner's option removal");
+
+    let archive = written(&owner).await;
+    let preview = owner
+        .preview_backup(archive.clone(), None)
+        .await
+        .expect("merge-only backup");
+    assert_eq!((preview.projects, preview.tasks), (1, 2));
+    assert_eq!(
+        preview.omissions,
+        Some(vec![format!(
+            "1 work item with missing data, first ID {plant}"
+        )])
+    );
+    assert!(preview.replacement_token.is_none());
+    let archived = rows(&archive)?;
+    assert_eq!(
+        archived["fieldOptions"].as_array().expect("options").len(),
+        1
+    );
+    assert_eq!(archived["fieldOptions"][0]["id"], active["id"]);
+    assert_eq!(archived["fieldValues"].as_array().expect("values").len(), 1);
+    assert_eq!(archived["fieldValues"][0]["taskId"], water);
+    assert_eq!(archived["fieldValues"][0]["optionId"], active["id"]);
+
+    for device in [&owner, &editor] {
+        let seen = ask(device, "GET", &plant_task, "", Value::Null).await;
+        assert_eq!(data(&seen, "id"), plant);
+        assert_eq!(data(&seen, "title"), "Plant");
+        assert_eq!(data(&seen, "description"), "Sow beans");
+        assert_eq!(
+            ask(device, "GET", &plant_value, "", Value::Null).await["data"],
+            value(retired)
+        );
+        assert_eq!(
+            ask(device, "GET", &water_value, "", Value::Null).await["data"],
+            value(active)
+        );
+        let remaining = ask(device, "GET", &options, "", Value::Null).await;
+        assert_eq!(remaining["data"]["options"], json!([active]));
+    }
+
+    let target = register(&router, "reader", None).await;
+    let destination = Client {
+        router: &router,
+        token: data(&target, "token"),
+    };
+    let restored = submit(&destination, "merge?reassign=foreign", &archive, None).await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    let list = destination.get("/api/v1/projects").await;
+    let project = list.body["items"][0]["id"]
+        .as_str()
+        .expect("restored project");
+    let root = format!("/api/v1/projects/{project}");
+    let fields = destination.get(&format!("{root}/fields")).await;
+    assert_eq!(fields.status, StatusCode::OK);
+    let field = fields.body["items"][0]["id"]
+        .as_str()
+        .expect("restored field");
+    let options = destination
+        .get(&format!("{root}/fields/{field}/options"))
+        .await;
+    assert_eq!(options.status, StatusCode::OK);
+    let options = options.body["data"]["options"]
+        .as_array()
+        .expect("restored options");
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0]["name"], "Later");
+    let list = destination.get(&format!("{root}/tasks")).await;
+    assert_eq!(list.status, StatusCode::OK);
+    let tasks = list.body["items"].as_array().expect("restored tasks");
+    assert_eq!(tasks.len(), 2);
+    for (name, value) in [("Plant", Value::Null), ("Water", value(&options[0]))] {
+        let task = tasks
+            .iter()
+            .find(|task| task["title"] == name)
+            .expect("restored task");
+        let id = task["id"].as_str().expect("restored task ID");
+        let result = destination
+            .get(&format!("{root}/tasks/{id}/fields/{field}"))
+            .await;
+        assert_eq!(result.status, StatusCode::OK);
+        assert_eq!(result.body["data"], value);
+    }
+    let task = ask(&editor, "GET", &plant_task, "", Value::Null).await;
+    let definition = ask(&editor, "GET", &field_path, "", Value::Null).await;
+    let cleared = editor
+        .request(Call {
+            method: "DELETE".to_owned(),
+            path: plant_value.clone(),
+            headers: vec![
+                (
+                    "if-match".to_owned(),
+                    format!("\"{}\"", data(&task, "revision")),
+                ),
+                (
+                    "x-field-revision".to_owned(),
+                    data(&definition, "revision").to_owned(),
+                ),
+            ],
+            payload: Payload::Empty,
+        })
+        .await;
+    assert_eq!(cleared.status, StatusCode::NO_CONTENT.as_u16());
+    owner.sync().await.expect("read the explicit clear");
+    for device in [&owner, &editor] {
+        assert_eq!(
+            ask(device, "GET", &plant_value, "", Value::Null).await["data"],
+            Value::Null
+        );
+    }
+    let complete = owner
+        .preview_backup(written(&owner).await, None)
+        .await
+        .expect("complete backup after the editor clears the earlier choice");
+    assert_eq!((complete.projects, complete.tasks), (1, 2));
+    assert!(complete.omissions.is_none());
+    assert!(complete.replacement_token.is_some());
     Ok(())
 }
 
@@ -390,6 +807,306 @@ async fn projects_stay_when_their_new_goal_was_deleted(pool: DbPool) -> Result<(
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let temp = tempfile::tempdir()?;
+    let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1024))).await;
+    let owner = me(&user).id;
+    let (first, _) = start(&line(&router, &user, false), &user).await;
+    let earlier_history: Uuid = sqlx::query_scalar("SELECT history FROM sealed_spaces WHERE id=$1")
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+    let deleted = create(&first, GOALS, json!({"title":"Spring"})).await;
+    let kept = create(&first, GOALS, json!({"title":"Summer"})).await;
+    let original = first
+        .upload(
+            &format!("{GOALS}/{kept}/attachments"),
+            "photo.png",
+            "image/png",
+            IMAGE,
+        )
+        .await;
+    assert_eq!(original.status, StatusCode::CREATED.as_u16());
+    let original: Value = serde_json::from_slice(&original.body)?;
+    let original = data(&original, "id");
+    first
+        .disable()
+        .await
+        .expect("healthy files can turn encryption off");
+    let plain = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    downloaded(
+        &plain,
+        &format!("{GOALS}/{kept}/attachments/{original}"),
+        IMAGE,
+        FIRST,
+        "photo%2Epng",
+    )
+    .await;
+
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let token = first
+        .preview_backup(written(&first).await, None)
+        .await
+        .expect("full backup before deletion")
+        .replacement_token
+        .expect("full");
+    let second = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None)
+        .await
+        .expect("second device");
+
+    ask(
+        &first,
+        "DELETE",
+        &format!("{GOALS}/{deleted}"),
+        "1",
+        Value::Null,
+    )
+    .await;
+    let late = second
+        .upload(
+            &format!("{GOALS}/{deleted}/attachments"),
+            "late.txt",
+            "text/plain",
+            b"late file",
+        )
+        .await;
+    assert_eq!(late.status, StatusCode::CREATED.as_u16());
+    let late: Value = serde_json::from_slice(&late.body)?;
+    let late_id = data(&late, "id");
+    let scope = AttachmentScope::Goal(deleted.parse()?);
+    let saved = second
+        .services()
+        .attachments
+        .as_ref()
+        .expect("attachments")
+        .service
+        .get(owner, scope, late_id.parse()?)
+        .await?;
+    first.sync().await.expect("first device sees the late file");
+    second
+        .sync()
+        .await
+        .expect("second device sees the deletion");
+
+    let archive = written(&first).await;
+    let second_archive = written(&second).await;
+    let archived = rows(&archive)?;
+    assert!(rows(&second_archive)? == archived, "device archives differ");
+    assert_eq!(archived["attachments"].as_array().expect("files").len(), 1);
+    assert_eq!(archived["attachments"][0]["id"], original);
+    assert_eq!(archived["tombstones"][0]["id"], deleted);
+    for (engine, bytes) in [(&first, archive.clone()), (&second, second_archive)] {
+        let preview = engine
+            .preview_backup(bytes, None)
+            .await
+            .expect("partial backup");
+        assert_eq!((preview.goals, preview.attachments), (1, 1));
+        assert_eq!(
+            preview.omissions,
+            Some(vec![format!("1 missing (attachment), first ID {late_id}")])
+        );
+        assert!(preview.replacement_token.is_none());
+    }
+    let replace = first
+        .restore_backup(archive.clone(), None, Some(token))
+        .await;
+    assert_eq!(code(replace), "FULL_BACKUP_REQUIRED");
+    let blocked = first
+        .disable()
+        .await
+        .expect_err("late file blocks turning encryption off");
+    assert_eq!(blocked.code(), "ATTACHMENTS_ORPHANED");
+    assert!(blocked.message().await.contains("Keep encryption on"));
+    assert!(
+        first
+            .is_encrypted()
+            .await
+            .expect("account is still encrypted")
+    );
+    let staged_plaintext: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM sealed_files WHERE owner_id=$1 AND plain)
+             OR EXISTS (SELECT FROM attachment_uploads WHERE owner_id=$1 AND purpose='plain')
+             OR EXISTS (SELECT FROM attachments WHERE owner_id=$1)",
+    )
+    .bind(owner)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!staged_plaintext);
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("fresh owner device");
+    let available = fresh
+        .retained_goal_attachments()
+        .await
+        .expect("list the retained files");
+    assert_eq!(available.len(), 1);
+    assert_eq!(available[0].id, saved.id());
+    assert_eq!(available[0].file_name, "late.txt");
+    assert!(
+        fresh
+            .download(&format!("{GOALS}/{deleted}/attachments/{late_id}"))
+            .await
+            .is_err(),
+        "the deleted goal's ordinary download route stays closed"
+    );
+    let active = fresh
+        .download_retained_goal_attachment(original.parse()?)
+        .await
+        .expect_err("an ordinary attachment is only on its live goal");
+    assert_eq!(active.code(), "ENTITY_NOT_FOUND");
+    let copy = fresh
+        .download_retained_goal_attachment(saved.id())
+        .await
+        .expect("recover the retained file");
+    assert_eq!(copy.file_name, "late.txt");
+    assert_eq!(copy.media_type, "text/plain");
+    assert!(copy.bytes == b"late file");
+    assert_eq!(
+        fresh
+            .retained_goal_attachments()
+            .await
+            .expect("list after download")
+            .len(),
+        1
+    );
+
+    let retained_file: Uuid = sqlx::query_scalar(
+        "SELECT file_id FROM sealed_records
+         WHERE space_id=$1 AND kind='attachment' AND id=$2 AND NOT removed",
+    )
+    .bind(owner)
+    .bind(saved.id())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(retained_file, saved.file_id());
+    for engine in [&first, &second] {
+        let file = engine
+            .read_attachment(&saved)
+            .await
+            .expect("late file remains");
+        assert!(file == b"late file");
+    }
+
+    let no_files = BackupChoice {
+        projects: None,
+        include_attachments: false,
+    };
+    let archive_without_files = first
+        .back_up(&no_files, None)
+        .await
+        .expect("backup without files");
+    let preview_without_files = first
+        .preview_backup(archive_without_files, None)
+        .await
+        .expect("preview without files");
+    assert_eq!(preview_without_files.attachments, 0);
+    assert!(preview_without_files.omissions.is_none());
+
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let restored = submit(&destination, "merge?reassign=foreign", &archive, None).await;
+    assert_eq!(restored.status, StatusCode::OK);
+    let goals = destination.get(GOALS).await;
+    let goal = goals.body["items"][0]["id"]
+        .as_str()
+        .expect("restored goal");
+    let files = format!("{GOALS}/{goal}/attachments");
+    let attachments = destination.get(&files).await;
+    let file = attachments.body["items"][0]["id"]
+        .as_str()
+        .expect("restored file");
+    downloaded(
+        &destination,
+        &format!("{files}/{file}"),
+        IMAGE,
+        FIRST,
+        "photo%2Epng",
+    )
+    .await;
+    let revision = available[0].revision.parse::<i64>()?;
+    let history = available[0].history;
+    let active = fresh
+        .remove_retained_goal_attachment(original.parse()?, revision, history)
+        .await
+        .expect_err("recovery removal only acts on retained goal files");
+    assert_eq!(active.code(), "ENTITY_NOT_FOUND");
+    let stale = fresh
+        .remove_retained_goal_attachment(saved.id(), revision + 1, history)
+        .await
+        .expect_err("removal requires the confirmed revision");
+    assert_eq!(stale.code(), "STALE_REVISION");
+    assert_ne!(earlier_history, history);
+    let stale = fresh
+        .remove_retained_goal_attachment(saved.id(), revision, earlier_history)
+        .await
+        .expect_err("removal requires the confirmed account history");
+    assert_eq!(stale.code(), "STALE_REVISION");
+    fresh
+        .remove_retained_goal_attachment(saved.id(), revision, history)
+        .await
+        .expect("owner confirms removal of the retained copy");
+
+    assert!(
+        fresh
+            .retained_goal_attachments()
+            .await
+            .expect("refreshed file list")
+            .is_empty()
+    );
+    let removed: bool = sqlx::query_scalar(
+        "SELECT removed AND file_id IS NULL FROM sealed_records
+         WHERE space_id=$1 AND kind='attachment' AND id=$2",
+    )
+    .bind(owner)
+    .bind(saved.id())
+    .fetch_one(&pool)
+    .await?;
+    assert!(removed);
+    assert!(
+        fresh
+            .download_retained_goal_attachment(saved.id())
+            .await
+            .is_err()
+    );
+    assert!(fresh.read_attachment(&saved).await.is_err());
+    let retained = fresh
+        .download(&format!("{GOALS}/{kept}/attachments/{original}"))
+        .await
+        .expect("unrelated sealed file is unaffected");
+    assert!(retained.bytes == IMAGE);
+    let complete = fresh
+        .preview_backup(written(&fresh).await, None)
+        .await
+        .expect("complete backup after removing the retained file");
+    assert!(complete.omissions.is_none());
+    assert!(complete.replacement_token.is_some());
+    fresh
+        .disable()
+        .await
+        .expect("confirmed removal clears the conversion guard");
+    downloaded(
+        &plain,
+        &format!("{GOALS}/{kept}/attachments/{original}"),
+        IMAGE,
+        FIRST,
+        "photo%2Epng",
+    )
+    .await;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_move_crossing_labels_keeps_only_account_wide_labels(
     pool: DbPool,
 ) -> Result<(), BoxError> {
@@ -401,10 +1118,12 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
     let to = create(&first, projects, json!({"title":"Paths"})).await;
     let tasks = format!("{projects}/{from}/tasks");
     let task = ask(&first, "POST", &tasks, "1", json!({"title":"Plant"})).await;
-    let task = format!("{tasks}/{}", data(&task, "id"));
+    let task_id = data(&task, "id");
+    let task = format!("{tasks}/{task_id}");
     let steps = format!("{task}/subtasks");
     let step = ask(&first, "POST", &steps, "1", json!({"title":"Dig"})).await;
-    let step = format!("{steps}/{}", data(&step, "id"));
+    let step_id = data(&step, "id");
+    let step = format!("{steps}/{step_id}");
     let local = create(
         &first,
         labels,
@@ -435,6 +1154,32 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
     }
     first.sync().await.expect("repair");
     second.sync().await.expect("follow repair");
+    let moved = format!("{projects}/{to}/tasks/{task_id}");
+    let assignment_paths = [
+        (format!("{moved}/label-assignments"), None),
+        (
+            format!("{moved}/subtasks/{step_id}/label-assignments"),
+            Some(step_id),
+        ),
+    ];
+    let check_assignment = |page: &Value, subtask: Option<&str>| {
+        assert_eq!(page["total"], 1);
+        let item = &page["items"][0];
+        assert_eq!(item["labelId"], global);
+        assert_eq!(item["projectId"], to);
+        assert_eq!(item["taskId"], task_id);
+        assert_eq!(item["subtaskId"], json!(subtask));
+    };
+    let local_label = format!("{labels}/{local}");
+    for engine in [&first, &second] {
+        for (path, subtask) in &assignment_paths {
+            let assignments = ask(engine, "GET", path, "", Value::Null).await;
+            check_assignment(&assignments, *subtask);
+        }
+        let label = ask(engine, "GET", &local_label, "", Value::Null).await;
+        assert_eq!(data(&label, "projectId"), from);
+    }
+
     let archive = written(&first).await;
     let result = rows(&archive)?;
     assert_eq!(rows(&written(&second).await)?, result);
@@ -452,6 +1197,18 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
         .expect("restored");
     assert_eq!(rows(&written(&destination).await)?, expected);
     second.disable().await.expect("back to plain text");
+    let plaintext = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    for (path, subtask) in &assignment_paths {
+        let assignments = plaintext.get(path).await;
+        assert_eq!(assignments.status, StatusCode::OK, "{}", assignments.body);
+        check_assignment(&assignments.body, *subtask);
+    }
+    let label = plaintext.get(&local_label).await;
+    assert_eq!(label.status, StatusCode::OK, "{}", label.body);
+    assert_eq!(data(&label.body, "projectId"), from);
     Ok(())
 }
 

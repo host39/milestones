@@ -4,9 +4,13 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.util.Base64;
 import app.tauri.plugin.Invoke;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.List;
 import javax.net.ssl.HttpsURLConnection;
 import net.openid.appauth.AppAuthConfiguration;
@@ -30,6 +34,7 @@ final class OidcLogin {
     private final String client;
     private final long started = SystemClock.elapsedRealtime();
     private final AuthorizationService service;
+    private final String nonce;
     private AuthorizationRequest request;
     private boolean exchanged;
 
@@ -40,6 +45,9 @@ final class OidcLogin {
         authority = authority(issuer);
         if (new URI(issuer).getRawQuery() != null) throw new Server.Failure("OIDC");
         client = ReaderPlugin.text(oidc, "clientId", 256);
+        byte[] random = new byte[32];
+        new SecureRandom().nextBytes(random);
+        nonce = base64url(random);
         service = new AuthorizationService(activity, new AppAuthConfiguration.Builder()
                 .setConnectionBuilder(this::connection).build());
     }
@@ -56,7 +64,8 @@ final class OidcLogin {
         endpoint(configuration.authorizationEndpoint);
         endpoint(configuration.tokenEndpoint);
         request = new AuthorizationRequest.Builder(configuration, client, ResponseTypeValues.CODE,
-                Uri.parse(server.origin + CALLBACK)).setScope("openid profile email").build();
+                Uri.parse(server.origin + CALLBACK)).setScope("openid profile email")
+                .setNonce(bound(nonce)).build();
         if (!"S256".equals(request.codeVerifierChallengeMethod)) throw new Server.Failure("OIDC");
         Intent intent = service.getAuthorizationRequestIntent(request);
         browserLogin = this;
@@ -110,7 +119,17 @@ final class OidcLogin {
     String sessionBody(String idToken) throws Exception {
         if (expired() || idToken == null || !idToken.matches("[a-zA-Z0-9._-]{1,16384}"))
             throw new Server.Failure("OIDC");
-        return new JSONObject().put("idToken", idToken).put("nonce", request.nonce).toString();
+        return new JSONObject().put("idToken", idToken).put("nonce", nonce).toString();
+    }
+
+    /** What RSAuth expects in a token that was asked for at this server. */
+    private String bound(String value) throws Exception {
+        byte[] text = (server.origin + "\n" + value).getBytes(StandardCharsets.UTF_8);
+        return base64url(MessageDigest.getInstance("SHA-256").digest(text));
+    }
+
+    private static String base64url(byte[] bytes) {
+        return Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
     }
 
     boolean expired() {

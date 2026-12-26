@@ -1,13 +1,10 @@
 //! Who can open what. The server decides who is in a goal or project and refuses everybody else.
 //! The owner's device gives the key to those people, and makes a new one when somebody leaves.
 
-use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 
-use jiff::Timestamp;
 use milestones_contracts::sealed::{
-    EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, PersonDto, SaveSpaceRequest,
-    SavedSpaceDto, SpaceDto, SpaceInvitationDto, SpaceTargetDto,
+    EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, SpaceInvitationDto, SpaceTargetDto,
 };
 use milestones_contracts::{
     DetailsResponse, InviteMemberRequest, MemberRoleRequest, RoleDto, SharedKindDto,
@@ -15,16 +12,17 @@ use milestones_contracts::{
 use milestones_core::domains::sealed::{MAX_INVITATION_TITLE, SEALED_HISTORY_CHANGED};
 use milestones_core::{DomainError, Role, Shared, SharingService};
 use milestones_device::Store;
-use rsauth::vault::{Familiarity, Group, Seat, VaultError};
+use milestones_device::rows::DirectGrant;
 use uuid::Uuid;
 
 use crate::fault::Fault;
 use crate::keys::{ContactName, GROUPS, KeyCheck, seal};
-use crate::problem::Problem;
-use crate::random;
 use crate::server::{Api, Call, Payload, Server};
 use crate::state::State;
 use crate::sync::{Held, INVITATION, SEALED, Upload, read_title, shared};
+
+mod seats;
+mod settle;
 
 /// A change to who is in something.
 pub(crate) enum Action {
@@ -93,7 +91,7 @@ impl Action {
     }
 }
 
-fn target_dto(target: Shared, goal: Option<Uuid>) -> SpaceTargetDto {
+pub(crate) fn target_dto(target: Shared, goal: Option<Uuid>) -> SpaceTargetDto {
     match target {
         Shared::Goal(id) => SpaceTargetDto {
             kind: SharedKindDto::Goal,
@@ -123,342 +121,31 @@ impl State {
     }
 
     /// Notes that the person wants an account in the shared goal or project `target`.
-    pub fn admit(&mut self, target: Uuid, account: Uuid) -> Result<(), Fault> {
+    pub async fn admit<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        target: Uuid,
+        account: Uuid,
+    ) -> Result<(), Fault> {
         let is_target = |held: &&Held| held.info.target.is_some_and(|space| space.id == target);
-        let held = self.owned().find(is_target);
+        let held = self.owned().find(is_target).filter(|held| {
+            held.info
+                .members
+                .iter()
+                .any(|member| member.person.id == account && !member.inherited)
+        });
         let space = held.map(|held| held.info.id);
         let space = space.ok_or_else(|| DomainError::not_found("Member", account.to_string()))?;
+        if store.direct_grant(self.account, space, account) == Some(DirectGrant::Removed) {
+            return Err(Fault::rule(
+                "Invite this person again to give them access.",
+                "MEMBER_REMOVED",
+            ));
+        }
+        self.save_grant(api, store, space, account, DirectGrant::Invited, &[])
+            .await?;
         self.invited.insert((space, account));
-        Ok(())
-    }
-
-    /// Whether the owner let an account into a space. Only devices of the owner sign who has the
-    /// key, so the group knows, and the server could name anybody.
-    fn is_let_in(&self, held: &Held, account: Uuid) -> bool {
-        let group = held.group.as_ref();
-        group.is_some_and(|group| group.header().member(&account.to_string()).is_some())
-            || self.invited.contains(&(held.info.id, account))
-    }
-
-    /// Whether the server names people whom this device did not see being let in, for the first
-    /// time since the last synchronization.
-    fn meets_strangers(&mut self) -> bool {
-        let strangers: Vec<(Uuid, Uuid)> = self
-            .owned()
-            .flat_map(|held| {
-                let direct = held.info.members.iter().filter(|member| !member.inherited);
-                direct
-                    .map(|member| member.person.id)
-                    .filter(|account| !self.is_let_in(held, *account))
-                    .map(|account| (held.info.id, account))
-            })
-            .collect();
-        let known = self.strangers.len();
-        self.strangers.extend(strangers);
-        self.strangers.len() > known
-    }
-
-    /// Does what the owner of shared things has to do after any change: every shared goal and
-    /// project has a key of its own, and exactly the people in it can open it. It can stop
-    /// anywhere, and the next run continues.
-    ///
-    /// Answers whether the server has to be read again.
-    pub async fn settle<S: Server>(
-        &mut self,
-        api: &Api<'_, S>,
-        store: &Store,
-    ) -> Result<bool, Fault> {
-        if self.owned().next().is_none() {
-            self.waiting.clear();
-            return Ok(false);
-        }
-        let live: HashMap<Shared, Option<Uuid>> = store.owned(self.account).into_iter().collect();
-        let invites = |held: &Held| held.info.members.iter().any(|member| !member.inherited);
-        let goals: HashSet<Uuid> = self
-            .owned()
-            .filter(|held| invites(held) && !self.ending.contains(&held.info.id))
-            .filter_map(|held| match held.info.target.map(shared)? {
-                Shared::Goal(id) => live.contains_key(&Shared::Goal(id)).then_some(id),
-                Shared::Project(_) => None,
-            })
-            .collect();
-        let shared_goal = |goal: Option<Uuid>| goal.filter(|goal| goals.contains(goal));
-
-        let mut missing: Vec<(Shared, Option<Uuid>)> = live
-            .iter()
-            .filter(|(target, goal)| {
-                matches!(target, Shared::Project(_))
-                    && shared_goal(**goal).is_some()
-                    && self.space_of(self.account, **target).is_none()
-            })
-            .map(|(target, goal)| (*target, *goal))
-            .collect();
-        missing.sort_by_key(|(target, _)| target.id());
-
-        let mut ended = Vec::new();
-        let mut moved = Vec::new();
-        for held in self.owned() {
-            let Some(space) = held.info.target else {
-                continue;
-            };
-            let target = shared(space);
-            if self.ending.contains(&held.info.id) {
-                ended.push(held.info.id);
-                continue;
-            }
-            let Some(goal) = live.get(&target) else {
-                ended.push(held.info.id);
-                continue;
-            };
-            let goal = shared_goal(*goal);
-            if !invites(held) && goal.is_none() {
-                ended.push(held.info.id);
-            } else if space.goal_id != goal {
-                moved.push((held.info.id, target_dto(target, goal)));
-            }
-        }
-
-        let mut changed = !(missing.is_empty() && moved.is_empty());
-        for (id, target) in moved {
-            let request = SaveSpaceRequest {
-                account_history: self.account_history()?,
-                target,
-            };
-            api.send("PUT", format!("{SEALED}/spaces/{id}"), &request)
-                .await?;
-        }
-        for (target, goal) in missing {
-            self.create_space(api, target, goal).await?;
-        }
-        self.ending.extend(ended.iter().copied());
-        if changed || !ended.is_empty() {
-            self.show_spaces(store);
-        }
-        // Nobody else gets a key before everything is where it belongs.
-        self.push(api, store, Upload::Action).await?;
-        for id in ended {
-            // A move leaves unreadable records untouched. Keep their warning and the
-            // owner's keys, without retrying a deletion the server cannot accept.
-            if self.spaces.get(&id).is_some_and(Held::has_live_records) {
-                continue;
-            }
-            api.act(
-                "DELETE",
-                self.observed_path(&format!("{SEALED}/spaces/{id}"))?,
-            )
-            .await?;
-            changed = true;
-            let held = self.spaces.remove(&id);
-            self.ending.remove(&id);
-            self.circle.trust.forget(&id.to_string());
-            // These are spaces we own. Ending a share moves its current records,
-            // but cannot acknowledge an earlier history on this device.
-            if !held.is_some_and(|held| held.has_preserved_copy()) {
-                api.0.drop_kept(id).await;
-            }
-        }
-        if changed {
-            self.circle.save(api, &self.ring).await?;
-            return Ok(true);
-        }
-
-        self.waiting.clear();
-        let owned: Vec<Uuid> = self.owned().map(|held| held.info.id).collect();
-        if self.meets_strangers() {
-            // Another device of the owner may have let them in.
-            self.stale = true;
-            return Ok(true);
-        }
-        for id in owned {
-            self.seat(api, store, id).await?;
-        }
-        self.circle.save(api, &self.ring).await?;
-        for (project, count) in store.unassign_departed(self.account, Timestamp::now())? {
-            let target = target_dto(Shared::Project(project), None);
-            self.waiting
-                .push(Problem::assignments(target, title(store, target)?, count));
-        }
-        self.push(api, store, Upload::Action).await?;
-        Ok(false)
-    }
-
-    /// Makes the key of a goal or project. Its records move with the next push.
-    async fn create_space<S: Server>(
-        &mut self,
-        api: &Api<'_, S>,
-        target: Shared,
-        goal: Option<Uuid>,
-    ) -> Result<Uuid, Fault> {
-        let id = Uuid::now_v7();
-        let me = self.own_seat();
-        let mut trust = self.circle.trust.clone();
-        let (group, change) =
-            self.circle
-                .identity
-                .create_group(&mut random, &mut trust, &id.to_string(), &[me])?;
-        api.send("POST", GROUPS, &change).await?;
-        let target = target_dto(target, goal);
-        let request = SaveSpaceRequest {
-            account_history: self.account_history()?,
-            target,
-        };
-        let reply = api
-            .send("PUT", format!("{SEALED}/spaces/{id}"), &request)
-            .await?;
-        let DetailsResponse {
-            data: SavedSpaceDto { history },
-        } = serde_json::from_slice(&reply.body)?;
-        if history.is_nil() {
-            return Err(Fault::Answer("missing shared space history".to_owned()));
-        }
-        self.circle.trust = trust;
-        let info = SpaceDto {
-            id,
-            owner: PersonDto {
-                id: self.account,
-                name: self.name.clone(),
-                username: Some(self.username.clone()),
-            },
-            target: Some(target),
-            role: RoleDto::Owner,
-            history,
-            previous_history: None,
-            restore_seq: 0,
-            seq: 0,
-            members: Vec::new(),
-        };
-        self.spaces.insert(id, Held::new(info, Some(group)));
-        Ok(id)
-    }
-
-    fn own_seat(&self) -> Seat {
-        Seat {
-            account: self.account.to_string(),
-            key: self.circle.identity.public(),
-            manager: true,
-        }
-    }
-
-    /// The people who should have the key of a space. Whoever is invited has it already, so that
-    /// the invitation can say what it is about; the server gives them nothing else.
-    async fn seats<S: Server>(
-        &mut self,
-        api: &Api<'_, S>,
-        store: &Store,
-        id: Uuid,
-    ) -> Result<Option<Vec<Seat>>, Fault> {
-        let mut seats = vec![self.own_seat()];
-        if self.ending.contains(&id) {
-            return Ok(Some(seats));
-        }
-        let Some((target, people)) = self.spaces.get(&id).and_then(|held| {
-            let target = held.info.target?;
-            let goal = target
-                .goal_id
-                .and_then(|goal| self.space_of(self.account, Shared::Goal(goal)));
-            let spaces: Vec<&Held> = [Some(held), goal].into_iter().flatten().collect();
-            let people: BTreeMap<Uuid, (PersonDto, bool)> = spaces
-                .iter()
-                .flat_map(|held| &held.info.members)
-                .map(|member| {
-                    let account = member.person.id;
-                    let is_let_in = spaces.iter().any(|held| self.is_let_in(held, account));
-                    (account, (member.person.clone(), is_let_in))
-                })
-                .collect();
-            Some((target, people))
-        }) else {
-            return Ok(Some(seats));
-        };
-        for (account, (person, is_let_in)) in people {
-            if !is_let_in {
-                self.waiting.push(Problem {
-                    title: title(store, target)?,
-                    ..Problem::person("MEMBER_NEW", target, &person)
-                });
-                continue;
-            }
-            if let Entry::Vacant(slot) = self.keys.entry(account) {
-                match self.circle.check(api, account).await {
-                    Ok(Some((key, _))) => {
-                        slot.insert(key);
-                    }
-                    Ok(None) => {}
-                    // This person's public key is malformed. Leave this group's seats untouched.
-                    // In particular, never report that a pending key replacement succeeded.
-                    Err(Fault::Vault(VaultError::Invalid(_))) => {
-                        self.waiting.push(Problem {
-                            title: title(store, target)?,
-                            ..Problem::person("UNFINISHED", target, &person)
-                        });
-                        return Ok(None);
-                    }
-                    Err(fault) => return Err(fault),
-                }
-            }
-            let name = account.to_string();
-            let problem = match self.keys.get(&account) {
-                None => "KEY_MISSING",
-                Some(key) => match self.circle.trust.familiarity(&name, key)? {
-                    Familiarity::New => "KEY_NEW",
-                    Familiarity::Changed => "KEY_CHANGED",
-                    _ => {
-                        seats.push(Seat {
-                            account: name,
-                            key: key.clone(),
-                            manager: false,
-                        });
-                        continue;
-                    }
-                },
-            };
-            self.waiting.push(Problem::person(problem, target, &person));
-        }
-        Ok(Some(seats))
-    }
-
-    /// Gives the key to exactly the people in a space.
-    async fn seat<S: Server>(
-        &mut self,
-        api: &Api<'_, S>,
-        store: &Store,
-        id: Uuid,
-    ) -> Result<(), Fault> {
-        let Some(mut seats) = self.seats(api, store, id).await? else {
-            return Ok(());
-        };
-        // Somebody who left and came back is taken out first, and gets the new key.
-        for _ in 0..2 {
-            let Some(group) = self.spaces.get(&id).and_then(|held| held.group.as_ref()) else {
-                return Ok(());
-            };
-            let departed: Vec<String> = group.departed().into_iter().map(str::to_owned).collect();
-            let next: Vec<Seat> = seats
-                .iter()
-                .filter(|seat| !departed.contains(&seat.account))
-                .cloned()
-                .collect();
-            if !differs(group, &next)? {
-                return Ok(());
-            }
-            let mut trust = self.circle.trust.clone();
-            let (changed, change) =
-                group.change(&mut random, &self.circle.identity, &mut trust, &next, false)?;
-            if let Err(fault) = api.send("PUT", format!("{GROUPS}/{id}"), &change).await {
-                // A failed response can follow a committed change. Keep the last confirmed
-                // trust and refresh the group's seats before preparing another request.
-                self.stale = true;
-                return Err(fault);
-            }
-            self.circle.trust = trust;
-            if let Some(held) = self.spaces.get_mut(&id) {
-                held.group = Some(changed);
-            }
-            if next.len() == seats.len() {
-                return Ok(());
-            }
-            seats.sort_by(|a, b| a.account.cmp(&b.account));
-        }
         Ok(())
     }
 
@@ -555,7 +242,9 @@ impl State {
                 let request = MemberRoleRequest { role: *role };
                 api.send("PATCH", path, &request).await.map(drop)
             }
-            Action::Remove(target, account) => self.remove(api, sharing, *target, *account).await,
+            Action::Remove(target, account) => {
+                self.remove(api, store, sharing, *target, *account).await
+            }
             Action::Accept(id, confirmed) => {
                 // This device may not be the one that displayed the invitation.
                 let owner = api
@@ -604,6 +293,7 @@ impl State {
         input: &InviteMemberRequest,
         confirmed: Option<&serde_json::Value>,
     ) -> Result<(), Fault> {
+        self.require_grants()?;
         let handle = input.account.trim();
         let request = FindPersonRequest {
             account: handle.to_owned(),
@@ -630,7 +320,7 @@ impl State {
                     .find(|(owned, _)| *owned == target)
                     .and_then(|(_, goal)| goal)
                     .filter(|goal| self.space_of(self.account, Shared::Goal(*goal)).is_some());
-                let id = self.create_space(api, target, goal).await?;
+                let id = self.create_space(api, store, target, goal).await?;
                 self.show_spaces(store);
                 self.push(api, store, Upload::Action).await?;
                 self.circle.save(api, &self.ring).await?;
@@ -656,7 +346,9 @@ impl State {
         {
             self.invited.remove(&(space, account));
         }
-        result.map(drop)
+        result?;
+        self.save_grant(api, store, space, account, DirectGrant::Invited, &[])
+            .await
     }
 
     fn invitation_title(
@@ -687,6 +379,7 @@ impl State {
     async fn remove<S: Server>(
         &mut self,
         api: &Api<'_, S>,
+        store: &Store,
         sharing: &SharingService,
         target: Shared,
         account: Uuid,
@@ -698,10 +391,30 @@ impl State {
                 "OWNER_STAYS",
             ));
         }
-        let path = self.member_path(access.owner, target, account)?;
-        if let Some(space) = self.space_of(access.owner, target).map(|held| held.info.id) {
+        let path = if account == self.account {
+            self.member_path(access.owner, target, account)?
+        } else {
+            if access.owner != self.account {
+                return Err(DomainError::forbidden("Only the owner can do this.").into());
+            }
+            let space = self
+                .space_of(access.owner, target)
+                .filter(|held| {
+                    held.info
+                        .members
+                        .iter()
+                        .any(|member| !member.inherited && member.person.id == account)
+                })
+                .map(|held| held.info.id)
+                .ok_or_else(|| DomainError::not_found("Member", account.to_string()))?;
+            let path = self.observed_path(&format!("{SEALED}/spaces/{space}/members/{account}"))?;
+            let projects = self.projects_of(store, target);
+            self.save_grant(api, store, space, account, DirectGrant::Removed, &projects)
+                .await?;
             self.invited.remove(&(space, account));
-        }
+            self.note_unfinished();
+            path
+        };
         api.act("DELETE", path).await?;
         if account != self.account {
             return Ok(());
@@ -731,6 +444,24 @@ impl State {
         self.leave(api, left).await
     }
 
+    fn projects_of(&self, store: &Store, target: Shared) -> Vec<Uuid> {
+        let Shared::Goal(goal) = target else {
+            return Vec::new();
+        };
+        let children: HashSet<_> = store
+            .owned(self.account)
+            .into_iter()
+            .filter_map(|(project, parent)| (parent == Some(goal)).then_some(project))
+            .collect();
+        self.owned()
+            .filter_map(|held| {
+                let scope = held.info.target?;
+                (scope.goal_id == Some(goal) || children.contains(&shared(scope)))
+                    .then_some(held.info.id)
+            })
+            .collect()
+    }
+
     /// Gives back keys. The owner's device then makes new ones.
     async fn leave<S: Server>(
         &mut self,
@@ -750,6 +481,13 @@ impl State {
     }
 }
 
+fn excluded(store: &Store, owner: Uuid, space: Uuid, person: Uuid) -> bool {
+    matches!(
+        store.direct_grant(owner, space, person),
+        Some(DirectGrant::Removed | DirectGrant::Confirm)
+    )
+}
+
 /// What the owner calls a goal or project of their own.
 fn title(store: &Store, target: SpaceTargetDto) -> Result<Option<String>, Fault> {
     let kind = match target.kind {
@@ -760,23 +498,4 @@ fn title(store: &Store, target: SpaceTargetDto) -> Result<Option<String>, Fault>
         return Ok(None);
     };
     Ok(read_title(&row.bytes))
-}
-
-/// Whether the group has other people or keys than `seats`.
-fn differs(group: &Group, seats: &[Seat]) -> Result<bool, Fault> {
-    let members = &group.header().members;
-    if members.len() != seats.len() || !group.departed().is_empty() {
-        return Ok(true);
-    }
-    for seat in seats {
-        let fingerprint = seat.key.fingerprint(&seat.account)?;
-        if group
-            .header()
-            .member(&seat.account)
-            .is_none_or(|member| member.fingerprint != fingerprint)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
