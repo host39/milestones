@@ -290,7 +290,7 @@ async fn download(client: &Client<'_>, path: &str) -> Vec<u8> {
 }
 
 /// Sends planning requests to an unlocked device.
-pub trait Fixture {
+pub(crate) trait Fixture {
     async fn get(&self, path: &str) -> Reply;
     async fn write_with(
         &self,
