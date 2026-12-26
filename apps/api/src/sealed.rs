@@ -7,7 +7,9 @@ use axum::http::{Method, header::AUTHORIZATION};
 use axum::middleware::Next;
 use axum::response::Response;
 use milestones_core::DomainError;
-use milestones_core::domains::sealed::{SealedChange, SealedService, Space, SpaceScope};
+use milestones_core::domains::sealed::{
+    SealedChange, SealedService, Space, SpaceScope, VAULT_MISSING,
+};
 use milestones_database::DbPool;
 use milestones_database::repositories::{KeyWriteGuard, KeyWrites, PgSealedRepository};
 use milestones_middleware::HttpError;
@@ -96,7 +98,8 @@ impl Encryption {
         if self.records.initialize_account(owner).await? {
             Ok(())
         } else {
-            Err(refused(Refusal::NoVault))
+            // The sync endpoint reports the same conflict as SealedService::require_initialized.
+            Err(DomainError::business_rule(Refusal::NoVault.to_string(), VAULT_MISSING).into())
         }
     }
 
