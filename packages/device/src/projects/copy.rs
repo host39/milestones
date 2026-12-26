@@ -135,7 +135,7 @@ impl Data {
             names.fields.insert(old.id(), field.id());
             let mut options = row.options;
             for option in &mut options {
-                let new = Uuid::now_v7();
+                let new = milestones_core::clock::identifier();
                 names.options.insert((old.id(), option.id), new);
                 option.id = new;
             }
@@ -203,7 +203,9 @@ impl Data {
             .collect();
         CopyPlan::check_count(work.len() as u64, MAX_COPIED_TASKS_ON_DEVICE)?;
         for row in &work {
-            names.work.insert(row.id(), Uuid::now_v7());
+            names
+                .work
+                .insert(row.id(), milestones_core::clock::identifier());
         }
         for row in work {
             let parent = names.parent(row.parent, plan.project.id())?;

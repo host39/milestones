@@ -1,6 +1,6 @@
 import { expect, type Route } from "@playwright/test";
 import { draftTitle } from "@web/assistant/draft";
-import { project, projectUrl, setup, task } from "./fixtures/order";
+import { openPlanning, project, projectUrl, setup, task } from "./fixtures/order";
 import { openAssistant } from "./fixtures/screen";
 import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
@@ -16,7 +16,7 @@ test("the assistant is hidden when the operator leaves AI disabled", async ({ pa
   await setup(page);
   await page.route(settingsPath, (route) => route.fulfill({ json: { data: null } }));
   const response = page.waitForResponse((reply) => reply.url().endsWith("/v1/ai/provider"));
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   await response;
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
@@ -53,7 +53,7 @@ test("the web assistant shows the destination and sends only the confirmed promp
     saved.length = 0;
     return route.fulfill({ status: 204 });
   });
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
   await expect(
@@ -98,7 +98,7 @@ test("a project is shared only through Send With Project", async ({ page }) => {
       body: 'event: text\ndata: {"text":"Lisbon has open tasks."}\n\nevent: done\ndata: {}\n\n',
     });
   });
-  await page.goto(`${projectUrl}/${viewIds.table}`);
+  await openPlanning(page, () => page.goto(`${projectUrl}/${viewIds.table}`));
   await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
   await expect(
@@ -152,7 +152,7 @@ test("a goal is shared only through Send With Goal", async ({ page }) => {
       body: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
     });
   }
-  await page.goto(`/#/goals/${goal.id}`);
+  await openPlanning(page, () => page.goto(`/#/goals/${goal.id}`));
   await expect(page.getByRole("heading", { name: goal.title })).toBeVisible();
   await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
@@ -197,7 +197,7 @@ test("Send With View shares the saved view even when a temporary filter is showi
       });
     }
   );
-  await page.goto(`${projectUrl}/${viewIds.table}?filter=status%3Adone`);
+  await openPlanning(page, () => page.goto(`${projectUrl}/${viewIds.table}?filter=status%3Adone`));
   await expect(page.getByRole("combobox", { name: "Filter tasks" })).toHaveValue("status:done");
   await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
@@ -269,7 +269,7 @@ test("web assistant task draft waits for an edited, confirmed save", async ({ pa
     writes.push(input);
     return route.fulfill({ status: 201, json: { data: { ...task, title: input.title } } });
   });
-  await page.goto(`${projectUrl}/${viewIds.table}`);
+  await openPlanning(page, () => page.goto(`${projectUrl}/${viewIds.table}`));
   await openAssistant(page);
   const assistant = page.getByRole("dialog", { name: "Ask AI" });
   await assistant.getByLabel("Prompt").fill("Plan the next travel task");
@@ -309,7 +309,7 @@ test("assistant filter draft is edited and explicitly applied to the current sav
     const query = url.searchParams.get("filter");
     if (url.pathname.endsWith(`/views/${viewIds.table}/tasks`) && query) applied.push(query);
   });
-  await page.goto(`${projectUrl}/${viewIds.table}`);
+  await openPlanning(page, () => page.goto(`${projectUrl}/${viewIds.table}`));
   await openAssistant(page);
   const assistant = page.getByRole("dialog", { name: "Ask AI" });
   await assistant.getByLabel("Prompt").fill("Show urgent or high priority tasks");
@@ -332,7 +332,7 @@ test("the web assistant docks on wide screens and restores focus when dismissed"
   await setup(page);
   await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   await openAssistant(page);
   const assistant = page.getByRole("dialog", { name: "Ask AI" });
   const bounds = await assistant.boundingBox();
@@ -358,7 +358,7 @@ test("a project exclusion persists and leaves plain prompts available", async ({
   const writes: unknown[] = [];
   await page.route(`**/web/api/v1/ai/projects/${project.id}/privacy`, async (route) => {
     if (route.request().method() === "PUT") {
-      expect(await route.request().headerValue("x-milestones-csrf")).toBe("1");
+      expect(await route.request().headerValue("x-milestones-csrf")).toBeNull();
       const input = route.request().postDataJSON();
       writes.push(input);
       excluded = input.excluded;
@@ -373,7 +373,7 @@ test("a project exclusion persists and leaves plain prompts available", async ({
       body: 'event: text\ndata: {"text":"One suggestion."}\n\nevent: done\ndata: {}\n\n',
     });
   });
-  await page.goto(`${projectUrl}/${viewIds.table}`);
+  await openPlanning(page, () => page.goto(`${projectUrl}/${viewIds.table}`));
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
   await openAssistant(page);
   await dialog.getByRole("button", { name: "Exclude Project From Ask AI" }).click();
@@ -423,7 +423,7 @@ test("Assistant task changes require consent, review and the existing revision-c
     });
   });
 
-  await page.goto(`${projectUrl}/${viewIds.table}`);
+  await openPlanning(page, () => page.goto(`${projectUrl}/${viewIds.table}`));
   await page.getByRole("button", { name: task.title, exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Task Details" });
   const ask = editor.getByRole("button", { name: "Ask AI" });
@@ -504,7 +504,7 @@ test("the assistant explains credential and model rejection using fixed messages
       body: `event: error\ndata: ${JSON.stringify({ code })}\n\n`,
     })
   );
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
   await dialog.getByLabel("Prompt").fill("Summarize.");
@@ -579,7 +579,7 @@ test("web assistant goal and project drafts go through editable create forms", a
     });
   });
 
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   const assistant = page.getByRole("dialog", { name: "Ask AI" });
   await openAssistant(page);
   await assistant.getByLabel("Prompt").fill("Plan a travel goal.");

@@ -6,7 +6,6 @@ use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
-use jiff::Timestamp;
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, SaveStatusUpdateRequest, SharedKindDto,
     StatusUpdateDto, UpdateStateDto,
@@ -171,7 +170,7 @@ macro_rules! update_routes {
             let names = state.people.names([access.actor]).await?;
             let update = state
                 .status_updates
-                .add(access, $target(id), fields(input)?, Timestamp::now())
+                .add(access, $target(id), fields(input)?, milestones_core::clock::now())
                 .await?;
             let data = dto(update, &names);
             Ok((StatusCode::CREATED, Json(DetailsResponse { data })))
@@ -201,7 +200,7 @@ macro_rules! update_routes {
         ) -> Result<StatusCode, HttpError> {
             state
                 .status_updates
-                .change(access, $target(id), update, fields(input)?, Timestamp::now())
+                .change(access, $target(id), update, fields(input)?, milestones_core::clock::now())
                 .await?;
             Ok(StatusCode::NO_CONTENT)
         }

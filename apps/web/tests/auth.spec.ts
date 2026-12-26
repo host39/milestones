@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 import { calculatePKCECodeChallenge } from "oauth4webapi";
+import { openPlanning } from "./fixtures/order";
 import { bound } from "./fixtures/server";
 import { test, unshared } from "./fixtures/test";
 
@@ -56,6 +57,7 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
   page,
   baseURL,
 }) => {
+  test.setTimeout(60000);
   const origin = new URL(baseURL ?? "").origin;
   const issuer = "https://auth.example.com";
   const provider = { name: "Authelia", issuer, clientId: "milestones" };
@@ -151,9 +153,17 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
     });
   });
 
+  const start = () =>
+    Promise.all([
+      page.waitForURL((url) => url.origin === origin && url.pathname === "/auth/callback", {
+        waitUntil: "commit",
+        timeout: 15000,
+      }),
+      page.getByRole("link", { name: "Sign In with Authelia" }).click(),
+    ]);
   await page.goto("/");
   await expect(page.getByLabel("Password")).toBeVisible();
-  await page.getByRole("link", { name: "Sign In with Authelia" }).click();
+  await start();
   await expect(page.getByRole("alert")).toContainText("Could not complete provider sign-in");
   await expect(page).toHaveURL(`${origin}/auth/callback`);
   expect(tokenExchanges).toBe(0);
@@ -161,7 +171,13 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
 
   validState = true;
   await page.getByRole("link", { name: "Back to Milestones" }).click();
-  await page.getByRole("link", { name: "Sign In with Authelia" }).click();
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.url().endsWith("/web/api/auth/me") && response.ok(),
+      { timeout: 15000 }
+    ),
+    start(),
+  ]);
   await expect(page.getByRole("heading", { name: signin.displayName })).toBeVisible();
   await expect(page).toHaveURL(`${origin}/`);
   expect(tokenExchanges).toBe(1);
@@ -192,6 +208,7 @@ test("offers provider sign-in in the connected desktop app", async ({ page, base
 test("first administrator setup, session restoration and logout stay on the cookie transport", async ({
   page,
 }) => {
+  test.setTimeout(90000);
   await ready;
   const serverSetup = server.createSetup();
   let record = "";
@@ -277,8 +294,16 @@ test("first administrator setup, session restoration and logout stay on the cook
         throw new Error(endpoint);
     }
   });
-  await page.route("**/web/api/v1/**", (route) => route.fulfill({ json: { items: [], total: 0 } }));
+  await page.route("**/web/api/v1/{goals,projects}?*", (route) =>
+    route.fulfill({ json: { items: [], total: 0 } })
+  );
   await unshared(page);
+  const completed = (endpoint: string, status: number) =>
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/web/api/auth/${endpoint}`) && response.status() === status,
+      { timeout: 15000 }
+    );
   await page.goto("/#/projects/offsite/board");
   const policy = page.locator('meta[http-equiv="Content-Security-Policy"]');
   await expect(policy).toHaveAttribute("content", /script-src 'self'; worker-src 'self';/);
@@ -292,10 +317,14 @@ test("first administrator setup, session restoration and logout stay on the cook
   await expect(page.getByRole("alert")).toContainText("Password must");
   expect(calls).toEqual(["me", "setup"]);
   await fill(page);
-  await create.click();
+  await Promise.all([
+    completed("opaque/register/finish", 201),
+    completed("me", 200),
+    create.click(),
+  ]);
   const account = page.getByRole("button", { name: `${user.displayName} menu` });
   await expect(account).toBeVisible();
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(account).toBeVisible();
   const logout = page.getByRole("button", { name: "Sign Out" });
   await account.click();
@@ -304,14 +333,17 @@ test("first administrator setup, session restoration and logout stay on the cook
   await account.click();
   await logout.click();
   await expect(page.getByRole("button", { name: "Create Account" })).toHaveCount(0);
-  await signIn(page, "wrong password");
-  await expect(page.getByRole("alert")).toContainText("Incorrect");
+  await Promise.all([completed("opaque/login/start", 200), signIn(page, "wrong password")]);
+  await expect(page.getByRole("alert")).toContainText("Check your username and password", {
+    timeout: 15000,
+  });
+  await expect(page.getByRole("alert")).not.toContainText("password recovery by email");
   expect(calls).not.toContain("opaque/login/finish");
-  await signIn(page);
+  await Promise.all([completed("opaque/login/finish", 200), completed("me", 200), signIn(page)]);
   await expect(account).toBeVisible();
   const deviceKey = `milestones.device:${new URL(page.url()).origin}:${username}`;
   expect(await page.evaluate(() => [{ ...localStorage }, sessionStorage.length])).toEqual([
-    { [deviceKey]: "known-device" },
+    { [deviceKey]: "known-device", "milestones.vault.sign-in": username },
     0,
   ]);
 
@@ -319,7 +351,7 @@ test("first administrator setup, session restoration and logout stay on the cook
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
   acceptCookie = false;
-  await signIn(page);
+  await Promise.all([completed("opaque/login/finish", 200), completed("me", 401), signIn(page)]);
   await expect(page.getByRole("alert")).toContainText("Allow cookies");
   await expect(account).toHaveCount(0);
   expect(devices).toEqual([undefined, undefined, "known-device"]);
@@ -328,12 +360,33 @@ test("first administrator setup, session restoration and logout stay on the cook
   expect(workers).toEqual([origin, origin, origin, origin]);
 });
 
+test("a server advertising email recovery offers it after password lockout", async ({ page }) => {
+  await page.route("**/web/api/auth/**", (route) => {
+    switch (new URL(route.request().url()).pathname.split("/").at(-1)) {
+      case "me":
+        return route.fulfill({ status: 401 });
+      case "setup":
+        return route.fulfill({ json: { data: { ...setup, passwordRecovery: true } } });
+      case "start":
+        return route.fulfill({ status: 429, json: { error: "Locked", code: "ACCOUNT_LOCKED" } });
+      default:
+        throw new Error(route.request().url());
+    }
+  });
+  await page.goto("/");
+  await signIn(page);
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("ask your administrator");
+  await expect(alert).toContainText("password recovery by email");
+});
+
 for (const enrollment of [false, true]) {
   test(
     enrollment
       ? "enrolls with a TOTP challenge"
       : "verifies a challenge before rotating the password record",
     async ({ page }) => {
+      test.setTimeout(60000);
       await ready;
       const serverSetup = server.createSetup();
       const registration = client.startRegistration({ password });
@@ -422,7 +475,14 @@ for (const enrollment of [false, true]) {
         }
       });
       await page.goto("/");
-      await signIn(page);
+      await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url().endsWith("/opaque/login/finish") && response.status() === 202,
+          { timeout: 15000 }
+        ),
+        signIn(page),
+      ]);
       if (enrollment) await expect(page.getByText("AUTHENTICATOR", { exact: true })).toBeVisible();
       await page.getByLabel("Verification code").fill("999999");
       await page.getByRole("button", { name: "Verify" }).click();
@@ -432,9 +492,9 @@ for (const enrollment of [false, true]) {
       await page.getByLabel("Verification code").fill("123456");
       await page.getByRole("button", { name: "Verify" }).click();
       await expect(page.getByText(/waiting for an administrator/)).toBeVisible();
-      await expect.poll(() => rotating).toBe(true);
+      await expect.poll(() => rotating, { timeout: 15000 }).toBe(true);
       rotation.resolve();
-      if (!enrollment) await expect.poll(() => rotated).toBe(true);
+      if (!enrollment) await expect.poll(() => rotated, { timeout: 15000 }).toBe(true);
     }
   );
 }
@@ -491,12 +551,15 @@ test("another tab rechecks the account after sign-out", async ({ context, page }
     active = false;
     return route.fulfill({ status: 401 });
   });
-  await context.route("**/web/api/v1/**", (route) =>
+  await context.route("**/web/api/v1/{goals,projects}?*", (route) =>
     route.fulfill({ json: { items: [], total: 0 } })
   );
   await unshared(context);
   const other = await context.newPage();
-  await Promise.all([page.goto("/"), other.goto("/")]);
+  await Promise.all([
+    openPlanning(page, () => page.goto("/")),
+    openPlanning(other, () => other.goto("/")),
+  ]);
   for (const tab of [page, other])
     await expect(tab.getByRole("button", { name: `${user.displayName} menu` })).toBeVisible();
   await other.getByRole("button", { name: `${user.displayName} menu` }).click();

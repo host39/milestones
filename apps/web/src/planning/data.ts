@@ -82,7 +82,6 @@ type PlanningData = {
   override?: string;
   slice?: string;
   taskOverride?: string;
-  proven?: boolean;
   project?: ProjectDto;
   view?: ViewDto;
   board?: BoardData;
@@ -189,10 +188,8 @@ export function roleIn(shared: SharedAccess | undefined, id: string) {
 }
 
 async function readOwned(owner: string, signal: AbortSignal) {
-  let proven = true;
   function checkOwner(value: string | null) {
-    if (value === null) proven = false;
-    else if (value !== owner) throw new OwnerMismatch();
+    if (value !== null && value !== owner) throw new OwnerMismatch();
   }
   let omitted = 0;
   function skipped(count: number) {
@@ -210,7 +207,7 @@ async function readOwned(owner: string, signal: AbortSignal) {
   const projects = [...active, ...archived];
   if (new Set(projects.map((item) => item.id)).size !== projects.length)
     throw new PlanningDataError();
-  return { goals, projects, omitted, proven };
+  return { goals, projects, omitted };
 }
 
 type Owned = Awaited<ReturnType<typeof readOwned>>;
@@ -262,7 +259,6 @@ function directoryWith(own: Owned, shared: Shared | null | undefined) {
     sharedStatus,
     omitted,
     hidden,
-    proven: own.proven && !omitted && sharedStatus === "ready",
   };
 }
 

@@ -3,9 +3,8 @@
 pub enum Job {
     PurgeAuth,
     PurgeAudit,
-    GenerateIterations,
-    CaptureProjectProgress,
-    ExportBackup,
+    MaintainPlanning,
+    VaultCleanup,
 }
 
 impl Job {
@@ -13,17 +12,16 @@ impl Job {
         match self {
             Self::PurgeAuth => "auth.purge",
             Self::PurgeAudit => "audit.purge",
-            Self::CaptureProjectProgress => "projects.capture-progress",
-            Self::GenerateIterations => "iterations.generate",
-            Self::ExportBackup => "backup.export",
+            Self::MaintainPlanning => "planning.maintain",
+            Self::VaultCleanup => "vault.cleanup",
         }
     }
 
     pub fn cadence_seconds(self) -> i32 {
         match self {
-            Self::PurgeAuth | Self::PurgeAudit | Self::CaptureProjectProgress => 3600,
-            Self::GenerateIterations => 60,
-            Self::ExportBackup => 15,
+            Self::PurgeAuth | Self::PurgeAudit => 3600,
+            Self::MaintainPlanning => 60,
+            Self::VaultCleanup => 15,
         }
     }
 }

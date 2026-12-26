@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,14 +10,13 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use milestones_client::{Call, Payload, Reply, Server};
+use milestones_client::{Call, Fault, Payload, Reply, Seen, Server};
 use rustls::{ClientConfig, RootCertStore};
 use serde_json::Value;
 use url::{Host, Url};
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{Error, Result};
+use crate::{Error, Location, Result};
 
 const AGENT: &str = concat!("milestones-mcp/", env!("CARGO_PKG_VERSION"));
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -29,6 +28,7 @@ const MAX_ANSWER: usize = 300 * 1024 * 1024;
 pub struct Http {
     base: Url,
     token: Option<Zeroizing<String>>,
+    observation: Option<(Location, Mutex<Option<Seen>>)>,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
 }
 
@@ -53,6 +53,7 @@ impl Http {
         Ok(Self {
             base: address(base)?,
             token: token.map(|token| Zeroizing::new(token.to_owned())),
+            observation: None,
             client: Client::builder(TokioExecutor::new()).build(connector),
         })
     }
@@ -105,21 +106,10 @@ impl Http {
         })))
     }
 
-    pub async fn disconnect(&self, token: Uuid) -> Result<()> {
-        let call = Call {
-            method: "DELETE".to_owned(),
-            path: format!("/api/v1/mcp/connections/{token}"),
-            headers: Vec::new(),
-            payload: Payload::Empty,
-        };
-        let reply = self.send(call).await.ok_or(Error::Offline)?;
-        match reply.status {
-            204 | 404 => Ok(()),
-            401 => Err(Error::Expired),
-            status => Err(Error::refused(format!(
-                "The server answered with status {status}."
-            ))),
-        }
+    pub(crate) fn observing(mut self, location: Location) -> Result<(Self, Option<Seen>)> {
+        let known = location.load_memory()?;
+        self.observation = Some((location, Mutex::new(known.clone())));
+        Ok((self, known))
     }
 
     async fn exchange(&self, call: Call) -> std::result::Result<Reply, String> {
@@ -174,6 +164,17 @@ impl Http {
 
 #[async_trait(?Send)]
 impl Server for Http {
+    async fn remember(&self, seen: &Seen) -> std::result::Result<(), Fault> {
+        if let Some((location, before)) = &self.observation {
+            let mut before = before.lock().expect("vault observation lock");
+            location
+                .remember(before.as_ref(), seen)
+                .map_err(|error| Fault::Answer(error.to_string()))?;
+            *before = Some(seen.clone());
+        }
+        Ok(())
+    }
+
     async fn send(&self, call: Call) -> Option<Reply> {
         let answer = tokio::time::timeout(TIMEOUT, self.exchange(call)).await;
         match answer.unwrap_or_else(|_| Err("no answer in time".to_owned())) {

@@ -149,12 +149,62 @@ pub struct SealedChangeDto {
     pub file_id: Option<Uuid>,
 }
 
+/// A confirmed device archive import. Large edits use the same endpoint without a marker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveOperationDto {
+    Merge,
+    Replace,
+}
+
 /// Changes in any spaces, saved together or not at all. The ordinary changes route takes up to
 /// 1000 records. Larger edits and backups use the restore route.
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveSealedRequest {
     pub changes: Vec<SealedChangeDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveOperationDto>,
+    /// Only accepted by the whole-account restore endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<BackupTransferDto>,
+    /// State observed during confirmation of a complete replacement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<BackupReplacementDto>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupPositionDto {
+    pub id: Uuid,
+    pub history: Uuid,
+    pub seq: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupReplacementDto {
+    pub key_id: String,
+    /// Includes sharing changes that do not alter the record position.
+    pub owned_revision: i64,
+    pub spaces: Vec<BackupPositionDto>,
+}
+
+/// IDs from one validated archive, used for a cross-account merge preview.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupCollisionRequest {
+    pub ids: Vec<Uuid>,
+}
+
+/// Conditions that must still hold when an explicitly confirmed merge commits.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupTransferDto {
+    /// Archive IDs that were reassigned because another account had reserved them.
+    pub sources: Vec<Uuid>,
+    /// The archive's final IDs, including the records that kept their original identities.
+    pub destinations: Vec<Uuid>,
 }
 
 /// Whom an invitation would go to.

@@ -2,9 +2,9 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::ETAG;
 use milestones_database::DbPool;
-use milestones_database::repositories::PgFieldRepository;
 use serde_json::{Value, json};
 
+use crate::encrypted::{line, start};
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
 use crate::tasks::{
     FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project,
@@ -1094,6 +1094,9 @@ async fn scheduled_cycles_are_scoped_and_idempotent(pool: DbPool) {
         router: &router,
         token: data(&root, "token"),
     };
+    let first = line(&router, &user, false);
+    let second = line(&router, &user, false);
+    let ((device, _), (peer, _)) = tokio::join!(start(&first, &user), start(&second, &user));
     let parent = project(&owner).await;
     let (field, created) = create_item(
         &owner,
@@ -1124,16 +1127,20 @@ async fn scheduled_cycles_are_scoped_and_idempotent(pool: DbPool) {
             .status,
         StatusCode::OK
     );
-    let fields = PgFieldRepository::new(pool);
     archive(&owner, &parent, true).await;
-    assert_eq!(fields.generate_iterations().await.unwrap(), 0);
+    device.sync().await.unwrap();
+    device.maintain().await.unwrap();
+    assert_eq!(owner.get(&calendar).await.body["total"], 1);
     archive(&owner, &parent, false).await;
     let before = owner.get("/api/v1/changes").await.body;
-    let (a, b) = tokio::join!(fields.generate_iterations(), fields.generate_iterations());
-    assert_eq!(a.unwrap() + b.unwrap(), 1);
+    device.sync().await.unwrap();
+    peer.sync().await.unwrap();
+    let (a, b) = tokio::join!(device.maintain(), peer.maintain());
+    a.unwrap();
+    b.unwrap();
     let after = owner.get("/api/v1/changes").await.body;
     assert_ne!(before, after);
-    assert_eq!(fields.generate_iterations().await.unwrap(), 0);
+    device.maintain().await.unwrap();
     assert_eq!(owner.get("/api/v1/changes").await.body, after);
     let list = owner.get(&calendar).await;
     assert_eq!(list.headers[ETAG], FOURTH);
@@ -1170,7 +1177,10 @@ async fn retired_and_disabled_calendars_do_not_generate(pool: DbPool) {
         router: &router,
         token: data(&user, "token"),
     };
+    let wire = line(&router, &user, false);
+    let (device, _) = start(&wire, &user).await;
     let parent = project(&owner).await;
+    let mut calendars = Vec::new();
     for (revision, retire) in [(FIRST, false), (SECOND, true)] {
         let (field, _) = create_item(
             &owner,
@@ -1181,6 +1191,7 @@ async fn retired_and_disabled_calendars_do_not_generate(pool: DbPool) {
         .await;
         let calendar = format!("{field}/iterations");
         let path = format!("{calendar}/schedule");
+        calendars.push((calendar.clone(), retire));
         let saved = owner
             .write(
                 "POST",
@@ -1215,11 +1226,14 @@ async fn retired_and_disabled_calendars_do_not_generate(pool: DbPool) {
             );
         }
     }
-    assert_eq!(
-        PgFieldRepository::new(pool)
-            .generate_iterations()
-            .await
-            .unwrap(),
-        0
-    );
+    device.sync().await.unwrap();
+    device.maintain().await.unwrap();
+    for (calendar, retired) in calendars {
+        let reply = owner.get(&calendar).await;
+        if retired {
+            assert_eq!(reply.status, StatusCode::NOT_FOUND);
+        } else {
+            assert_eq!(reply.body["total"], 1);
+        }
+    }
 }

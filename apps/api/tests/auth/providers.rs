@@ -42,66 +42,52 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     let schemas = &openapi["components"]["schemas"];
     assert!(schemas["ProviderDto"]["properties"].get("apiKey").is_none());
     for (method, path) in [
-        ("get", SETTINGS),
-        ("post", CHAT),
-        ("post", "/api/v1/ai/context/chat"),
-        ("get", "/api/v1/ai/history"),
-        ("post", "/api/v1/ai/history"),
-        ("post", "/api/v1/ai/history/clear"),
+        ("GET", SETTINGS),
+        ("POST", CHAT),
+        ("POST", "/api/v1/ai/context/chat"),
     ] {
+        let verb = method.to_ascii_lowercase();
         assert_eq!(
-            openapi["paths"][path][method]["security"],
-            json!([{"bearerAuth":[]}])
+            openapi["paths"][path][verb]["security"],
+            json!([{"bearerAuth":[]}]),
+            "missing server authentication for {method} {path}"
         );
-        let req = request(&method.to_uppercase(), path)
-            .body(Body::empty())
-            .unwrap();
+        let req = request(method, path).body(Body::empty()).unwrap();
         unauthorized(&send(router, req).await);
     }
-    for (resource, param) in [("projects", "projectId"), ("goals", "goalId")] {
-        let template = format!("/api/v1/ai/{resource}/{{{param}}}/chat");
-        let chat = &openapi["paths"][template]["post"];
-        assert_eq!(chat["security"], json!([{"bearerAuth":[]}]));
-        let path = format!("/api/v1/ai/{resource}/{}/chat", Uuid::now_v7());
-        unauthorized(&send(router, request("POST", &path).body(Body::empty()).unwrap()).await);
-    }
-    let task_path = "/api/v1/ai/projects/{projectId}/tasks/{taskId}";
-    let task_url = format!(
-        "/api/v1/ai/projects/{}/tasks/{}",
-        Uuid::now_v7(),
-        Uuid::now_v7()
-    );
-    let view_path = "/api/v1/ai/projects/{projectId}/views/{viewId}";
-    let view_url = format!(
-        "/api/v1/ai/projects/{}/views/{}",
-        Uuid::now_v7(),
-        Uuid::now_v7()
-    );
-    let subtask_path = format!("{task_path}/subtasks/{{subtaskId}}");
-    let subtask_url = format!("{task_url}/subtasks/{}", Uuid::now_v7());
-    for (path, url) in [
-        (task_path, task_url.as_str()),
-        (view_path, view_url.as_str()),
-        (subtask_path.as_str(), subtask_url.as_str()),
+
+    // The device owns history and privacy. The old server-side context routes are gone.
+    for (method, path) in [
+        ("GET", "/api/v1/ai/history"),
+        ("POST", "/api/v1/ai/history"),
+        ("POST", "/api/v1/ai/history/clear"),
+        ("GET", "/api/v1/ai/projects/{projectId}/privacy"),
+        ("PUT", "/api/v1/ai/projects/{projectId}/privacy"),
+        ("POST", "/api/v1/ai/projects/{projectId}/chat"),
+        ("POST", "/api/v1/ai/goals/{goalId}/chat"),
+        (
+            "POST",
+            "/api/v1/ai/projects/{projectId}/tasks/{taskId}/chat",
+        ),
+        (
+            "POST",
+            "/api/v1/ai/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/chat",
+        ),
+        (
+            "POST",
+            "/api/v1/ai/projects/{projectId}/views/{viewId}/chat",
+        ),
     ] {
-        let chat = &openapi["paths"][format!("{path}/chat")]["post"];
-        assert_eq!(chat["security"], json!([{"bearerAuth":[]}]));
-        let request = request("POST", &format!("{url}/chat"));
-        unauthorized(&send(router, request.body(Body::empty()).unwrap()).await);
-    }
-    let template = "/api/v1/ai/projects/{projectId}/privacy";
-    let privacy = format!("/api/v1/ai/projects/{}/privacy", Uuid::now_v7());
-    for (method, docs) in [("GET", "get"), ("PUT", "put")] {
-        assert_eq!(
-            openapi["paths"][template][docs]["security"],
-            json!([{"bearerAuth":[]}])
+        assert!(
+            openapi["paths"].get(path).is_none(),
+            "server documents {path}"
         );
-        unauthorized(
-            &send(
-                router,
-                request(method, &privacy).body(Body::empty()).unwrap(),
-            )
-            .await,
+        let url = assistant_path(path);
+        let req = request(method, &url).body(Body::empty()).unwrap();
+        assert_eq!(
+            send(router, req).await.status,
+            StatusCode::NOT_FOUND,
+            "{method} {path}"
         );
     }
     assert!(
@@ -109,6 +95,34 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             .get("/api/v1/ai/providers/{provider}")
             .is_none()
     );
+}
+
+pub async fn anonymous_device(router: &Router, openapi: &Value) {
+    for (method, path) in [
+        ("GET", "/api/v1/ai/history"),
+        ("POST", "/api/v1/ai/history"),
+        ("POST", "/api/v1/ai/history/clear"),
+        ("GET", "/api/v1/ai/projects/{projectId}/privacy"),
+        ("PUT", "/api/v1/ai/projects/{projectId}/privacy"),
+    ] {
+        let verb = method.to_ascii_lowercase();
+        assert_eq!(
+            openapi["paths"][path][verb]["security"],
+            json!([{"bearerAuth":[]}]),
+            "missing device authentication for {method} {path}"
+        );
+        let url = assistant_path(path);
+        let req = request(method, &url).body(Body::empty()).unwrap();
+        unauthorized(&send(router, req).await);
+    }
+}
+
+fn assistant_path(template: &str) -> String {
+    ["projectId", "goalId", "taskId", "subtaskId", "viewId"]
+        .into_iter()
+        .fold(template.to_owned(), |path, id| {
+            path.replace(&format!("{{{id}}}"), &Uuid::now_v7().to_string())
+        })
 }
 
 pub async fn disabled(router: &Router, token: &str) {
@@ -135,9 +149,7 @@ fn file_provider_is_opt_in() {
 async fn saved_assistant_replies_are_private_bounded_and_clearable(
     pool: milestones_database::DbPool,
 ) {
-    use crate::resources::sessions_with_config;
-
-    let (router, member, admin) = sessions_with_config(pool, None, configured(None)).await;
+    let (router, member, admin) = crate::resources::sessions(pool).await;
     let owner = Client {
         router: &router,
         token: crate::data(&member, "token"),

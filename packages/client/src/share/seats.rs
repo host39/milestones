@@ -7,7 +7,7 @@ use milestones_core::Shared;
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
 use rsauth::AuthError;
-use rsauth::vault::{Familiarity, Group, Seat, VaultError};
+use rsauth::vault::{Access, Caller, Familiarity, Group, Seat, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -110,6 +110,14 @@ impl State {
             let name = account.to_string();
             let problem = match self.keys.get(&account) {
                 None => "KEY_MISSING",
+                Some(key) if self.access() == Access::Server => {
+                    seats.push(Seat {
+                        account: name,
+                        key: key.clone(),
+                        manager: false,
+                    });
+                    continue;
+                }
                 Some(key) => match self.circle.trust.familiarity(&name, key)? {
                     Familiarity::New => "KEY_NEW",
                     Familiarity::Changed => "KEY_CHANGED",
@@ -194,7 +202,7 @@ impl State {
                 .filter(|seat| !departed.contains(&seat.account))
                 .cloned()
                 .collect();
-            if !differs(group, &next)? {
+            if !differs(group, &next)? && !group.needs_renewal(&self.circle.identity)? {
                 break;
             }
             let whole = next.len() == seats.len();
@@ -228,11 +236,14 @@ impl State {
         let mut trust = self.circle.trust.clone();
         let (changed, change) = group.change(
             &mut random,
-            &self.circle.identity,
-            &self.ring.current,
+            Caller {
+                identity: &self.circle.identity,
+                keys: &self.ring.current,
+                access: self.access(),
+            },
             &mut trust,
             seats,
-            false,
+            group.needs_renewal(&self.circle.identity)?,
         )?;
         if let Err(fault) = api.send("PUT", format!("{GROUPS}/{id}"), &change).await {
             // A failed response can follow a committed change. Keep the last confirmed

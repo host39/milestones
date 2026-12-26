@@ -1,15 +1,11 @@
 use std::collections::BTreeMap;
 
-use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
     DomainError, DomainResult, ProjectFields, ProjectHeader, ProjectService, Record, Schedule,
 };
-
-/// The hosted planner can copy this many tasks and subtasks in one transaction.
-pub const MAX_COPIED_TASKS: u64 = 500;
 
 pub struct ProjectCopy {
     pub source: Uuid,
@@ -58,7 +54,7 @@ impl ProjectService {
             archived: false,
             ..source.fields().clone()
         };
-        let record = Record::new(owner, None, instant(Timestamp::now())?)?;
+        let record = Record::new(owner, None, instant(crate::clock::now())?)?;
         let plan = CopyPlan {
             source: input.source,
             revision: source.record().revision(),

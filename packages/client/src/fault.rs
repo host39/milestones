@@ -24,6 +24,14 @@ pub enum Fault {
     Answer(String),
 }
 
+impl std::fmt::Display for Fault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.code())
+    }
+}
+
+impl std::error::Error for Fault {}
+
 /// Why a secret or a vault was refused, for an app to explain.
 pub fn vault_code(error: &VaultError) -> &'static str {
     match error {
@@ -33,6 +41,9 @@ pub fn vault_code(error: &VaultError) -> &'static str {
         VaultError::WeakPassphrase(_) => "WEAK_PASSPHRASE",
         VaultError::NoPrf => "SECURITY_KEY_UNSUPPORTED",
         VaultError::Rollback => "ENCRYPTION_ROLLBACK",
+        VaultError::StartedOver => "ENCRYPTION_STARTED_OVER",
+        VaultError::OnlyMyDevices => "ONLY_MY_DEVICES",
+        VaultError::Unproven => "ENCRYPTION_UNPROVEN",
         _ => "ENCRYPTION_FAILED",
     }
 }
@@ -52,7 +63,7 @@ impl Fault {
         match self {
             Self::Offline => "OFFLINE".to_owned(),
             Self::Refused(reply) => reply.code().unwrap_or("INTERNAL_ERROR").to_owned(),
-            Self::Vault(_) => "ENCRYPTION_FAILED".to_owned(),
+            Self::Vault(error) => vault_code(error).to_owned(),
             Self::Domain(error) => error.code().to_owned(),
             Self::Key(check) => key_code(check).to_owned(),
             Self::Answer(_) => "INTERNAL_ERROR".to_owned(),
@@ -130,7 +141,7 @@ impl Fault {
                 );
             }
             Self::Offline => (503, "The server cannot be reached.".to_owned(), "OFFLINE"),
-            Self::Vault(error) => (409, error.to_string(), "ENCRYPTION_FAILED"),
+            Self::Vault(error) => (409, error.to_string(), vault_code(&error)),
             Self::Answer(error) => {
                 tracing::error!(error, "client.server.answer.invalid");
                 (500, "Internal server error".to_owned(), "INTERNAL_ERROR")

@@ -1,4 +1,4 @@
-//! Carry the verified session and the path used by CanEdit through each write transaction.
+//! Carry the verified session through each write transaction.
 
 use async_trait::async_trait;
 use axum::extract::{Request, State};
@@ -7,7 +7,6 @@ use axum::response::Response;
 use milestones_core::DomainResult;
 use milestones_database::repositories::{WriteSession, with_write_session};
 use milestones_middleware::{Caller, HttpError, StreamSession, StreamVerifier};
-use milestones_planning::input::shared_target;
 use uuid::Uuid;
 
 struct Session(StreamSession);
@@ -28,10 +27,6 @@ pub(super) async fn authorize(
     if request.method().is_safe() {
         return Ok(next.run(request).await);
     }
-    let (mut parts, body) = request.into_parts();
-    let session = Session(verifier.session(caller, parts.headers.clone())?);
-    // A route without a goal or project can only write the caller's own planning data.
-    let target = shared_target(&mut parts, &()).await.ok();
-    let handler = next.run(Request::from_parts(parts, body));
-    Ok(with_write_session(caller.user_id, target, session, handler).await)
+    let session = Session(verifier.session(caller, request.headers().clone())?);
+    Ok(with_write_session(caller.user_id, session, next.run(request)).await)
 }

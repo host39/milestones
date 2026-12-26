@@ -204,34 +204,14 @@ impl Data {
 }
 
 impl Store {
-    /// Tasks may arrive with app links from plaintext conversion. Before sharing, take those
-    /// references out of the task and save them under the owner's key.
-    pub fn separate_links(
-        &self,
-        account: Uuid,
-        removed: impl Iterator<Item = Uuid>,
-    ) -> DomainResult<()> {
+    /// Discard private references to work that was removed from every space.
+    pub fn forget_removed_links(&self, removed: impl Iterator<Item = Uuid>) -> DomainResult<()> {
         self.write(|data| {
             // An editor can delete a shared task without access to the owner's links.
             // A move also leaves a marker, but the task still exists in another space.
             for id in removed {
                 if !data.work.contains(id) {
                     data.work_links.remove(id);
-                }
-            }
-            let ids: Vec<_> = data
-                .work
-                .values()
-                .filter(|row| row.record().owner() == account && !row.links.as_slice().is_empty())
-                .map(WorkRow::id)
-                .collect();
-            for id in ids {
-                if let Some(row) = data.work.edit(id) {
-                    let links = std::mem::take(&mut row.links);
-                    // A shared copy cannot overwrite the owner's private record.
-                    if !data.work_links.contains(id) {
-                        data.work_links.set(id, links);
-                    }
                 }
             }
             Ok(())
@@ -294,6 +274,30 @@ impl Store {
         })
     }
 
+    /// Rows of the replacement snapshot. Incoming spaces are outside the archive.
+    pub fn replacement_rows(&self, owner: Uuid) -> Vec<(&'static str, Uuid)> {
+        self.read(|data| {
+            let own: BTreeSet<_> = data
+                .spaces
+                .iter()
+                .filter(|space| space.owner == owner)
+                .map(|space| space.id)
+                .chain(std::iter::once(owner))
+                .collect();
+            data.ids()
+                .into_iter()
+                .filter(|&(kind, id)| {
+                    let own_home = data
+                        .homes(kind, id)
+                        .is_some_and(|homes| homes.iter().any(|home| own.contains(home)));
+                    own_home
+                        || (!matches!(kind, "comment" | "status_update")
+                            && data.is_of(kind, id, owner) == Some(true))
+                })
+                .collect()
+        })
+    }
+
     pub fn has(&self, kind: &str, id: Uuid) -> bool {
         self.read(|data| data.has(kind, id))
     }
@@ -301,16 +305,9 @@ impl Store {
     /// Recovery can run before normal placement. Never replay a private row into an old space.
     pub fn may_reshare(&self, kind: &'static str, id: Uuid, space: Uuid) -> bool {
         self.read(|data| {
-            let embedded_links = kind == "work"
-                && data
-                    .work
-                    .get(id)
-                    .is_some_and(|row| !row.links.as_slice().is_empty());
-            !embedded_links
-                && data
-                    .placed((kind, id))
-                    .spaces
-                    .is_some_and(|homes| homes.contains(&space))
+            data.placed((kind, id))
+                .spaces
+                .is_some_and(|homes| homes.contains(&space))
         })
     }
 

@@ -1,8 +1,6 @@
 import {
-  type BackupDto,
   backupPasswordRequestSchema,
   backupPreviewSchema,
-  backupSchema,
   createGoalRequestSchema,
   createProjectRequestSchema,
   createTaskRequestSchema,
@@ -37,7 +35,7 @@ import {
   sessionResponseSchema,
   userResponseSchema,
 } from "@rsauth/contracts";
-import { awaitBackup, checkRestore } from "@web/api/backups";
+import { checkRestore } from "@web/api/backups";
 import { type AggregateGrouping, iterationProgressPageSize } from "@web/api/planning";
 import { taskiesTimeEntriesSchema, taskiesTimeLinkSchema } from "@web/api/task-links";
 import {
@@ -52,7 +50,7 @@ import {
 } from "@web/assistant/api";
 import { AuthError } from "@web/auth/api";
 import { deviceToken, keepDevice } from "@web/auth/device";
-import { messages } from "@web/auth/messages";
+import { messages, withPasswordRecovery } from "@web/auth/messages";
 import { openWorker, type PasswordTransport } from "@web/auth/password";
 import type { KeyAccess } from "@web/encryption/people";
 import { explanationOf, type TypedKind } from "@web/encryption/ways";
@@ -97,9 +95,6 @@ type Command =
   | "bind"
   | "watch"
   | "stop"
-  | "backup_start"
-  | "backup_status"
-  | "backup_current"
   | "backup_save"
   | "backup_preview"
   | "backup_merge"
@@ -116,8 +111,12 @@ type Command =
   | "ai_view_chat"
   | "ai_cancel"
   | "unlock"
-  | "encryption_off"
-  | "encryption_restored"
+  | "acknowledge_start_over"
+  | "start_over"
+  | "recovery_key"
+  | "vault_access"
+  | "repair_server_key"
+  | "password_slot"
   | "stay"
   | "sync"
   | "problems"
@@ -139,6 +138,7 @@ const guest = z.strictObject({
   origin: z.string().optional(),
   localOnly: z.boolean().optional(),
   password: z.boolean().optional(),
+  passwordRecovery: z.boolean().optional(),
   oidc: z.string().optional(),
   loginUnavailable: z.boolean().optional(),
 });
@@ -149,14 +149,22 @@ const account = z.strictObject({
   username: userResponseSchema.shape.username,
   expires: z.int().positive(),
   encryption: z.discriminatedUnion("state", [
-    z.strictObject({ state: z.literal("none") }),
-    z.strictObject({ state: z.literal("unlocked"), stay: z.boolean() }),
+    z.strictObject({
+      state: z.literal("unlocked"),
+      stay: z.boolean(),
+      access: z.enum(["server", "only_my_devices"]),
+      renewing: z.boolean(),
+    }),
     z.strictObject({
       state: z.literal("locked"),
       ways: z.array(z.enum(["password", "passphrase", "recovery_key", "security_key"])),
+      rollback: z.boolean(),
+      keyLost: z.boolean(),
+      kid: z.string(),
+      epoch: z.int(),
     }),
-    /** This phone saw the account encrypted, and the server says that it is not. */
-    z.strictObject({ state: z.literal("off") }),
+    z.strictObject({ state: z.literal("started_over") }),
+    z.strictObject({ state: z.literal("unproven") }),
   ]),
 });
 export type Account = z.infer<typeof account>;
@@ -301,6 +309,9 @@ export function passwordTransport({
     async finish(body) {
       await invoke("plugin:reader|password_finish", { origin, owner, ...body });
     },
+    async updateSlot(exportKey) {
+      await invoke("plugin:reader|password_slot", { origin, owner, exportKey });
+    },
   };
 }
 
@@ -337,8 +348,17 @@ async function authenticate(origin: string, username: string, password: string, 
   }
 }
 
-async function unlockWith({ origin, owner }: Account, secret: Secret, stay: boolean) {
-  return account.parse(await invoke("plugin:reader|unlock", { origin, owner, secret, stay }));
+type Review = { reviewedKey: string; reviewedEpoch: number };
+
+async function unlockWith(
+  { origin, owner }: Account,
+  secret: Secret,
+  stay: boolean,
+  review?: Review
+) {
+  return account.parse(
+    await invoke("plugin:reader|unlock", { origin, owner, secret, stay, ...review })
+  );
 }
 
 export async function signIn(origin: string, username: string, password: string) {
@@ -354,21 +374,47 @@ export async function signIn(origin: string, username: string, password: string)
   }
 }
 
-export async function unlock(account: Account, kind: TypedKind, text: string, stay: boolean) {
-  if (kind === "passphrase") return unlockWith(account, { kind, passphrase: text }, stay);
-  if (kind === "recovery_key") return unlockWith(account, { kind, key: text }, stay);
+export async function unlock(
+  account: Account,
+  kind: TypedKind,
+  text: string,
+  stay: boolean,
+  review?: Review
+) {
+  if (kind === "passphrase") return unlockWith(account, { kind, passphrase: text }, stay, review);
+  if (kind === "recovery_key") return unlockWith(account, { kind, key: text }, stay, review);
   const { origin, owner, username } = account;
   const { signedIn, exportKey } = await authenticate(origin, username, text, owner);
   if (!exportKey) throw new Error();
-  return unlockWith(signedIn, { kind, exportKey }, stay);
+  return unlockWith(signedIn, { kind, exportKey }, stay, review);
 }
 
-export async function confirmEncryptionOff({ origin, owner }: Account) {
-  return account.parse(await invoke("plugin:reader|encryption_off", { origin, owner }));
+export async function acknowledgeStartOver({ origin, owner }: Account) {
+  return account.parse(await invoke("plugin:reader|acknowledge_start_over", { origin, owner }));
 }
 
-export async function confirmRestored({ origin, owner }: Account) {
-  return account.parse(await invoke("plugin:reader|encryption_restored", { origin, owner }));
+export async function startOver({ origin, owner, encryption }: Account) {
+  if (encryption.state !== "locked") throw new Error("The vault changed.");
+  return account.parse(
+    await invoke("plugin:reader|start_over", { origin, owner, kid: encryption.kid })
+  );
+}
+
+export async function recoveryKey({ origin, owner }: Account) {
+  return z
+    .object({ key: z.string() })
+    .parse(await invoke("plugin:reader|recovery_key", { origin, owner })).key;
+}
+
+export async function changeAccess(
+  { origin, owner }: Account,
+  change: { access: "server" } | { access: "only_my_devices"; key: string; passphrase: string }
+) {
+  return account.parse(await invoke("plugin:reader|vault_access", { origin, owner, ...change }));
+}
+
+export async function repairServerKey({ origin, owner }: Account) {
+  await invoke("plugin:reader|repair_server_key", { origin, owner });
 }
 
 export async function stayUnlocked({ origin, owner }: Account, stay: boolean) {
@@ -377,7 +423,7 @@ export async function stayUnlocked({ origin, owner }: Account, stay: boolean) {
 
 /** Reads what other devices changed in an encrypted account. */
 export async function synchronize({ origin, owner, encryption }: Account) {
-  if (encryption.state !== "none") await invoke("plugin:reader|sync", { origin, owner });
+  if (encryption.state === "unlocked") await invoke("plugin:reader|sync", { origin, owner });
 }
 
 const person = z.object({ account: z.uuid(), code: z.string(), own: z.string() });
@@ -410,7 +456,7 @@ export function androidKeys({ origin, owner, encryption }: Account): KeyAccess {
   const session = { origin, owner };
   return {
     async problems() {
-      if (encryption.state === "none") return [];
+      if (encryption.state !== "unlocked") return [];
       const found = await invoke("plugin:reader|problems", session);
       return z.object({ items: z.array(problem) }).parse(found).items;
     },
@@ -980,49 +1026,16 @@ function protection(password?: string) {
   return password === undefined ? {} : backupPasswordRequestSchema.parse({ password });
 }
 
-export async function prepareBackup(
-  { origin, owner }: Account,
-  selection: ExportRequest,
-  signal: AbortSignal
-) {
-  const started = backupSchema.parse(
-    await invoke("plugin:reader|backup_start", {
-      origin,
-      owner,
-      selection: exportRequestSchema.parse(selection),
-    })
-  );
-  return waitForBackup({ origin, owner }, started, signal);
-}
-
-export async function resumeBackup({ origin, owner }: Account, signal: AbortSignal) {
-  const result = z
-    .strictObject({ data: backupSchema.nullable() })
-    .parse(await invoke("plugin:reader|backup_current", { origin, owner }));
-  return waitForBackup({ origin, owner }, result.data, signal);
-}
-
-function waitForBackup(
-  { origin, owner }: Pick<Account, "origin" | "owner">,
-  started: BackupDto | null,
-  signal: AbortSignal
-) {
-  return awaitBackup(signal, started, async (id) =>
-    backupSchema.parse(await invoke("plugin:reader|backup_status", { origin, owner, id }))
-  );
-}
-
 export async function saveBackup(
   { origin, owner }: Account,
-  { id, sizeBytes }: BackupDto,
+  selection: ExportRequest,
   password?: string
 ) {
   z.strictObject({}).parse(
     await invoke("plugin:reader|backup_save", {
       origin,
       owner,
-      id,
-      sizeBytes,
+      selection: exportRequestSchema.parse(selection),
       ...protection(password),
     })
   );
@@ -1045,15 +1058,18 @@ export async function restoreBackup(
   { origin, owner }: Account,
   { handle, preview }: Receipt,
   action: "merge" | "replace",
-  password?: string
+  password?: string,
+  reassign = false
 ) {
   if (action === "replace" && !preview.replacementToken)
     throw new Error("Missing replacement token");
+  if (reassign && !preview.transferToken) throw new Error("Missing transfer token");
   const merged = backupPreviewSchema.parse(
     await invoke(
       action === "replace" ? "plugin:reader|backup_replace" : "plugin:reader|backup_merge",
       {
         ...(action === "replace" && { replacementToken: preview.replacementToken }),
+        ...(reassign && { transferToken: preview.transferToken }),
         origin,
         owner,
         handle,
@@ -1079,8 +1095,12 @@ export function needsSession(error: unknown) {
   return ["DENIED", "LOCKED", "STALE", "STORAGE"].includes(code(error) ?? "");
 }
 
-export function message(error: unknown) {
-  if (error instanceof AuthError) return error.message;
+export function message(error: unknown, passwordRecovery = false) {
+  if (error instanceof AuthError)
+    return withPasswordRecovery(
+      error.message,
+      error.code === "INVALID_CREDENTIALS" && passwordRecovery
+    );
   switch (code(error)) {
     case "ORIGIN":
       return "Use an HTTPS server address without a path, query or sign-in details.";
@@ -1097,9 +1117,11 @@ export function message(error: unknown) {
     case "MFA":
       return "This account needs a second step. Sign in on the web.";
     case "CREDENTIALS":
-      return messages.errors.INVALID_CREDENTIALS;
+      return withPasswordRecovery(messages.errors.INVALID_CREDENTIALS, passwordRecovery);
     case "RATE":
       return messages.errors.RATE_LIMITED;
+    case "ACCOUNT_LOCKED":
+      return withPasswordRecovery(messages.errors.ACCOUNT_LOCKED, passwordRecovery);
     case "DENIED":
       return "Your session ended. Sign in again.";
     default:

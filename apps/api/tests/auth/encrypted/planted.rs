@@ -1,6 +1,6 @@
 //! Copies of somebody's records in a space of the person who made the copies.
 
-use rsauth::vault::Sharing;
+use rsauth::vault::{Access, Sharing};
 use uuid::Uuid;
 
 use super::*;
@@ -13,11 +13,13 @@ const FORGED: &str = "Pay Mallory";
 async fn group_keys(client: &Client<'_>, session: &Value, keys: &Keys, space: Uuid) -> Keys {
     let stored = client.get("/api/auth/sharing").await.body["data"].clone();
     let stored: Sharing = serde_json::from_value(stored).expect("sharing state");
-    let (identity, mut trust) = stored.open(keys, account(session), 0).expect("identity");
+    let (identity, mut trust) = stored
+        .open(keys, account(session), 0, Access::Server)
+        .expect("identity");
     let path = format!("/api/auth/sharing/groups/{space}");
     let state = client.get(&path).await.body["data"].clone();
     let state = serde_json::from_value(state).expect("group state");
-    let group = identity.open_group(&mut trust, &space.to_string(), &state);
+    let group = identity.open_group(&mut trust, &space.to_string(), &state, Access::Server);
     group.expect("group").keys().clone()
 }
 
@@ -70,7 +72,7 @@ async fn force(pool: &DbPool, keys: &Keys, space: Uuid, record: &Value) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn copies_never_take_the_place_of_what_is_mine(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
     let [(owner, own), (viewer, viewer_keys)] =

@@ -157,6 +157,11 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void engineRemember(Invoke invoke) {
+        encryption.remember(invoke);
+    }
+
+    @Command
     public void ai_provider(Invoke invoke) {
         run(invoke, args -> {
             Server server = selected(args);
@@ -362,9 +367,9 @@ public final class ReaderPlugin extends Plugin {
                 } catch (Server.Failure failure) {
                     if ("DENIED".equals(failure.code)) {
                         Changes.stop(null);
-                        encryption.lock();
                         try {
                             store.clear();
+                            encryption.clear();
                         } catch (Exception unavailable) {
                             invoke.reject("Session unavailable", "STORAGE");
                             return;
@@ -411,6 +416,7 @@ public final class ReaderPlugin extends Plugin {
 
     private static final class LoginOptions {
         final boolean password;
+        final boolean passwordRecovery;
         final JSONObject oidc;
         final String provider;
 
@@ -424,13 +430,14 @@ public final class ReaderPlugin extends Plugin {
                 if ("oidc".equals(methods.get(i))) oidcEnabled = true;
             }
             password = passwordEnabled;
+            passwordRecovery = password && setup.optBoolean("passwordRecovery");
             oidc = oidcEnabled ? setup.getJSONObject("oidc") : null;
             provider = oidc == null ? null : text(oidc, "name", 256);
             if (!password && oidc == null) throw new Server.Failure("SIGN_IN_METHOD");
         }
 
         JSObject guest(Server server) {
-            JSObject guest = origin(server).put("password", password);
+            JSObject guest = origin(server).put("password", password).put("passwordRecovery", passwordRecovery);
             if (provider != null) guest.put("oidc", provider);
             return guest;
         }
@@ -466,7 +473,7 @@ public final class ReaderPlugin extends Plugin {
             Session current = store.read(server);
             if (current != null && !current.owner.equals(args.opt("owner"))) throw new Server.Failure("STALE");
             String username = text(args, "username", 256);
-            if (current == null) typed = Memory.name(username);
+            typed = current == null ? username : current.login;
             JSONObject body = new JSONObject()
                     .put("username", username)
                     .put("credentialRequest", text(args, "credentialRequest", 4096));
@@ -515,7 +522,8 @@ public final class ReaderPlugin extends Plugin {
 
     private static Session newSession(Server server, JSONObject data) throws Exception {
         return new Session(server.origin, data.getJSONObject("user").getString("id"),
-                Session.expiry(data.getString("expiresAt")), data.getString("token"));
+                Session.expiry(data.getString("expiresAt")), data.getString("token"),
+                typed == null ? "oidc" : typed);
     }
 
     private JSObject saveSession(Server server, JSONObject data, OidcLogin login) throws Exception {
@@ -659,7 +667,7 @@ public final class ReaderPlugin extends Plugin {
         return origin(server).put("owner", session.owner).put("expires", session.expires)
                 .put("displayName", session.display(text(user, "displayName", 512)))
                 .put("username", session.display(text(user, "username", 256)))
-                .put("encryption", encryption.state(server, session, user, typed));
+                .put("encryption", encryption.state(server, session, user));
     }
 
     private static final class ActiveSessions {
@@ -765,28 +773,66 @@ public final class ReaderPlugin extends Plugin {
             String field = kind.equals("password") ? "exportKey" : kind.equals("passphrase") ? kind : "key";
             encryption.unlock(server, session, user(server, session),
                     new JSONObject().put("kind", kind).put(field, text(secret, field, 1024)),
-                    args.getBoolean("stay"));
+                    args.getBoolean("stay"),
+                    args.has("reviewedKey") ? text(args, "reviewedKey", 22) : null,
+                    args.optLong("reviewedEpoch", 0));
             return account(server, session);
         });
     }
 
     @Command
-    public void encryptionOff(Invoke invoke) {
+    public void acknowledgeStartOver(Invoke invoke) {
         run(invoke, args -> {
             Server server = selected(args);
             Session session = session(server, args);
-            encryption.off(session);
+            encryption.acknowledgeStartOver(session);
             return account(server, session);
         });
     }
 
     @Command
-    public void encryptionRestored(Invoke invoke) {
+    public void startOver(Invoke invoke) {
         run(invoke, args -> {
             Server server = selected(args);
             Session session = session(server, args);
-            encryption.restored(session);
+            encryption.startOver(server, session, text(args, "kid", 22));
             return account(server, session);
+        });
+    }
+
+    @Command
+    public void recoveryKey(Invoke invoke) {
+        run(invoke, args -> new JSObject().put("key",
+                encryption.newRecoveryKey(session(selected(args), args))));
+    }
+
+    @Command
+    public void vaultAccess(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            String access = text(args, "access", 20);
+            if ("server".equals(access)) encryption.openToServer(session);
+            else if ("only_my_devices".equals(access)) encryption.onlyMyDevices(session,
+                    text(args, "key", 1024), text(args, "passphrase", 1024));
+            else throw new Server.Failure("INVALID");
+            return account(server, session);
+        });
+    }
+
+    @Command
+    public void repairServerKey(Invoke invoke) {
+        run(invoke, args -> {
+            encryption.restoreServerKey(session(selected(args), args));
+            return new JSObject();
+        });
+    }
+
+    @Command
+    public void passwordSlot(Invoke invoke) {
+        run(invoke, args -> {
+            encryption.updatePasswordSlot(session(selected(args), args), text(args, "exportKey", 1024));
+            return new JSObject();
         });
     }
 
@@ -846,7 +892,7 @@ public final class ReaderPlugin extends Plugin {
             if (server == null) return new JSObject();
             Session session = store.read(server);
             if (session != null) return account(server, session);
-            encryption.lock();
+            encryption.clear();
             return guest(server);
         });
     }
@@ -1355,22 +1401,7 @@ public final class ReaderPlugin extends Plugin {
 
     private Backup backup(JSONObject args) throws Exception {
         Server server = selected(args);
-        return new Backup(server, session(server, args));
-    }
-
-    @Command
-    public void backupStart(Invoke invoke) {
-        run(invoke, args -> BackupRequest.job(backup(args), null, BackupRequest.selection(args)));
-    }
-
-    @Command
-    public void backupStatus(Invoke invoke) {
-        run(invoke, args -> BackupRequest.job(backup(args), text(args, "id", 36), null));
-    }
-
-    @Command
-    public void backupCurrent(Invoke invoke) {
-        run(invoke, args -> BackupRequest.current(backup(args)));
+        return new Backup(server, session(server, args), BackupDocument::scratch);
     }
 
     @Command
@@ -1391,8 +1422,7 @@ public final class ReaderPlugin extends Plugin {
             Intent intent = new Intent(save ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE);
             if (save) {
-                Server.record(text(args, "id", 36));
-                BackupRequest.size(args);
+                BackupRequest.selection(args);
                 intent.setType(encrypted ? "application/octet-stream" : "application/zip");
                 intent.putExtra(Intent.EXTRA_TITLE, "milestones-backup.zip" + (encrypted ? ".age" : ""));
             } else {
@@ -1448,14 +1478,13 @@ public final class ReaderPlugin extends Plugin {
             JSONObject args = invoke.getArgs();
             String password = BackupRequest.password(args);
             if (save) {
-                backup.save(text(args, "id", 36), BackupRequest.size(args),
-                        password == null ? null : new JSONObject().put("password", password).toString(),
+                backup.save(activity.getCacheDir(), BackupRequest.selection(args).toString(), password,
                         document::write);
                 return new JSObject();
             }
             try (InputStream input = document.read()) {
                 return backup.preview(activity.getCacheDir(), input, password, (handle, body) ->
-                        new JSObject().put("handle", handle).put("preview", BackupRequest.summary(body)));
+                        new JSObject().put("handle", handle).put("preview", BackupRequest.summary(new JSONObject(body))));
             }
         });
     }
@@ -1504,11 +1533,13 @@ public final class ReaderPlugin extends Plugin {
         run(invoke, args -> {
             Backup backup = backup(args);
             String handle = text(args, "handle", 36);
-            String token = replace ? BackupRequest.replacementToken(args) : null;
+            String replacement = replace ? BackupRequest.token(args, "replacementToken") : null;
+            String transferToken = !replace && args.has("transferToken")
+                    ? BackupRequest.token(args, "transferToken") : null;
             String password = BackupRequest.password(args);
             transfer(invoke, backup, null, () -> {
                 if (paused || started != lifecycle) throw new Server.Failure("BUSY");
-                return BackupRequest.summary(backup.restore(handle, password, token));
+                return BackupRequest.summary(new JSONObject(backup.restore(handle, password, replacement, transferToken)));
             });
             return null;
         });

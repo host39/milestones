@@ -16,15 +16,13 @@ headers {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.headers["cache-control"]: eq private, no-store
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-anonymous-replace
 }
 
 docs {
   **Endpoint:** POST /api/v1/backups/replace
 
-  **This test verifies:** The server authenticates the caller before processing the upload.
+  **This test verifies:** The API does not expose this retired route.
 }

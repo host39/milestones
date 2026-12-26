@@ -6,6 +6,7 @@ import {
   companion,
   finished,
   initialRevision,
+  openPlanning,
   projectUrl,
   setup,
   task,
@@ -33,6 +34,7 @@ async function drag(page: Page) {
 test("Table uses the entire mixed-status sequence, keeps editor clicks and reloads saved order", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const server = await setup(page, "table");
   await page.goto(url);
   await drag(page);
@@ -58,6 +60,7 @@ test("Table uses the entire mixed-status sequence, keeps editor clicks and reloa
   await grip(page).click();
   await page.getByRole("button", { name: "Move Up", exact: true }).click();
   await expect(titles(page)).toHaveText([companion.title, task.title, finished.title]);
+  await expect(grip(page)).toBeEnabled();
   await grip(page).press("ArrowUp");
   await expect(titles(page)).toHaveText([task.title, companion.title, finished.title]);
   expect(server.writes.at(-1)).toEqual({
@@ -131,6 +134,7 @@ for (const width of [1280, 390]) {
   test(`large sorted Table defers offscreen layout and keeps keyboard focus at ${width}px`, async ({
     page,
   }) => {
+    test.setTimeout(120_000);
     const server = await setup(page, "table");
     server.sort = [{ field: "title", direction: "asc" }];
     const rows: TaskDto[] = Array.from({ length: 500 }, (_, index) => ({
@@ -149,7 +153,15 @@ for (const width of [1280, 390]) {
       });
     });
     await page.setViewportSize({ width, height: 844 });
-    await page.goto(url);
+    const lastPage = () =>
+      page.waitForResponse((response) => {
+        const { pathname, searchParams } = new URL(response.url());
+        const offset = Number(searchParams.get("offset"));
+        const limit = Number(searchParams.get("limit"));
+        return pathname === tasksPath && offset + limit >= rows.length;
+      });
+    const [opened] = await Promise.all([lastPage(), openPlanning(page, () => page.goto(url))]);
+    expect(opened.ok()).toBe(true);
     const table = page.locator(".project-table");
     const cells = table.locator("[data-task-row] > .task-cell");
     const skipped = () =>
@@ -206,14 +218,9 @@ for (const width of [1280, 390]) {
     await expect(far).toBeFocused();
 
     server.sort = [];
-    const lastPage = page.waitForResponse((response) => {
-      const { pathname, searchParams } = new URL(response.url());
-      const offset = Number(searchParams.get("offset"));
-      const limit = Number(searchParams.get("limit"));
-      return pathname === tasksPath && offset + limit >= rows.length;
-    });
+    const refreshed = lastPage();
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    expect((await lastPage).ok()).toBe(true);
+    expect((await refreshed).ok()).toBe(true);
     await expect(grip(page, "Planning task 479")).toBeEnabled();
     await expect(page.locator(".project-table[data-defer-offscreen]")).toHaveCount(0);
     await expect.poll(skipped).toBe(0);

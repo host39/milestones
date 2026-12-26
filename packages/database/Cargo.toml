@@ -1,6 +1,6 @@
 [package]
 name = "milestones-database"
-description = "PostgreSQL client, migrations, repositories, and seed support."
+description = "PostgreSQL client, migrations, and repositories."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ async-trait = { workspace = true }
 futures-util = { workspace = true }
 jiff = { workspace = true }
 rsauth = { workspace = true, features = ["migrate"] }
+serde_json = { workspace = true }
 sqlx = { workspace = true, features = [
   "json",
   "macros",
@@ -30,7 +31,6 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 rsauth = { workspace = true, features = ["password", "postgres"] }
-serde_json = { workspace = true }
 
 [lints]
 workspace = true

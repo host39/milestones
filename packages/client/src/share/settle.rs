@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jiff::Timestamp;
 use milestones_contracts::sealed::{
     PersonDto, SaveSpaceRequest, SavedSpaceDto, SpaceDto, SpaceTargetDto,
 };
@@ -10,7 +9,7 @@ use milestones_contracts::{DetailsResponse, RoleDto};
 use milestones_core::Shared;
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
-use rsauth::vault::VaultError;
+use rsauth::vault::{Caller, Group, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -121,7 +120,7 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         store: &Store,
-        upload: Upload,
+        upload: Upload<'_>,
     ) -> Result<bool, Fault> {
         match self.push(api, store, upload).await {
             Err(fault) if fault.is_refusal() => {
@@ -221,7 +220,9 @@ impl State {
             self.seat_apart(api, store, id, !placed).await?;
         }
         self.circle.save(api, &self.ring).await?;
-        for (project, count) in store.unassign_departed(self.account, Timestamp::now())? {
+        for (project, count) in
+            store.unassign_departed(self.account, milestones_core::clock::now())?
+        {
             let target = target_dto(Shared::Project(project), None);
             self.waiting
                 .push(Problem::assignments(target, title(store, target)?, count));
@@ -340,7 +341,7 @@ impl State {
         target: Shared,
         goal: Option<Uuid>,
     ) -> Result<Uuid, Fault> {
-        let id = Uuid::now_v7();
+        let id = milestones_core::clock::identifier();
         // Every device of the owner knows what the group is for before the server does.
         self.save_decision(api, store, |store, owner| {
             store.begin_share(owner, id, target)
@@ -348,9 +349,13 @@ impl State {
         .await?;
         let me = self.own_seat();
         let mut trust = self.circle.trust.clone();
-        let (group, change) = self.circle.identity.create_group(
+        let (group, change) = Group::create(
             &mut random,
-            &self.ring.current,
+            Caller {
+                identity: &self.circle.identity,
+                keys: &self.ring.current,
+                access: self.access(),
+            },
             &mut trust,
             &id.to_string(),
             &[me],

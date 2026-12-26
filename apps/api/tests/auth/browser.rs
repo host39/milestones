@@ -13,19 +13,19 @@ use axum::http::header::{
 use axum::http::request::Builder;
 use futures_util::FutureExt;
 use milestones_api::{AppDependencies, create_app};
-use milestones_database::{DbPool, operations::migrate, repositories::lock_credentials};
+use milestones_database::{DbPool, operations::migrate, repositories::KeyWrites};
 use milestones_middleware::REQUEST_ID_HEADER;
-use rsauth::ports::{RandomTokens, TokenIssuer};
+use rsauth::opaque::{Login, Registration};
+use rsauth::ports::{RandomTokens, ShaDigest, TokenIssuer};
 use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
+use rsauth::vault::{Identity, OsRandom};
 use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url, bind_to_server};
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::oneshot;
 
-use crate::resources::sessions_with_config;
-use crate::{
-    ME, PASSWORD, Reply, config, data, goals, projects, read, request, send, stream, unauthorized,
-};
+use crate::resources::raw_sessions_with_config;
+use crate::{ME, PASSWORD, Reply, config, data, read, request, send, stream, unauthorized};
 
 const OWNER: &str = "X-Milestones-Owner";
 const SITE: &str = crate::SERVER;
@@ -36,7 +36,8 @@ const LOGIN: &str = "/web/api/auth/opaque/login/start";
 const LOGIN_FINISH: &str = "/web/api/auth/opaque/login/finish";
 const PASSWORD_START: &str = "/web/api/auth/opaque/password/start";
 const PASSWORD_FINISH: &str = "/web/api/auth/opaque/password/finish";
-const PROJECTS: &str = "/web/api/v1/projects?limit=0";
+const MALFORMED_CHANGES: &str = "/web/api/v1/changes?ownerId=other";
+const SPACES: &str = "/api/v1/sealed/spaces";
 
 async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
     browser_on(unreachable(), mfa).await
@@ -56,6 +57,10 @@ pub fn unreachable() -> DbPool {
 async fn browser_on(db: DbPool, mfa: bool) -> (Router, String, Arc<MemoryStore>) {
     let setup = RandomTokens.issue().0;
     let mut builder = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP);
@@ -83,7 +88,8 @@ async fn browser_with(db: DbPool, settings: AuthConfig, fakes: &Fakes) -> Router
     config
         .cors_allowed_origins
         .push(SITE.parse().expect("CORS rule"));
-    let mut ports = fakes.ports();
+    // vault_body uses the real RSAuth client, so verify its proof with the matching adapter.
+    let mut ports = fakes.ports().digest(Arc::new(ShaDigest));
     ports.tokens = Arc::new(RandomTokens);
     let auth = RsAuth::builder()
         .ports(ports)
@@ -175,54 +181,73 @@ async fn device_password_requires_a_bearer_and_the_selected_owner() {
     }
 }
 
-#[tokio::test]
-async fn browser_password_requires_two_connections_for_a_vault_enabled_server() {
-    for browser in [false, true] {
-        // The provider uses memory here. The app still has a one-connection pool.
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .connect_lazy("postgres://postgres:test@127.0.0.1:1/test")
-            .expect("one-connection pool");
-        let setup = RandomTokens.issue().0;
-        let settings = AuthConfig::builder()
-            .public_url(SITE)
-            .setup_token(setup.expose())
-            .opaque_setup(Fakes::SETUP)
-            .vault(true)
-            .build()
-            .expect("test config");
-        let router = browser_with(pool, settings, &Fakes::new()).await;
-        let signup = register(&router, setup.expose()).await;
-        let (cookie, token) = session(&signup);
-        let owner = signup.body["data"]["user"]["id"].as_str().expect("id");
-        for path in [PASSWORD_START, PASSWORD_FINISH] {
-            let reply = submit(
-                &router,
-                post(path).header(COOKIE, cookie).header(OWNER, owner),
-                password_start(),
-            )
-            .await;
-            assert_eq!(
-                reply.status,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{}",
-                reply.body
-            );
-            assert_eq!(reply.body["code"], "PASSWORD_CHANGE_UNAVAILABLE");
-        }
-        let create = if browser {
-            post("/web/api/auth/vault").header(COOKIE, cookie)
+fn vault_body(owner: &str) -> Value {
+    let (keys, slots) = crate::device::new_vault();
+    let identity = Identity::generate(&mut OsRandom, owner).expect("key identity");
+    json!(
+        keys.create(&mut OsRandom, &identity, slots, None, 1)
+            .expect("vault header")
+    )
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn browser_and_native_password_changes_work_with_one_provider_connection(pool: DbPool) {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("one-connection provider pool");
+    let mut settings = config();
+    settings.web_origin = Some(SITE.parse().expect("browser origin"));
+    let (router, user, admin) = raw_sessions_with_config(pool, None, settings).await;
+    for (device, account) in [(true, &user), (false, &admin)] {
+        let token = data(account, "token");
+        let cookie = format!("__Host-milestones={token}");
+        let owner = account["data"]["user"]["id"].as_str().expect("id");
+        let request = |paths| password_request(paths, device, &cookie, token, owner);
+        let create = if device {
+            super::request("POST", "/api/auth/vault")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
         } else {
-            request("POST", "/api/auth/vault").header(AUTHORIZATION, format!("Bearer {token}"))
+            post("/web/api/auth/vault").header(COOKIE, &cookie)
         };
-        let (keys, slots) = crate::device::new_vault();
-        let reply = submit(
+        let vault = vault_body(owner);
+        let created = submit(&router, create, vault.clone()).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+        let new = "another disposable password";
+        let (login, proof) = Login::start(PASSWORD).expect("password proof");
+        let (registration, upload) = Registration::start(new).expect("password registration");
+        let start = submit(
+            &router, request([PASSWORD_START, DEVICE_START]),
+            json!({"credentialRequest": base64url::encode(&proof), "registrationRequest": base64url::encode(&upload)}),
+        ).await;
+        assert_eq!(start.status, StatusCode::OK, "{}", start.body);
+        let credentials =
+            |key| base64url::decode(data(&start.body, key)).expect("credential bytes");
+        let proof = login
+            .finish(PASSWORD, &credentials("credentialResponse"))
+            .expect("current password");
+        let registered = registration
+            .finish(new, &credentials("registrationResponse"))
+            .expect("new password");
+        let changed = submit(
             &router,
-            create,
-            json!(keys.create(slots, 1).expect("vault header")),
+            request([PASSWORD_FINISH, DEVICE_FINISH]),
+            json!({
+                "change": data(&start.body, "change"),
+                "credentialFinalization": base64url::encode(&proof.finalization),
+                "serverProof": bind_to_server(SITE, &base64url::encode(&proof.session_key)),
+                "registrationRecord": base64url::encode(&registered.upload),
+            }),
         )
         .await;
-        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+        let current = read(&router, "/api/auth/vault", Some(token)).await;
+        assert_eq!(current.status, StatusCode::OK, "{}", current.body);
+        assert_eq!(current.body["data"]["kid"], vault["kid"]);
+        assert_eq!(current.body["data"]["epoch"], 1);
     }
 }
 
@@ -285,10 +310,13 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     let fakes = Fakes::new();
     let setup = RandomTokens.issue().0;
     let settings = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
-        .vault(true)
         .build()
         .expect("test config");
     let router = browser_with(pool.clone(), settings, &fakes).await;
@@ -342,37 +370,39 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     );
     assert_eq!(login(&router, new).await.status, StatusCode::OK);
 
-    assert_vault_blocks_password_finish(
+    assert_password_refresh_preserves_the_vault(
         &router,
         password([PASSWORD_START, DEVICE_START]),
         password([PASSWORD_FINISH, DEVICE_FINISH]),
         native(),
+        owner,
+        token,
         new,
     )
     .await;
 }
 
-async fn assert_vault_blocks_password_finish(
+async fn assert_password_refresh_preserves_the_vault(
     router: &Router,
     start: Builder,
     finish: Builder,
-    vault: Builder,
-    new: &str,
+    create: Builder,
+    owner: &str,
+    token: &str,
+    current: &str,
 ) {
-    // A real provider vault that precedes the second password finish also blocks it.
+    let vault = vault_body(owner);
     let next = submit(router, start, password_start()).await;
-    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
-    let (keys, slots) = crate::device::new_vault();
-    let vault = submit(
-        router,
-        vault,
-        json!(keys.create(slots, 1).expect("vault header")),
-    )
-    .await;
-    assert_eq!(vault.status, StatusCode::CREATED, "{}", vault.body);
-    let denied = submit(router, finish, password_finish(&next, new, PASSWORD)).await;
-    assert_eq!(denied.body["code"], "PASSWORD_VAULT_PRESENT");
-    assert_eq!(login(router, new).await.status, StatusCode::OK);
+    assert_eq!(next.status, StatusCode::OK);
+    let created = submit(router, create, vault.clone()).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let rotated = submit(router, finish, password_finish(&next, current, PASSWORD)).await;
+    assert_eq!(rotated.status, StatusCode::OK, "{}", rotated.body);
+    assert_eq!(login(router, PASSWORD).await.status, StatusCode::OK);
+    let fetched = read(router, "/api/auth/vault", Some(token)).await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    assert_eq!(fetched.body["data"]["kid"], vault["kid"]);
+    assert_eq!(fetched.body["data"]["epoch"], 1);
 }
 
 async fn assert_account_change_contention(
@@ -384,42 +414,44 @@ async fn assert_account_change_contention(
     web: Builder,
     proof: &Value,
 ) {
+    let keys = KeyWrites::new(pool);
+    let guard = keys
+        .lock([owner.parse().expect("account UUID")], true)
+        .await
+        .expect("first change owns the key lock");
     let (polling, reading) = oneshot::channel();
-    let (resume, paused) = oneshot::channel();
     let body = Body::from_stream(futures_util::stream::once(async move {
-        polling
-            .send(())
-            .expect("tell the race fixture that the body is being read");
-        paused.await.expect("release the body");
-        Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+        let _ = polling.send(());
+        Ok::<_, io::Error>(Bytes::from_static(b"{}"))
     }));
     let slow = native()
         .header(CONTENT_TYPE, "application/json")
         .body(body)
         .expect("vault request");
-    let slow_router = router.clone();
-    let slow_request = tokio::spawn(async move { send(&slow_router, slow).await });
-    reading.await.expect("start reading the vault request");
-    let lock = lock_credentials(pool, owner.parse().expect("account UUID"))
-        .await
-        .expect("lock lookup")
-        .expect("first change owns the lock");
-    resume.send(()).expect("resume the vault request");
     for response in [
         submit(router, password, proof.clone()).await,
         submit(router, native(), json!({})).await,
         submit(router, web, json!({})).await,
-        slow_request.await.expect("vault request"),
+        send(router, slow).await,
     ] {
-        assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
-        assert_eq!(response.body["code"], "ACCOUNT_CHANGE_BUSY");
+        assert_eq!(
+            response.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            response.body
+        );
+        assert_eq!(response.body["code"], "ENCRYPTION_BUSY");
     }
-    lock.rollback().await.expect("release account lock");
+    assert!(
+        reading.await.is_err(),
+        "busy vault write parsed an untrusted body"
+    );
+    drop(guard);
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn vault_creation_waits_for_account_change_capacity(pool: DbPool) {
+async fn separate_accounts_create_vaults_after_provider_connections_are_released(pool: DbPool) {
     let pool = PgPoolOptions::new()
         .max_connections(2)
         .connect_with((*pool.connect_options()).clone())
@@ -427,13 +459,12 @@ async fn vault_creation_waits_for_account_change_capacity(pool: DbPool) {
         .expect("two-connection app pool");
     let mut settings = config();
     settings.web_origin = Some(SITE.parse().expect("browser origin"));
-    let (router, user, admin) = sessions_with_config(pool.clone(), None, settings).await;
+    let (router, user, admin) = raw_sessions_with_config(pool.clone(), None, settings).await;
 
-    let pause_body = |builder: Builder| {
+    let pause_body = |builder: Builder, owner: &str| {
         let (reading, arrived) = oneshot::channel();
         let (resume, paused) = oneshot::channel();
-        let (keys, slots) = crate::device::new_vault();
-        let vault = serde_json::to_vec(&keys.create(slots, 1).expect("vault")).expect("JSON vault");
+        let vault = serde_json::to_vec(&vault_body(owner)).expect("JSON vault");
         let body = Body::from_stream(futures_util::stream::once(async move {
             reading.send(()).expect("body is being read");
             paused.await.expect("release the body");
@@ -448,11 +479,15 @@ async fn vault_creation_waits_for_account_change_capacity(pool: DbPool) {
     let (native, native_reading, resume_native) = pause_body(
         request("POST", "/api/auth/vault")
             .header(AUTHORIZATION, format!("Bearer {}", data(&user, "token"))),
+        user["data"]["user"]["id"].as_str().expect("owner"),
     );
-    let (web, web_reading, resume_web) = pause_body(post("/web/api/auth/vault").header(
-        COOKIE,
-        format!("__Host-milestones={}", data(&admin, "token")),
-    ));
+    let (web, web_reading, resume_web) = pause_body(
+        post("/web/api/auth/vault").header(
+            COOKIE,
+            format!("__Host-milestones={}", data(&admin, "token")),
+        ),
+        admin["data"]["user"]["id"].as_str().expect("owner"),
+    );
     let mut native = std::pin::pin!(send(&router, native));
     let mut web = std::pin::pin!(send(&router, web));
     tokio::select! {
@@ -464,8 +499,7 @@ async fn vault_creation_waits_for_account_change_capacity(pool: DbPool) {
         reply = &mut web => panic!("browser vault rejected before staging: {}", reply.body),
     }
 
-    // Both accounts have authenticated. Hold the connections while the native request
-    // takes the only admission slot, then let the independent browser request queue.
+    // The requests have authenticated. Hold the provider connections while both bodies finish.
     let connections = (
         pool.acquire().await.expect("first connection"),
         pool.acquire().await.expect("second connection"),
@@ -475,7 +509,7 @@ async fn vault_creation_waits_for_account_change_capacity(pool: DbPool) {
     resume_web.send(()).expect("resume browser body");
     assert!(
         web.as_mut().now_or_never().is_none(),
-        "the second account waits for admission"
+        "the second account waits for a provider connection"
     );
     drop(connections);
 
@@ -486,14 +520,56 @@ async fn vault_creation_waits_for_account_change_capacity(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn browser_backups_require_one_matching_owner_after_authentication(pool: DbPool) {
-    let (router, setup, _) = migrated(pool).await;
-    let registered = register(&router, &setup).await;
-    let (cookie, token) = session(&registered);
-    let owner = registered.body["data"]["user"]["id"]
-        .as_str()
-        .expect("owner");
-    let other = uuid::Uuid::now_v7().to_string();
+async fn encrypted_backup_requests_bind_the_owner_and_hosted_archives_are_absent(pool: DbPool) {
+    let mut settings = config();
+    settings.web_origin = Some(SITE.parse().expect("browser origin"));
+    let (router, user, admin) = raw_sessions_with_config(pool, None, settings).await;
+    let device = crate::sealed::Device::new(&router, &user).await;
+    let owner = device.account.as_str();
+    let other = admin["data"]["user"]["id"].as_str().expect("other account");
+    let token = data(&user, "token");
+    let cookie = format!("__Host-milestones={token}");
+
+    for (method, path, input) in [
+        (
+            "POST",
+            "/api/v1/sealed/backup-collisions",
+            Some(json!({"ids":[uuid::Uuid::now_v7()]})),
+        ),
+        ("GET", "/api/v1/sealed/backup-position", None),
+    ] {
+        let web = format!("/web{path}");
+        let browser = || request(method, &web).header(ORIGIN, SITE).header(CSRF, "1");
+        unauthorized(&empty(&router, browser()).await);
+        let signed_in = || browser().header(COOKIE, &cookie);
+        for invalid in [
+            signed_in().header(OWNER, other),
+            signed_in().header(OWNER, owner).header(OWNER, owner),
+            signed_in().header(OWNER, owner).header(OWNER, other),
+        ] {
+            let denied = empty(&router, invalid).await;
+            assert_eq!(
+                denied.status,
+                StatusCode::PRECONDITION_FAILED,
+                "{}",
+                denied.body
+            );
+            assert_eq!(denied.body["code"], "ACCOUNT_CHANGED");
+            assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
+        }
+
+        for valid in [
+            signed_in().header(OWNER, owner),
+            request(method, path).header(AUTHORIZATION, format!("Bearer {token}")),
+        ] {
+            let reply = match &input {
+                Some(body) => submit(&router, valid, body.clone()).await,
+                None => empty(&router, valid).await,
+            };
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        }
+    }
+
     for (method, suffix) in [
         ("POST", ""),
         ("POST", "/preview"),
@@ -504,110 +580,94 @@ async fn browser_backups_require_one_matching_owner_after_authentication(pool: D
         ("GET", "/{id}/download"),
         ("POST", "/{id}/download"),
     ] {
-        let path = format!("/api/v1/backups{}", suffix.replace("{id}", &other));
+        let path = format!("/api/v1/backups{}", suffix.replace("{id}", other));
         let web = format!("/web{path}");
-        let browser = || request(method, &web).header(ORIGIN, SITE).header(CSRF, "1");
-        unauthorized(&empty(&router, browser()).await);
-        let signed_in = || browser().header(COOKIE, cookie);
-        for invalid in [
-            signed_in(),
-            signed_in().header(OWNER, &other),
-            signed_in().header(OWNER, owner).header(OWNER, owner),
-            signed_in().header(OWNER, owner).header(OWNER, &other),
-        ] {
-            let denied = empty(&router, invalid).await;
-            assert_eq!(denied.status, StatusCode::PRECONDITION_FAILED);
-            assert_eq!(denied.body["code"], "ACCOUNT_CHANGED");
-            assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
-        }
-
-        // Reaching the disabled storage proves both transports passed the guard.
-        for valid in [
-            signed_in().header(OWNER, owner),
+        let browser = request(method, &web).header(ORIGIN, SITE).header(CSRF, "1");
+        for client in [
+            browser.header(COOKIE, &cookie).header(OWNER, owner),
             request(method, &path).header(AUTHORIZATION, format!("Bearer {token}")),
         ] {
-            let reply = submit(
-                &router,
-                valid,
-                if method == "POST" && suffix.ends_with("/download") {
-                    json!({"password": "test"})
-                } else {
-                    json!({})
-                },
-            )
-            .await;
-            assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(reply.body["code"], "BACKUPS_UNAVAILABLE");
+            let reply = empty(&router, client).await;
+            assert_eq!(
+                reply.status,
+                StatusCode::NOT_FOUND,
+                "{path}: {}",
+                reply.body
+            );
         }
     }
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn denied_home_lists_do_not_identify_an_owner(pool: DbPool) {
-    let (router, setup, _) = migrated(pool).await;
-    let registered = register(&router, &setup).await;
-    let (cookie, _) = session(&registered);
-    let document = read(&router, "/doc", None).await;
-    for path in [goals::COLLECTION, projects::COLLECTION] {
-        let responses = &document.body["paths"][path]["get"]["responses"];
-        assert!(responses["200"]["headers"][OWNER].is_object());
-        let web = format!("/web{path}");
-        for url in [path, web.as_str()] {
-            let anonymous = read(&router, url, None).await;
-            unauthorized(&anonymous);
-            assert!(!anonymous.headers.contains_key(OWNER));
-            assert_eq!(anonymous.headers[CACHE_CONTROL], "private, no-store");
-        }
-        let invalid = empty(
-            &router,
-            request("GET", &format!("{web}?limit=0")).header(COOKIE, cookie),
-        )
-        .await;
-        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
-        assert!(!invalid.headers.contains_key(OWNER));
-        let denied = empty(
-            &router,
-            request("GET", &web)
-                .header(COOKIE, cookie)
-                .header(ORIGIN, "https://other.example.org"),
-        )
-        .await;
-        assert_eq!(denied.status, StatusCode::FORBIDDEN);
-        assert!(!denied.headers.contains_key(OWNER));
-        assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
+async fn denied_sync_requests_do_not_identify_an_owner(pool: DbPool) {
+    let mut settings = config();
+    settings.web_origin = Some(SITE.parse().expect("browser origin"));
+    let (router, user, _) = raw_sessions_with_config(pool, None, settings).await;
+    let token = data(&user, "token");
+    let cookie = format!("__Host-milestones={token}");
+    let web = format!("/web{SPACES}");
+    let owner = user["data"]["user"]["id"].as_str().expect("owner");
+    for url in [SPACES, web.as_str()] {
+        let anonymous = read(&router, url, None).await;
+        unauthorized(&anonymous);
+        assert!(!anonymous.headers.contains_key(OWNER));
+        assert!(!anonymous.body.to_string().contains(owner));
+        assert_eq!(anonymous.headers[CACHE_CONTROL], "private, no-store");
     }
+    for missing_vault in [
+        read(&router, SPACES, Some(token)).await,
+        empty(&router, request("GET", &web).header(COOKIE, &cookie)).await,
+    ] {
+        assert_eq!(
+            missing_vault.status,
+            StatusCode::CONFLICT,
+            "{}",
+            missing_vault.body
+        );
+        assert_eq!(missing_vault.body["code"], "VAULT_MISSING");
+        assert!(!missing_vault.headers.contains_key(OWNER));
+        assert!(!missing_vault.body.to_string().contains(owner));
+        assert_eq!(missing_vault.headers[CACHE_CONTROL], "private, no-store");
+    }
+    let denied = empty(
+        &router,
+        request("GET", &web)
+            .header(COOKIE, &cookie)
+            .header(ORIGIN, "https://other.example.org"),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert!(!denied.headers.contains_key(OWNER));
+    assert!(!denied.body.to_string().contains(owner));
+    assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn home_pages_identify_the_authenticated_caller(pool: DbPool) {
-    let mut config = config();
-    config.web_origin = Some(SITE.parse().expect("origin"));
-    let (router, user, admin) = sessions_with_config(pool, None, config).await;
+async fn browser_and_native_sync_identify_only_the_authenticated_account(pool: DbPool) {
+    let mut settings = config();
+    settings.web_origin = Some(SITE.parse().expect("origin"));
+    let (router, user, admin) = raw_sessions_with_config(pool, None, settings).await;
     assert_ne!(user["data"]["user"]["id"], admin["data"]["user"]["id"]);
     for (account, other) in [(&user, &admin), (&admin, &user)] {
+        let device = crate::sealed::Device::new(&router, account).await;
         let token = data(account, "token");
-        let owner = account["data"]["user"]["id"].as_str().expect("account ID");
-        let other_id = other["data"]["user"]["id"].as_str().expect("other ID");
-        for path in [
-            "/api/v1/goals?limit=1&offset=1",
-            "/api/v1/projects?limit=1",
-            "/api/v1/projects?archived=true&limit=1",
+        let cookie = format!("__Host-milestones={token}");
+        let other_id = other["data"]["user"]["id"].as_str().expect("other account");
+        let browser = || request("GET", &format!("/web{SPACES}")).header(COOKIE, &cookie);
+        let wrong_account = empty(&router, browser().header(OWNER, other_id)).await;
+        assert_eq!(wrong_account.status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(wrong_account.body["code"], "ACCOUNT_CHANGED");
+        for page in [
+            read(&router, SPACES, Some(token)).await,
+            empty(&router, browser()).await,
         ] {
-            let native = read(&router, path, Some(token)).await;
-            let web = empty(
-                &router,
-                request("GET", &format!("/web{path}"))
-                    .header(COOKIE, format!("__Host-milestones={token}"))
-                    .header(OWNER, other_id),
-            )
-            .await;
-            for page in [native, web] {
-                assert_eq!(page.status, StatusCode::OK);
-                assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
-                assert!(page.headers.get_all(OWNER).iter().eq([owner]));
-            }
+            assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+            assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
+            let spaces = page.body["data"]["spaces"].as_array().expect("spaces");
+            assert_eq!(spaces.len(), 1);
+            assert_eq!(spaces[0]["id"], device.account);
         }
     }
 }
@@ -622,6 +682,10 @@ async fn native_and_browser_setup_share_the_provider_rate_limit() {
         .clock
         .set("2026-03-01T12:00:00Z".parse().expect("start time"));
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token("test-only-setup-token")
         .opaque_setup(Fakes::SETUP)
@@ -830,9 +894,6 @@ async fn provider_issues_and_revokes_browser_sessions(pool: DbPool) {
         signed.body["data"]["user"]["id"]
     );
     assert!(!profile.body.to_string().contains(token));
-    let projects = empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await;
-    assert_eq!(projects.status, StatusCode::BAD_REQUEST);
-    assert_eq!(projects.body["code"], "VALIDATION_ERROR");
     let subscribe = || request("GET", "/web/api/v1/changes/stream").header(COOKIE, cookie);
     drop(stream::open(&router, subscribe()).await);
     let changes = || request("GET", "/web/api/v1/changes?ownerId=other").header(COOKIE, cookie);
@@ -853,7 +914,13 @@ async fn provider_issues_and_revokes_browser_sessions(pool: DbPool) {
     unauthorized(&read(&router, ME, Some(token)).await);
     unauthorized(&empty(&router, changes()).await);
     unauthorized(&empty(&router, subscribe()).await);
-    unauthorized(&empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await);
+    unauthorized(
+        &empty(
+            &router,
+            request("GET", MALFORMED_CHANGES).header(COOKIE, cookie),
+        )
+        .await,
+    );
     let expired = empty(&router, post(LOGOUT).header(COOKIE, cookie)).await;
     unauthorized(&expired);
     assert_eq!(expired.headers[SET_COOKIE], logout.headers[SET_COOKIE]);
@@ -1153,10 +1220,13 @@ async fn unknown_browser_routes_stay_private() {
 #[tokio::test]
 async fn the_browser_reaches_the_vault_and_sharing_routes() {
     let settings = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token(RandomTokens.issue().0.expose())
-        .opaque_setup(Fakes::SETUP)
-        .vault(true);
+        .opaque_setup(Fakes::SETUP);
     let settings = settings.build().expect("test config");
     let router = browser_with(unreachable(), settings, &Fakes::new()).await;
     for path in ["vault", "vault/next", "sharing", "sharing/groups"] {

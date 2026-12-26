@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use milestones_core::{
-    ActivitySource, AppLinks, Attachment, DomainError, DomainResult, Edit, FieldOption, FieldValue,
+    ActivitySource, Attachment, DomainError, DomainResult, Edit, FieldOption, FieldValue,
     Iteration, IterationSchedule, ProjectField, ProjectHeader, ProjectStatus, ProjectView, Record,
     Shared, WipLimit, WorkHeader, WorkParent,
 };
@@ -41,10 +41,10 @@ pub struct ProgressRow {
 
 /// A task or subtask.
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkRow {
     pub parent: WorkParent,
     pub item: WorkHeader,
-    pub links: AppLinks,
     /// By field.
     pub values: BTreeMap<Uuid, FieldValue>,
     /// The manual position in each view.
@@ -203,7 +203,6 @@ impl WorkRow {
         Self {
             parent,
             item,
-            links: AppLinks::default(),
             values: BTreeMap::new(),
             ranks: BTreeMap::new(),
         }

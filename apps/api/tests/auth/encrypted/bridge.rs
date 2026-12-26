@@ -55,7 +55,7 @@ async fn planning(bridge: &mut Bridge<Phone>, method: &str, path: &str, body: Va
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_app_unlocks_an_account_and_stays_unlocked(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
     let random = &mut OsRandom;
     let (keys, recovery) = (Keys::generate(random), RecoveryKey::generate(random));
@@ -65,8 +65,11 @@ async fn an_app_unlocks_an_account_and_stays_unlocked(pool: DbPool) {
         keys.passphrase(random, &ids[1], "", PASSPHRASE)
             .expect("slot"),
     ];
-    let browser = Engine::start(line.clone(), me(&user), keys, slots).await;
-    let browser = browser.expect("encryption starts");
+    let (browser, _) = start(&line, &user).await;
+    browser
+        .only_my_devices(keys, slots)
+        .await
+        .expect("private vault");
     let (beds, _) = lies::project(&browser, "Rhubarb beds", "Dig").await;
 
     let folder = Folder::new(std::env::temp_dir().join(format!("phone-{}", uuid::Uuid::now_v7())));
@@ -154,13 +157,17 @@ async fn an_app_unlocks_an_account_and_stays_unlocked(pool: DbPool) {
     let refused = tell(&mut phone, "request", list).await;
     assert_eq!(refused, Err("ENCRYPTION_LOCKED".to_owned()));
 
-    // A server that denies the encryption does not get an account to write to.
-    line.lie.replace(Some(Rc::new(|path, body| {
-        if path == "/api/v1/sealed" {
-            body["data"]["encrypted"] = json!(false);
-        }
-    })));
+    // An unproven missing vault cannot turn this bridge into a plain HTTP client.
+    line.impostor
+        .replace(Some(Rc::new(|call| match call.path.as_str() {
+            "/api/v1/sealed" => Some(lies::reply(
+                200,
+                &json!({"data":{"available":true,"encrypted":false}}),
+            )),
+            "/api/auth/vault" => Some(lies::reply(404, &json!({"code":"VAULT_MISSING"}))),
+            _ => None,
+        })));
     let refused = tell(&mut phone, "open", open(kept, &seen)).await;
-    assert_eq!(refused, Err("ACCOUNT_NOT_ENCRYPTED".to_owned()));
+    assert_eq!(refused, Err("ENCRYPTION_UNPROVEN".to_owned()));
     folder.clear().expect("clears");
 }

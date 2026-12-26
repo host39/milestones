@@ -1,16 +1,23 @@
-//! What a device does with an encrypted account, against the real server: turning encryption on and
-//! off, replacing the key, sharing, files, and all of that with a connection that breaks.
+//! Device encryption against the real server: access changes, sharing, files and interrupted sync.
 
 #[path = "encrypted/atomic.rs"]
 mod atomic;
+#[path = "encrypted/backup_replacement.rs"]
+mod backup_replacement;
+#[path = "encrypted/backup_transfer.rs"]
+mod backup_transfer;
 #[path = "encrypted/bridge.rs"]
 mod bridge;
 #[path = "encrypted/broken.rs"]
 mod broken;
 #[path = "encrypted/editor.rs"]
 mod editor;
+#[path = "encrypted/full_restore.rs"]
+mod full_restore;
+#[path = "encrypted/hosted_limit.rs"]
+mod hosted_limit;
 #[path = "encrypted/lies.rs"]
-mod lies;
+pub(super) mod lies;
 #[path = "encrypted/planted.rs"]
 mod planted;
 #[path = "encrypted/privacy.rs"]
@@ -21,6 +28,8 @@ mod recovery;
 mod removals;
 #[path = "encrypted/targets.rs"]
 mod targets;
+#[path = "encrypted/taskies.rs"]
+mod taskies;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -30,22 +39,23 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
-use milestones_contracts::sealed::SealedRecordDto;
+use milestones_contracts::sealed::{InviteToSpaceRequest, SaveSealedRequest, SealedRecordDto};
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
-use rsauth::vault::{Group, Keys, PublicKey, Slot};
+use rsauth::vault::{Access, Group, Keys, PublicKey};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
+use uuid::Uuid;
 
 use crate::data;
 use crate::device::{Session, new_vault};
 use crate::providers::chat::{consent, exchange};
 use crate::providers::configured;
-use crate::resources::{Client, sessions_with_config, sessions_with_storage};
+use crate::resources::{Client, raw_sessions_with_config, raw_sessions_with_storage};
 use crate::sealed::{
-    Device, answers, files as stored, fill, has, open, seal, storage, tables_with,
+    Device, DeviceFixture, files as stored, fill, has, open, seal, storage, tables_with,
 };
 use crate::sharing::account;
 
@@ -56,7 +66,13 @@ const SECRET: &str = "Rhubarb";
 type Lie = Rc<dyn Fn(&str, &mut Value)>;
 /// Answers a request in place of the server.
 type Impostor = Rc<dyn Fn(&Call) -> Option<Reply>>;
-type Copies = BTreeMap<uuid::Uuid, BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
+type Copies = BTreeMap<(String, uuid::Uuid), BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
+
+#[derive(Clone, Copy)]
+enum InvitationInterruption {
+    Request,
+    Answer,
+}
 
 /// A connection that can break: after `left` requests the server either gets nothing or its answer
 /// is lost. The server can also lie.
@@ -70,8 +86,18 @@ pub struct Line {
     unavailable_once: Rc<RefCell<Option<(String, u16)>>>,
     sharing_write_error: Rc<Cell<Option<u16>>>,
     lose_group_answer: Rc<Cell<bool>>,
+    lose_decision_answer: Rc<Cell<Option<Uuid>>>,
+    interrupt_invitation: Rc<Cell<Option<(Uuid, InvitationInterruption)>>>,
+    /// Each reopened session binds to its own vault history, like the browser.
+    identity: Rc<RefCell<String>>,
     /// What the device keeps for its next start.
     copies: Rc<RefCell<Copies>>,
+}
+
+impl Line {
+    fn cache_key(&self, space: uuid::Uuid) -> (String, uuid::Uuid) {
+        (self.identity.borrow().clone(), space)
+    }
 }
 
 #[async_trait(?Send)]
@@ -80,6 +106,40 @@ impl Server for Line {
         let answer = self.impostor.borrow().as_ref().and_then(|asks| asks(&call));
         if answer.is_some() {
             return answer;
+        }
+        if call.method == "POST"
+            && call.path == "/api/v1/sealed/changes"
+            && let Some(account) = self.lose_decision_answer.take()
+        {
+            let Payload::Json(body) = &call.payload else {
+                panic!("expected a sealed sharing decision");
+            };
+            let batch: SaveSealedRequest = serde_json::from_str(body).expect("sealed decision");
+            let [decision] = batch.changes.as_slice() else {
+                panic!("expected one sharing decision");
+            };
+            assert_eq!(decision.kind, "inbox");
+            assert_eq!((decision.space_id, decision.id), (account, account));
+            let reply = self.session.send(call).await.expect("decision response");
+            assert_eq!(reply.status, 204, "sharing decision must commit");
+            return None;
+        }
+        if call.method == "POST"
+            && call.path.split('?').next().is_some_and(|path| {
+                path.starts_with("/api/v1/sealed/spaces/") && path.ends_with("/members")
+            })
+            && let Some((account, interruption)) = self.interrupt_invitation.take()
+        {
+            let Payload::Json(body) = &call.payload else {
+                panic!("expected a membership invitation");
+            };
+            let invite: InviteToSpaceRequest = serde_json::from_str(body).expect("invitation");
+            assert_eq!(invite.account_id, account);
+            if matches!(interruption, InvitationInterruption::Answer) {
+                let reply = self.session.send(call).await.expect("invitation response");
+                assert_eq!(reply.status, 204, "invitation must commit");
+            }
+            return None;
         }
         let group_write =
             call.method == "PUT" && call.path.starts_with("/api/auth/sharing/groups/");
@@ -131,9 +191,16 @@ impl Server for Line {
         Some(reply)
     }
 
+    fn bind_cache(&self, identity: &str) {
+        self.identity.replace(identity.to_owned());
+    }
+
     async fn kept(&self, space: uuid::Uuid) -> Vec<SealedRecordDto> {
         let copies = self.copies.borrow();
-        let records = copies.get(&space).into_iter().flat_map(BTreeMap::values);
+        let records = copies
+            .get(&self.cache_key(space))
+            .into_iter()
+            .flat_map(BTreeMap::values);
         let mut records: Vec<_> = records.cloned().collect();
         records.sort_by_key(|record| record.seq);
         records
@@ -141,21 +208,24 @@ impl Server for Line {
 
     async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) {
         let mut copies = self.copies.borrow_mut();
-        let copy = copies.entry(space).or_default();
+        let copy = copies.entry(self.cache_key(space)).or_default();
         for record in records {
             copy.insert((record.kind.clone(), record.id), record.clone());
         }
     }
 
     async fn drop_kept(&self, space: uuid::Uuid) {
-        self.copies.borrow_mut().remove(&space);
+        self.copies.borrow_mut().remove(&self.cache_key(space));
     }
 
     async fn forget_reviewed(&self, space: uuid::Uuid, expected: &[SealedRecordDto]) -> bool {
         if self.kept(space).await != expected {
             return false;
         }
-        self.copies.borrow_mut().remove(&space).is_some()
+        self.copies
+            .borrow_mut()
+            .remove(&self.cache_key(space))
+            .is_some()
     }
 }
 
@@ -173,6 +243,9 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         unavailable_once: Rc::default(),
         sharing_write_error: Rc::default(),
         lose_group_answer: Rc::default(),
+        lose_decision_answer: Rc::default(),
+        interrupt_invitation: Rc::default(),
+        identity: Rc::default(),
         copies: Rc::default(),
     }
 }
@@ -186,13 +259,23 @@ pub fn me(session: &Value) -> Me {
     }
 }
 
-/// A device that turned encryption on, and its keys.
+/// A device that silently opened or created the default vault, and its current keys.
 pub async fn start(line: &Line, session: &Value) -> (Engine<Line>, Keys) {
-    let (keys, slots) = new_vault();
-    let engine = Engine::start(line.clone(), me(session), keys.clone(), slots)
+    let engine = Engine::connect(line.clone(), me(session), None, None)
         .await
-        .expect("encryption starts");
+        .expect("the default vault opens");
+    let keys = engine.keys().await;
     (engine, keys)
+}
+
+async fn start_private(line: &Line, session: &Value) -> (Engine<Line>, Keys) {
+    let (device, _) = start(line, session).await;
+    let (keys, slots) = new_vault();
+    device
+        .only_my_devices(keys.clone(), slots)
+        .await
+        .expect("private vault");
+    (device, keys)
 }
 
 pub async fn ask(engine: &Engine<Line>, method: &str, path: &str, tag: &str, body: Value) -> Value {
@@ -255,7 +338,6 @@ async fn join(
     member: &mut Device<'_>,
     role: &str,
 ) -> (String, Group) {
-    member.turn_on().await;
     let them = member.account.parse().expect("account ID");
     let key = owner.key_of(them).await.expect("key").expect("key");
     let accepted = owner.accept_key(them, &key.code, true).await;
@@ -282,7 +364,7 @@ async fn join(
     let state = serde_json::from_value(state).expect("group state");
     let group = member
         .identity
-        .open_group(&mut member.trust, space, &state)
+        .open_group(&mut member.trust, space, &state, Access::OnlyMyDevices)
         .expect("group");
     (space.to_owned(), group)
 }
@@ -312,17 +394,29 @@ async fn shown(engine: &Engine<Line>, paths: &[String]) -> Vec<Value> {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
+async fn the_default_vault_keeps_planning_private_and_reopens(pool: DbPool) {
     let (folder, files) = storage(&pool).await;
     let limit = Some((Arc::clone(&files), 1 << 20));
-    let (router, user, _) = sessions_with_storage(pool.clone(), limit).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), limit).await;
     let client = Client {
         router: &router,
         token: data(&user, "token"),
     };
-    let content = fill(&client).await;
-    let before = answers(&client, &content).await;
-    let access = PgMcpRepository::new(pool.clone());
+    let line = line(&router, &user, false);
+    let (first, keys) = start(&line, &user).await;
+    let content = fill(&DeviceFixture {
+        device: &first,
+        session: &user,
+    })
+    .await;
+    let access = PgMcpRepository::new(
+        pool.clone(),
+        rsauth::sealer(
+            &rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test key"),
+            "milestones",
+        ),
+    );
     let access = McpService::new(Arc::new(access));
     let owner = me(&user).id;
     let change = access.start_action(owner, owner, "update_task", None).await;
@@ -337,14 +431,8 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
         )
         .await
         .expect("logged");
-    assert!(
-        tables_with(&pool, SECRET)
-            .await
-            .contains(&"public.mcp_actions".to_owned())
-    );
+    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
 
-    let line = line(&router, &user, false);
-    let (first, keys) = start(&line, &user).await;
     assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
     let on_device = shown(&first, &content.paths).await;
     let second = Engine::open(line.clone(), me(&user), keys, None)
@@ -370,7 +458,10 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
     assert_eq!(file.media_type, "text/plain");
     assert!(file.bytes == plan);
     assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
-    files.reconcile().await.expect("removes the plain files");
+    files
+        .reconcile()
+        .await
+        .expect("reconcile attachment storage");
     assert!(stored(&folder).iter().all(|file| !has(file, SECRET)));
     ask(&second, "DELETE", &path, "1", Value::Null).await;
     first
@@ -388,16 +479,21 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
         .expect("attachment marker");
     assert!(marker);
 
-    // The server refuses the ordinary routes, and serves them again with the same answers.
+    // Planning can be read on a device with the key. Its server routes are absent.
     let refused = client.get(PROJECTS).await;
-    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
     let project = format!("{PROJECTS}/{project}");
     let revision = data(&get(&second, &project).await, "revision").to_owned();
     ask(&second, "DELETE", &project, &revision, Value::Null).await;
-    second.disable().await.expect("encryption stops");
-    assert!(!first.is_encrypted().await.expect("answer"));
-    assert_eq!(answers(&client, &content).await, before);
-    assert_eq!(code(first.sync().await), "ACCOUNT_NOT_ENCRYPTED");
+    first
+        .sync()
+        .await
+        .expect("the first device follows the deletion");
+    assert_eq!(
+        shown(&first, &content.paths).await,
+        shown(&second, &content.paths).await
+    );
+    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
 }
 
 #[sqlx::test(migrations = false)]
@@ -406,7 +502,7 @@ async fn the_assistant_gets_only_what_the_device_sends(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base = format!("http://{}/v1", listener.local_addr().expect("address"));
     let settings = configured(Some(&base));
-    let (router, user, _) = sessions_with_config(pool.clone(), None, settings).await;
+    let (router, user, _) = raw_sessions_with_config(pool.clone(), None, settings).await;
     let line = line(&router, &user, false);
     let (first, keys) = start(&line, &user).await;
     let project = create(&first, PROJECTS, json!({"title":"Rhubarb shed"})).await;
@@ -459,34 +555,17 @@ async fn the_assistant_gets_only_what_the_device_sends(pool: DbPool) {
     assert_eq!(excluded.code(), Some("PROJECT_ASSISTANT_EXCLUDED"));
 }
 
-/// Turns encryption on over a connection that gets one request further each time.
-async fn start_interrupted(
-    line: &Line,
-    session: &Value,
-    keys: &Keys,
-    slots: &[Slot],
-) -> Engine<Line> {
-    for limit in 0.. {
+/// Creates or opens the default vault through a connection that gets one request further each time.
+async fn start_interrupted(line: &Line, session: &Value) -> Engine<Line> {
+    for limit in 0..100 {
         line.left.set(Some(limit));
-        let me = me(session);
-        let opened = match Engine::open(line.clone(), me.clone(), keys.clone(), None).await {
-            Err(fault) if fault.code() == "ENCRYPTION_OFF" => {
-                Engine::start(line.clone(), me, keys.clone(), slots.to_vec()).await
-            }
-            other => other,
-        };
-        let Ok(engine) = opened else { continue };
-        let is_on = match engine.is_encrypted().await {
-            Ok(false) => engine.enable().await.is_ok(),
-            other => other.is_ok(),
-        };
-        if is_on {
-            assert!(limit > 5, "{limit}");
+        if let Ok(engine) = Engine::connect(line.clone(), me(session), None, None).await {
+            assert!(limit > 0);
             line.left.set(None);
             return engine;
         }
     }
-    unreachable!("some limit is enough")
+    panic!("the default vault failed to open after the connection recovered");
 }
 
 /// Replaces the key in the same way. Whatever the vault says then is the key of every record.
@@ -525,45 +604,34 @@ async fn replace_interrupted(
 /// The connection breaks at every possible place, before or after the server did its part.
 async fn interrupted(pool: DbPool, is_answer_lost: bool) {
     let (_folder, files) = storage(&pool).await;
-    let (router, session, _) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
-    let client = Client {
-        router: &router,
-        token: data(&session, "token"),
-    };
-    let content = fill(&client).await;
-    let before = answers(&client, &content).await;
+    let (router, session, _) =
+        raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
     let line = line(&router, &session, is_answer_lost);
-
-    let (keys, slots) = new_vault();
-    let engine = start_interrupted(&line, &session, &keys, &slots).await;
+    let engine = start_interrupted(&line, &session).await;
+    create(&engine, PROJECTS, json!({"title":"Rhubarb bed"})).await;
     assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
+    let keys = engine.keys().await;
     let engine = replace_interrupted(&pool, &line, &session, engine, keys).await;
-    for limit in 0.. {
-        line.left.set(Some(limit));
-        let Err(fault) = engine.disable().await else {
-            break;
-        };
-        assert!(limit < 100, "{fault:?}");
-    }
-    assert_eq!(answers(&client, &content).await, before);
+    assert_eq!(titles(&engine, PROJECTS).await, ["Rhubarb bed"]);
+    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn conversions_survive_requests_that_never_arrive(pool: DbPool) {
+async fn vault_creation_and_renewal_survive_requests_that_never_arrive(pool: DbPool) {
     interrupted(pool, false).await;
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn conversions_survive_answers_that_never_arrive(pool: DbPool) {
+async fn vault_creation_and_renewal_survive_answers_that_never_arrive(pool: DbPool) {
     interrupted(pool, true).await;
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, true);
     let (first, keys) = start(&line, &user).await;
     let second = Engine::open(line.clone(), me(&user), keys.clone(), None)
@@ -590,13 +658,26 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     assert_eq!(titles(&second, &tasks).await.len(), 3);
 
     // The answer to a change is lost: it is undone here, and comes back with the next one.
-    line.left.set(Some(0));
+    let left = Rc::clone(&line.left);
+    line.impostor.replace(Some(Rc::new(move |call| {
+        // Keep the vault checks online. Lose the answer to the sealed edit itself.
+        if call.method == "POST" && call.path == "/api/v1/sealed/changes" {
+            assert_eq!(left.replace(Some(0)), None);
+        }
+        None
+    })));
     let lost = try_ask(&first, "POST", PROJECTS, "", json!({"title":"Shed"})).await;
+    line.impostor.take();
+    assert_eq!(line.left.get(), Some(0), "the edit was sent");
     assert_eq!(lost.code(), Some("OFFLINE"));
-    assert_eq!(titles(&first, PROJECTS).await.len(), 2);
+    let local = titles(&first, PROJECTS).await;
+    assert_eq!(local.len(), 2);
+    assert!(!local.iter().any(|title| title == "Shed"));
     line.left.set(None);
     create(&first, PROJECTS, json!({"title":"Pond"})).await;
-    assert_eq!(titles(&first, PROJECTS).await.len(), 4);
+    let mut current = titles(&first, PROJECTS).await;
+    current.sort_unstable();
+    assert_eq!(current, ["Paths", "Pond", "Shed", "Wide beds"]);
 
     // A device with the old key sends nothing.
     let (next, slots) = new_vault();
@@ -607,9 +688,11 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     let locked = try_ask(&second, "POST", PROJECTS, "", json!({"title":"Late"})).await;
     assert_eq!(locked.code(), Some("ENCRYPTION_LOCKED"));
     first.sync().await.expect("sync");
-    assert_eq!(titles(&first, PROJECTS).await.len(), 4);
+    let mut after = titles(&first, PROJECTS).await;
+    after.sort_unstable();
+    assert_eq!(after, current);
     let opened = Engine::open(line.clone(), me(&user), keys, None).await;
-    assert_eq!(code(opened), "ENCRYPTION_FAILED");
+    assert_eq!(code(opened), "ENCRYPTION_LOCKED");
 
     // A record that the server puts in the place of another one does not open, and nothing that
     // would lose it goes on.
@@ -628,13 +711,37 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     assert_eq!(titles(&third, PROJECTS).await.len(), 3);
     let problems = third.problems().await;
     assert_eq!((problems[0].code, problems[0].count), ("UNREADABLE", 1));
-    assert_eq!(code(third.disable().await), "RECORDS_UNREADABLE");
+    assert_eq!((problems[1].code, problems[1].count), ("TASKS_ORPHANED", 3));
+    // A whole-account export would silently omit the three tasks. Only the
+    // readable projects can be exported as a selection.
+    let all = milestones_client::BackupChoice {
+        projects: None,
+        include_attachments: true,
+    };
+    assert_eq!(code(third.back_up(&all, None).await), "BACKUP_INCOMPLETE");
+    let archive = third
+        .back_up(
+            &milestones_client::BackupChoice {
+                projects: Some(third.owned_projects().into_iter().collect()),
+                include_attachments: true,
+            },
+            None,
+        )
+        .await
+        .expect("partial backup");
+    let preview = third.preview_backup(archive, None).await.expect("preview");
+    assert_eq!(preview.projects, 3);
+    assert_eq!(
+        preview.omissions,
+        Some(vec![format!("1 missing (project), first ID {project}")])
+    );
+    assert!(preview.replacement_token.is_none());
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_failed_invitation_list_does_not_block_own_encrypted_work(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
     let connection = line(&router, &user, false);
     let (engine, keys) = start(&connection, &user).await;
     create(&engine, PROJECTS, json!({"title":"Diary"})).await;
@@ -666,7 +773,7 @@ async fn a_failed_invitation_list_does_not_block_own_encrypted_work(pool: DbPool
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let (recipient, _) = start(&line(&router, &root, false), &root).await;
     let id = create(&owner, PROJECTS, json!({"title":"Beds"})).await;
@@ -712,7 +819,7 @@ async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn stale_private_upload_leaves_no_bytes_and_a_fresh_device_can_attach(pool: DbPool) {
     let (folder, storage) = storage(&pool).await;
-    let (router, user, _) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let wire = line(&router, &user, false);
     let (tab, keys) = start(&wire, &user).await;
     let project = create(&tab, PROJECTS, json!({"title":"Beds"})).await;
@@ -752,10 +859,70 @@ async fn stale_private_upload_leaves_no_bytes_and_a_fresh_device_can_attach(pool
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn two_default_vaults_share_a_project_without_a_code_prompt(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (member, _) = start(&line(&router, &root, false), &root).await;
+    let (project, tasks) = lies::project(&owner, "Garden", "Dig").await;
+    let members = format!("{PROJECTS}/{project}/members");
+
+    // Send each request exactly once. The general helper can answer a contact prompt.
+    let invited = owner
+        .request(Call {
+            method: "POST".to_owned(),
+            path: members.clone(),
+            headers: Vec::new(),
+            payload: Payload::Json(json!({"account":"root","role":"editor"}).to_string()),
+        })
+        .await;
+    assert!(invited.is_success(), "{:?}", invited.code());
+    member.sync().await.expect("receive invitation");
+    let invitations = get(&member, "/api/v1/invitations").await;
+    let invitation = &invitations["items"][0];
+    assert_eq!(invitation["title"], "Garden");
+    assert_eq!(
+        try_ask(&member, "GET", &tasks, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    let id = invitation["id"].as_str().expect("invitation");
+    let joined = member
+        .request(Call {
+            method: "POST".to_owned(),
+            path: format!("/api/v1/invitations/{id}/accept"),
+            headers: Vec::new(),
+            payload: Payload::Empty,
+        })
+        .await;
+    assert!(joined.is_success(), "{:?}", joined.code());
+    owner.sync().await.expect("joined member");
+    let people = get(&owner, &members).await;
+    assert!(
+        people["items"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .any(|person| {
+                person["id"] == account(&root)
+                    && person["joined"] == true
+                    && person["role"] == "editor"
+            })
+    );
+    let reopened = Engine::connect(line(&router, &root, false), me(&root), None, None)
+        .await
+        .expect("default vault reopens");
+    assert_eq!(titles(&reopened, &tasks).await, ["Dig"]);
+    assert!(reopened.problems().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
-    let (router, user, root) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
-    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (router, user, root) =
+        raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
+    let (owner, keys) = start_private(&line(&router, &user, false), &user).await;
     let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
     let inside = create(&owner, PROJECTS, json!({"title":"Beds","goalId":goal})).await;
     let outside = create(&owner, PROJECTS, json!({"title":"Diary"})).await;
@@ -766,13 +933,13 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let attachment: Value = serde_json::from_slice(&reply.body).expect("JSON");
     let file = format!("{list}/{}", data(&attachment, "id"));
 
-    // Somebody without encryption could not open it.
+    // A registered user needs to initialize their vault before receiving a share.
     let members = format!("/api/v1/goals/{goal}/members");
     let invite = json!({"account":"root","role":"editor"});
     let reply = try_ask(&owner, "POST", &members, "", invite.clone()).await;
-    assert_eq!(reply.code(), Some("MEMBER_NOT_ENCRYPTED"));
+    assert_eq!(reply.code(), Some("MEMBER_KEY_UNAVAILABLE"));
 
-    let (member, _) = start(&line(&router, &root, false), &root).await;
+    let (member, _) = start_private(&line(&router, &root, false), &root).await;
     let reply = try_ask(&owner, "POST", &members, "", invite.clone()).await;
     assert_eq!((reply.status, reply.code()), (409, Some("KEY_NEW")));
     let answer: Value = serde_json::from_slice(&reply.body).expect("JSON");
@@ -924,13 +1091,14 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let listed = get(&owner, &list).await;
     assert_eq!(listed["total"], 2);
 
-    owner.disable().await.expect("encryption stops");
-    member.disable().await.expect("encryption stops");
-    let client = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    assert_eq!(client.get(&tasks).await.body["total"], 2);
+    let reopened = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("private vault reopens with its key");
+    assert_eq!(titles(&reopened, &tasks).await, ["Dig", "Water"]);
+    assert_eq!(
+        reopened.download(&file).await.expect("file").bytes,
+        b"North"
+    );
 }
 
 /// The server lets an editor write to the space, and cannot see what is in it. The owner's device
@@ -938,7 +1106,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let device = line(&router, &user, false);
     let (owner, keys) = start(&device, &user).await;
     let private = create(&owner, PROJECTS, json!({"title":"Diary"})).await;
@@ -950,7 +1118,6 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     ask(&owner, "POST", &shared_tasks, "1", json!({"title":"Dig"})).await;
 
     let mut editor = Device::new(&router, &root).await;
-    editor.turn_on().await;
     let them = me(&root).id;
     let key = owner.key_of(them).await.expect("key").expect("key");
     owner
@@ -988,7 +1155,7 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     let state = serde_json::from_value(reply.body["data"].clone()).expect("group state");
     let group = editor
         .identity
-        .open_group(&mut editor.trust, &space, &state)
+        .open_group(&mut editor.trust, &space, &state, Access::OnlyMyDevices)
         .expect("group");
 
     // A task in the place of the private one, one in the private project, one that names another
@@ -1067,17 +1234,51 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     assert_eq!(titles(&fresh, &shared_tasks).await, ["Dig", "Water"]);
 }
 
-/// Sharing stops after every single request, and any later synchronization finishes it.
+async fn confirm_private_invitation(owner: &Engine<Line>, path: &str, body: &Value) -> Call {
+    let mut call = Call {
+        method: "POST".to_owned(),
+        path: path.to_owned(),
+        headers: Vec::new(),
+        payload: Payload::Json(body.to_string()),
+    };
+    let reply = owner.request(call.clone()).await;
+    assert_eq!(reply.code(), Some("KEY_CONFIRM"));
+    let prompt: Value = serde_json::from_slice(&reply.body).expect("key confirmation");
+    crate::device::confirm_contact(&mut call, &prompt["details"]["key"]);
+    call
+}
+
+async fn interrupt_membership_invite(
+    owner: &Engine<Line>,
+    wire: &Line,
+    call: Call,
+    account: Uuid,
+    interruption: InvitationInterruption,
+) {
+    assert!(
+        wire.interrupt_invitation
+            .replace(Some((account, interruption)))
+            .is_none()
+    );
+    let reply = owner.request(call).await;
+    assert!(
+        wire.interrupt_invitation.get().is_none(),
+        "no invitation was sent"
+    );
+    assert_eq!(reply.code(), Some("OFFLINE"));
+}
+
+/// Both an undelivered invitation and a lost response can be recovered.
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn sharing_continues_after_an_interruption(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let other = crate::register(&router, "observer", None).await;
-    let line = line(&router, &user, true);
-    let (owner, _) = start(&line, &user).await;
+    let line = line(&router, &user, false);
+    let (owner, _) = start_private(&line, &user).await;
     let mut people = Vec::new();
     for session in [&root, &other] {
-        let (engine, _) = start(&self::line(&router, session, false), session).await;
+        let (engine, keys) = start_private(&self::line(&router, session, false), session).await;
         let (us, them) = (me(&user).id, me(session).id);
         let key = engine.key_of(us).await.expect("key").expect("key");
         engine
@@ -1088,45 +1289,35 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
             .accept_key(them, &key.own, true)
             .await
             .expect("accepted");
-        people.push((engine, them));
+        people.push((engine, them, keys));
     }
     let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
     let project = create(&owner, PROJECTS, json!({"title":"Beds","goalId":goal})).await;
     let tasks = format!("{PROJECTS}/{project}/tasks");
     ask(&owner, "POST", &tasks, "1", json!({"title":"Dig"})).await;
     let members = format!("/api/v1/goals/{goal}/members");
-    for (name, (engine, _)) in ["root", "observer"].iter().zip(&people) {
+    let names = [
+        ("root", InvitationInterruption::Request),
+        ("observer", InvitationInterruption::Answer),
+    ];
+    for ((name, interruption), (engine, account, _)) in names.into_iter().zip(&people) {
         let invite = json!({"account":name,"role":"viewer"});
-        let mut call = Call {
-            method: "POST".to_owned(),
-            path: members.clone(),
-            headers: Vec::new(),
-            payload: Payload::Json(invite.to_string()),
-        };
-        let mut limit = 0;
-        loop {
-            line.left.set(Some(limit));
-            let reply = owner.request(call.clone()).await;
-            let is_done = line.left.get() != Some(0);
-            line.left.set(None);
-            owner.sync().await.expect("sync");
-            assert!(owner.problems().await.is_empty());
-            assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
-            if reply.code() == Some("KEY_CONFIRM") {
-                // Retry the same interrupted write. Confirm again once the saved name arrives.
-                let body: Value = serde_json::from_slice(&reply.body).expect("key prompt");
-                call.headers.clear();
-                crate::device::confirm_contact(&mut call, &body["details"]["key"]);
-                continue;
-            }
-            if is_done {
-                assert!(reply.is_success() || reply.code() == Some("ALREADY_MEMBER"));
-                break;
-            }
-            limit += 1;
+        let confirmed = confirm_private_invitation(&owner, &members, &invite).await;
+        interrupt_membership_invite(&owner, &line, confirmed, *account, interruption).await;
+        owner
+            .sync()
+            .await
+            .expect("recover the interrupted invitation");
+        assert!(owner.problems().await.is_empty());
+        assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
+        if matches!(interruption, InvitationInterruption::Request) {
+            engine.sync().await.expect("no invitation committed");
+            assert_eq!(get(engine, "/api/v1/invitations").await["total"], 0);
+            ask(&owner, "POST", &members, "", invite).await;
         }
         engine.sync().await.expect("sync");
         let open = get(engine, "/api/v1/invitations").await;
+        assert_eq!(open["total"], 1);
         assert_eq!(open["items"][0]["title"], "Garden");
         let id = open["items"][0]["id"].as_str().expect("invitation");
         let accept = format!("/api/v1/invitations/{id}/accept");
@@ -1135,33 +1326,16 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
     }
 
     // One of two is removed: the other one keeps reading, under a new key.
-    let (removed, id) = &people[0];
+    let (removed, id, _) = &people[0];
     let old = groups(&pool, me(&user).id).await;
-    for limit in 0.. {
-        line.left.set(Some(limit));
-        try_ask(
-            &owner,
-            "DELETE",
-            &format!("{members}/{id}"),
-            "",
-            Value::Null,
-        )
-        .await;
-        let is_done = line.left.get() != Some(0);
-        line.left.set(None);
-        owner.sync().await.expect("sync");
-        let problems = owner.problems().await;
-        if limit == 0 {
-            // The private decision reached the server, but the membership request did not.
-            assert_eq!(problems.len(), 1);
-            assert_eq!(problems[0].code, "UNFINISHED");
-        } else {
-            assert!(problems.is_empty(), "{problems:?}");
-        }
-        if is_done {
-            break;
-        }
-    }
+    let removal = format!("{members}/{id}");
+    lies::remove_with_lost_decision_answer(&owner, &line, &removal).await;
+    owner.sync().await.expect("recover the interrupted removal");
+    let problems = owner.problems().await;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].code, "UNFINISHED");
+    ask(&owner, "DELETE", &removal, "", Value::Null).await;
+    assert!(owner.problems().await.is_empty());
     let new = groups(&pool, me(&user).id).await;
     assert_eq!(new.len(), 2);
     assert!(new.iter().all(|kid| !old.contains(kid)));
@@ -1173,7 +1347,7 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
         json!({"title":"New beds"}),
     )
     .await;
-    let (stays, _) = &people[1];
+    let (stays, _, stays_keys) = &people[1];
     stays.sync().await.expect("sync");
     let beds = get(stays, &format!("{PROJECTS}/{project}")).await;
     assert_eq!(data(&beds, "title"), "New beds");
@@ -1189,9 +1363,17 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
         404
     );
 
-    // A device that starts now reads all of it.
-    let shared = get(stays, "/api/v1/shared").await;
+    let fresh = Engine::open(
+        self::line(&router, &other, false),
+        me(&other),
+        stays_keys.clone(),
+        None,
+    )
+    .await
+    .expect("a new device opens the remaining member's vault");
+    let shared = get(&fresh, "/api/v1/shared").await;
     assert_eq!(shared["data"]["goals"][0]["goal"]["title"], "Garden");
+    assert_eq!(titles(&fresh, &tasks).await, ["Dig"]);
 }
 
 /// The current keys of the groups behind the shared spaces of an account.

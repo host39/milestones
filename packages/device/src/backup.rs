@@ -242,7 +242,14 @@ impl<'a> Reader<'a> {
             });
             self.push_record("tasks", work.record(), row);
             ids.push(id);
-            for (position, link) in self.data.links_of(work).as_slice().iter().enumerate() {
+            for (position, link) in self
+                .data
+                .work_links
+                .get(id)
+                .into_iter()
+                .flat_map(|private| private.links.as_slice())
+                .enumerate()
+            {
                 let row = json!({
                     "projectId": project,
                     "workId": id,
@@ -578,6 +585,7 @@ struct Writer<'a> {
     before: BTreeMap<Uuid, i64>,
     /// Projects that assistants may not read. A project keeps that when a backup replaces it.
     excluded: BTreeSet<Uuid>,
+    exclude_imported_projects: bool,
 }
 
 impl Writer<'_> {
@@ -605,6 +613,10 @@ impl Writer<'_> {
     /// Removes everything the account owns, and what others wrote about it.
     fn clear(&mut self) {
         let owner = self.owner;
+        if let Some(inbox) = self.data.inboxes.edit(owner) {
+            inbox.shares.clear();
+            inbox.grants.clear();
+        }
         let projects = self.data.projects.values();
         let excluded =
             projects.filter(|row| row.record().owner() == owner && row.assistant_excluded);
@@ -685,7 +697,8 @@ impl Writer<'_> {
             let record = self.record(header.record())?;
             let row = ProjectRow {
                 header: header.clone().with_record(record),
-                assistant_excluded: self.excluded.contains(&record.id()),
+                assistant_excluded: self.exclude_imported_projects
+                    || self.excluded.contains(&record.id()),
                 samples: BTreeMap::new(),
             };
             self.data.projects.set(record.id(), row);
@@ -720,9 +733,9 @@ impl Writer<'_> {
         let mut rows = BTreeMap::new();
         for (parent, item) in &draft.work {
             let record = self.record(item.record())?;
-            let mut row = WorkRow::new(*parent, item.clone().with_record(record));
+            let row = WorkRow::new(*parent, item.clone().with_record(record));
             if let Some(links) = draft.work_links.get(&item.id()) {
-                row.links = links.clone();
+                self.data.replace_links(item.id(), links.clone());
             }
             rows.insert(item.id(), row);
         }
@@ -845,7 +858,9 @@ impl Writer<'_> {
             fields,
             concerned: Concerned::default(),
         };
-        self.data.events.set(Uuid::now_v7(), row);
+        self.data
+            .events
+            .set(milestones_core::clock::identifier(), row);
     }
 }
 
@@ -912,6 +927,7 @@ impl Store {
         plan: &MergePlan,
         files: &HashMap<Uuid, NewFile>,
         replace: bool,
+        exclude_imported_projects: bool,
     ) -> DomainResult<()> {
         self.write(|data| {
             let mut writer = Writer {
@@ -919,6 +935,7 @@ impl Store {
                 owner: plan.owner(),
                 before: BTreeMap::new(),
                 excluded: BTreeSet::new(),
+                exclude_imported_projects,
             };
             if replace {
                 writer.clear();

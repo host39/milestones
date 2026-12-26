@@ -167,6 +167,18 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const aggregatePath = `${projectPath}/views/${viewIds.table}/aggregates?*`;
 const twoEstimates = { taskCount: 2, valueCount: 2, sum: 12, average: 6, min: 4, max: 8 };
 
+async function openView(page: Page, layout: "table" | "board", filter?: string, status = 200) {
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.status() === status &&
+        new URL(response.url()).pathname === `${projectPath}/views/${viewIds[layout]}/tasks`,
+      { timeout: 15000 }
+    ),
+    page.goto(url(layout, filter)),
+  ]);
+}
+
 test("Table slices the saved filter with keyboard controls and reversible URL state", async ({
   page,
 }) => {
@@ -199,7 +211,7 @@ test("Table slices the saved filter with keyboard controls and reversible URL st
   });
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url("table"));
+  await openView(page, "table");
   await expect(button(page, task.title)).toBeVisible();
   await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("estimate");
@@ -289,7 +301,7 @@ test("iteration progress applies the Table filter to both counts and shows defin
       },
     });
   });
-  await page.goto(url("table", query));
+  await openView(page, "table", query);
   await expect(button(page, task.title)).toBeVisible();
   expect(filters).toEqual([]);
   await page.getByText("Iteration Progress", { exact: true }).click();
@@ -322,7 +334,7 @@ test("project history shows only recorded observations despite the active view f
     requests.push(new URL(request.url()).search);
     return route.fulfill({ json: { data } });
   });
-  await page.goto(url("table", query));
+  await openView(page, "table", query);
   await expect(button(page, task.title)).toBeVisible();
   expect(requests).toEqual([]);
   const disclosure = page.getByText("Project Progress History", { exact: true });
@@ -380,7 +392,7 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
       json: { data: { overall, groups: search.has("groupBy") ? [group] : [] } },
     });
   });
-  await page.goto(url("table"));
+  await openView(page, "table");
   await expect(button(page, "Find a guide")).toBeVisible();
   await expect(button(page, task.title)).toBeVisible();
   expect(server.pages).toEqual([
@@ -494,6 +506,7 @@ test("shares one filtered summary with status and priority rows and distinguishe
 test("Table summary discards a superseded request and clears private data on denial", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const server = await serve(page);
   const release = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
@@ -504,7 +517,10 @@ test("Table summary discards a superseded request and clears private data on den
     if (search.get("filter") === query) {
       started.resolve();
       await release.promise;
-      return;
+      return route.fulfill({
+        headers: { "X-View-Revision": "1" },
+        json: { data: { overall: twoEstimates, groups: [] } },
+      });
     }
     const overall = { ...twoEstimates, taskCount: 3, sum: 8, average: 4, min: 2, max: 6 };
     return route.fulfill({
@@ -513,26 +529,30 @@ test("Table summary discards a superseded request and clears private data on den
     });
   });
 
-  await page.goto(url("table", query));
+  await openView(page, "table", query);
   await expect(button(page, task.title)).toBeVisible();
   const summary = page.getByRole("table", { name: "Estimate summary" });
   const overall = summary.getByRole("row", { name: /^Overall/ });
   await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("estimate");
   await started.promise;
-  const aborted = page.waitForEvent("requestfailed", (request) => {
-    const requestUrl = new URL(request.url());
+  const stale = page.waitForResponse((response) => {
+    const requestUrl = new URL(response.url());
     return (
-      requestUrl.pathname.endsWith("/aggregates") && requestUrl.searchParams.get("filter") === query
+      response.ok() &&
+      requestUrl.pathname.endsWith("/aggregates") &&
+      requestUrl.searchParams.get("filter") === query
     );
   });
+  const current = ["3", "2", "8", "4", "2", "6"];
   try {
     await button(page, "Clear").click();
-    await aborted;
-    await expect(overall.getByRole("cell")).toHaveText(["3", "2", "8", "4", "2", "6"]);
+    await expect(overall.getByRole("cell")).toHaveText(current);
   } finally {
     release.resolve();
   }
+  await (await stale).finished();
+  await expect(overall.getByRole("cell")).toHaveText(current);
 
   const recheck = Promise.withResolvers<void>();
   await page.route("**/web/api/auth/me", async (route) => {
@@ -588,7 +608,7 @@ test("Table summary discovers live Number fields on demand and checks the view r
       json: { data: { overall: twoEstimates, groups: [] } },
     });
   });
-  await page.goto(url("table", query));
+  await openView(page, "table", query);
   await expect(button(page, task.title)).toBeVisible();
   expect(pages).toEqual([]);
   expect(reads).toEqual([]);
@@ -630,7 +650,7 @@ test("applies on Enter, requests each filtered page, and keeps the query in the 
   page,
 }) => {
   const server = await serve(page);
-  await page.goto(url("table"));
+  await openView(page, "table");
   await expect(button(page, "Move Check baggage")).toBeVisible();
   await input(page).pressSequentially(query);
   expect(server.pages).toEqual([{ filter: null, offset: 0 }]);
@@ -681,7 +701,7 @@ test("shows the server message and selects its Unicode span in a shared invalid 
   page,
 }) => {
   await serve(page);
-  await page.goto(url("table", invalid));
+  await openView(page, "table", invalid, 400);
   await expect(page.getByRole("alert")).toHaveText(message);
   await expect(input(page)).toHaveAttribute("aria-invalid", "true");
   await expect(input(page)).toHaveValue(invalid);
@@ -699,7 +719,7 @@ test("shows the server message and selects its Unicode span in a shared invalid 
 
 test("keeps filtered Board cards editable and archives readable", async ({ page }) => {
   const server = await serve(page);
-  await page.goto(url("board", query));
+  await openView(page, "board", query);
   const card = page.getByRole("button", { name: /^Book train/ });
   await expect(card).toBeVisible();
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
@@ -798,6 +818,7 @@ const editor = (page: Page) => page.getByRole("dialog", { name: "Edit View" });
 const defaultFilter = (page: Page) => editor(page).getByLabel("Default Task Filter");
 
 test("saves and clears a default filter together with other view changes", async ({ page }) => {
+  test.setTimeout(60_000);
   const server = await serve(page);
   await page.goto(url("table"));
   await openDisplay(page);

@@ -22,6 +22,7 @@ use crate::state::State;
 mod apply;
 mod names;
 mod read;
+mod replacement;
 mod restore;
 mod send;
 
@@ -266,8 +267,13 @@ impl State {
         self.ending.clear();
         self.closed.clear();
         let SpacesDto { mut spaces } = api.get(format!("{SEALED}/spaces")).await?;
+        if api.0.hosted() {
+            spaces.retain(|space| space.owner.id == self.account);
+        }
         self.check_spaces(&spaces)?;
-        self.take_seats(api, &spaces).await?;
+        if !api.0.hosted() {
+            self.take_seats(api, &spaces).await?;
+        }
         // The account's own records come first: nothing from elsewhere takes their place.
         spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
 
@@ -294,8 +300,9 @@ impl State {
                 .remove(&id)
                 .or_else(|| self.deferred.remove(&id))
             {
-                let keep =
-                    held.info.owner.id == self.account && (restored || held.has_preserved_copy());
+                // A restored installation can be older than an invitation this device accepted.
+                // Keep its sealed copy separate even though the workspace can no longer open it.
+                let keep = restored || held.has_preserved_copy();
                 self.forget(held);
                 if !keep {
                     api.0.drop_kept(id).await;
@@ -341,7 +348,9 @@ impl State {
         self.show_spaces(store);
         self.apply(store);
         self.name_authors(api, store).await?;
-        self.circle.save(api, &self.ring).await?;
+        if !api.0.hosted() {
+            self.circle.save(api, &self.ring).await?;
+        }
         self.stale = false;
         self.behind = false;
         Ok(())
@@ -475,16 +484,6 @@ impl State {
             content: None,
         });
         self.unapplied.extend(removed);
-    }
-
-    /// Everything that is live in the account's own space.
-    pub fn own_records(&self) -> Vec<RecordKey> {
-        let held = self.spaces.get(&self.account);
-        held.into_iter()
-            .flat_map(|held| &held.records)
-            .filter(|(_, kept)| !kept.removed)
-            .map(|(key, _)| *key)
-            .collect()
     }
 
     /// A record that opened in the signed-in account's own private space.

@@ -14,11 +14,17 @@ RUN rustup target add wasm32-unknown-unknown \
         --version "$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' Cargo.toml)"
 COPY apps/api/ apps/api/
 COPY apps/mcp/ apps/mcp/
+COPY apps/copilot/ apps/copilot/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/target \
     sh packages/wasm/scripts/build.sh
+
+# Export the same device used by the bundled browser app for the disposable restore smoke test.
+FROM scratch AS smoke-device
+COPY --from=wasm /app/packages/wasm/pkg/milestones_wasm.js /milestones_wasm.mjs
+COPY --from=wasm /app/packages/wasm/pkg/milestones_wasm_bg.wasm /milestones_wasm_bg.wasm
 
 FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS web
 WORKDIR /app
@@ -32,6 +38,7 @@ RUN pnpm --filter '@milestones/web...' install --frozen-lockfile --ignore-script
 COPY apps/web/ apps/web/
 COPY packages/contracts/ts/ packages/contracts/ts/
 COPY packages/wasm/ts/ packages/wasm/ts/
+COPY packages/wasm/scripts/link-kept.mjs packages/wasm/scripts/link-kept.mjs
 COPY --from=wasm /app/packages/wasm/pkg/ packages/wasm/pkg/
 COPY docs/brand/ docs/brand/
 COPY tsconfig.json ./
@@ -44,6 +51,7 @@ COPY .cargo/ .cargo/
 COPY Cargo.toml Cargo.lock ./
 COPY apps/api/ apps/api/
 COPY apps/mcp/ apps/mcp/
+COPY apps/copilot/ apps/copilot/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

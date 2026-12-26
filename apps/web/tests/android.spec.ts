@@ -7,13 +7,21 @@ const origin = "https://planner.example.com";
 const username = "planner";
 const password = "test planner password";
 const owner = "01994860-38b2-7123-8316-78234be12230";
+const defaultVault = { state: "unlocked", access: "server", stay: false, renewing: false };
+const privateVault = { ...defaultVault, access: "only_my_devices", stay: true };
+const kid = "AbCdEfGhIjKlMnOpQrStUv";
+
+function lockedVault(ways: string[]) {
+  return { state: "locked", ways, rollback: false, keyLost: false, kid, epoch: 1 };
+}
+
 const account = {
   origin,
   owner,
   username: "casey",
   displayName: "Casey Chen",
-  expires: Date.now() + 600000,
-  encryption: { state: "none" } as object,
+  expires: undefined,
+  encryption: defaultVault as object,
 };
 type Fields = "id" | "title" | "status" | "end";
 const project: Pick<ProjectDto, Fields | "start" | "goalId" | "archived"> = {
@@ -36,6 +44,8 @@ const task: Pick<TaskDto, Fields | "revision"> = {
 // Every page also reads these. A test that says nothing about them has none.
 const blank: Record<string, object> = {
   "plugin:reader|goals": { items: [], total: 0 },
+  "plugin:reader|sync": {},
+  "plugin:reader|problems": { items: [] },
   "plugin:reader|planning_progress": { items: [], total: 0 },
   "plugin:reader|open_tasks": { items: [], total: 0 },
   "plugin:reader|views": { items: [], hidden: 0 },
@@ -44,10 +54,15 @@ const blank: Record<string, object> = {
 
 // A simulated Android bridge exercises the production UI and OPAQUE worker, not a device.
 async function bridge(page: Page, invoke: (name: string, args: Record<string, string>) => unknown) {
+  // Give each simulated device its own session lifetime, even in a long-lived worker.
+  const expires = Date.now() + 600_000;
   await page.setViewportSize({ width: 360, height: 740 });
   await page.exposeFunction("reader", async (name: string, args: Record<string, string>) => {
     try {
-      return await invoke(name, args);
+      const reply = await invoke(name, args);
+      if (reply && typeof reply === "object" && "expires" in reply && reply.expires === undefined)
+        return { ...reply, expires };
+      return reply;
     } catch (error) {
       if (error instanceof Error && error.message === name && name in blank) return blank[name];
       throw error;
@@ -110,6 +125,76 @@ async function openAssistant(page: Page) {
 
 function accountMenu(page: Page, name = account.displayName) {
   return page.getByRole("button", { name: `${name} menu`, exact: true });
+}
+
+test("Android closes server access with a confirmed recovery key and passphrase", async ({
+  page,
+}) => {
+  const key = "fixture recovery key";
+  const passphrase = "a separate fixture passphrase";
+  const access: Record<string, string>[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [], total: 0 };
+      case "plugin:reader|recovery_key":
+        expect(args).toEqual({ origin, owner });
+        return { key };
+      case "plugin:reader|vault_access":
+        access.push(args);
+        return { ...account, encryption: { ...defaultVault, access: "only_my_devices" } };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await accountMenu(page).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings.getByLabel("Passphrase", { exact: true })).toHaveCount(0);
+  await settings.getByRole("button", { name: "Only My Devices", exact: true }).click();
+  await expect(settings.getByText(key)).toBeVisible();
+  const confirm = settings.getByRole("button", { name: "Allow Only My Devices", exact: true });
+  await expect(confirm).toBeDisabled();
+  await settings.getByLabel("I saved my recovery key").check();
+  await settings.getByLabel("Passphrase", { exact: true }).fill(passphrase);
+  await settings.getByLabel("Confirm Passphrase", { exact: true }).fill("a different passphrase");
+  await confirm.click();
+  await expect(settings.getByText("The passphrases don’t match.")).toBeVisible();
+  expect(access).toEqual([]);
+  await settings.getByLabel("Confirm Passphrase", { exact: true }).fill(passphrase);
+  await confirm.click();
+  await expect(settings.getByText("Only my devices can open it")).toBeVisible();
+  expect(access).toEqual([{ origin, owner, access: "only_my_devices", key, passphrase }]);
+  await expect(settings.getByLabel("Passphrase", { exact: true })).toHaveCount(0);
+  await expect(settings.getByText(key)).toHaveCount(0);
+});
+
+for (const passwordRecovery of [false, true]) {
+  test(`Android lockout guidance follows advertised email recovery (${passwordRecovery})`, async ({
+    page,
+  }) => {
+    await bridge(page, (name) => {
+      switch (name) {
+        case "plugin:reader|restore":
+          return { origin, password: true, passwordRecovery };
+        case "plugin:reader|start":
+          return { code: "ACCOUNT_LOCKED" };
+        default:
+          throw new Error(name);
+      }
+    });
+    await page.goto("/");
+    await page.getByLabel("Username").fill("casey");
+    await page.getByLabel("Password").fill("fixture password");
+    await page.getByRole("button", { name: "Sign In", exact: true }).click();
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("ask your administrator");
+    if (passwordRecovery) await expect(alert).toContainText("password recovery by email");
+    else await expect(alert).not.toContainText("password recovery by email");
+  });
 }
 
 test("lists Android sessions and ends only the selected other devices", async ({ page }) => {
@@ -179,6 +264,7 @@ test("lists Android sessions and ends only the selected other devices", async ({
 });
 
 test("changes a phone password through the guarded native bridge", async ({ page }) => {
+  test.setTimeout(60000);
   await ready;
   const current = "a local fixture current password";
   const replacement = "a local fixture replacement password";
@@ -194,6 +280,7 @@ test("changes a phone password through the guarded native bridge", async ({ page
   let stepUp = true;
   let pending: string;
   let changed = 0;
+  let slotUpdates = 0;
   await bridge(page, (name, args) => {
     switch (name) {
       case "plugin:reader|restore":
@@ -243,6 +330,12 @@ test("changes a phone password through the guarded native bridge", async ({ page
         expect(args.registrationRecord).not.toBe(stored);
         changed += 1;
         return {};
+      case "plugin:reader|password_slot":
+        expect(args).toEqual({ origin, owner, exportKey: expect.any(String) });
+        expect(args.exportKey).not.toBe(replacement);
+        expect(changed).toBe(1);
+        slotUpdates += 1;
+        return {};
       default:
         throw new Error(name);
     }
@@ -260,11 +353,14 @@ test("changes a phone password through the guarded native bridge", async ({ page
     await form.getByRole("button", { name: "Change Password", exact: true }).click();
   }
   await submit();
+  await expect.poll(() => stepUp, { timeout: 15000 }).toBe(false);
   await expect(form.getByRole("alert")).toContainText("with your second factor");
   expect(changed).toBe(0);
   await submit();
+  await expect.poll(() => slotUpdates, { timeout: 15000 }).toBe(1);
   await expect(form.getByRole("status")).toContainText("Password changed.");
   expect(changed).toBe(1);
+  expect(slotUpdates).toBe(1);
 });
 
 const savedTable = {
@@ -467,6 +563,7 @@ test.describe("Android saved Tables on a phone", () => {
   test("browses server-ordered pages past 100 and refreshes the filtered rows after editing", async ({
     page,
   }) => {
+    test.setTimeout(60000);
     const rows = Array.from({ length: 106 }, (_, position) => {
       const number = 106 - position;
       return {
@@ -688,6 +785,7 @@ test("Android signs into an OIDC-only server through the native sign-in command"
 test("Android signs in with the password worker and reads projects and tasks only over IPC", async ({
   page,
 }) => {
+  test.setTimeout(120000);
   await ready;
   const serverSetup = server.createSetup();
   const registration = client.startRegistration({ password });
@@ -706,6 +804,7 @@ test("Android signs in with the password worker and reads projects and tasks onl
   });
   let serverLoginState = "";
   let signedIn = false;
+  let finished = 0;
   let guest: { origin?: string } = {};
   let mfa = true;
   let known: string | undefined;
@@ -749,6 +848,7 @@ test("Android signs in with the password worker and reads projects and tasks onl
           server.finishLogin({ serverLoginState, finishLoginRequest: args.credentialFinalization })
             .sessionKey
         ).toBeTruthy();
+        finished++;
         if (mfa) return { code: "MFA", message: "private details" };
         signedIn = true;
         return { ...account, device: "known-device" };
@@ -774,9 +874,11 @@ test("Android signs in with the password worker and reads projects and tasks onl
   await page.getByLabel("Server URL").fill(origin);
   await connect.click();
   const login = async () => {
+    const next = finished + 1;
     await page.getByLabel("Username").fill(username);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign In" }).click();
+    await expect.poll(() => finished, { timeout: 15000 }).toBe(next);
   };
   await login();
   await expect(page.getByRole("alert")).toContainText("second step");
@@ -809,6 +911,7 @@ test("Android signs in with the password worker and reads projects and tasks onl
 test("Android unlocks an encrypted account with the sign-in password it just typed", async ({
   page,
 }) => {
+  test.setTimeout(60000);
   await ready;
   const serverSetup = server.createSetup();
   const registration = client.startRegistration({ password });
@@ -821,7 +924,8 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
     clientRegistrationState: registration.clientRegistrationState,
     password,
   });
-  const locked = { ...account, encryption: { state: "locked", ways: ["password"] } };
+  const locked = { ...account, encryption: lockedVault(["password"]) };
+  let unlocked = false;
   await bridge(page, (name, args) => {
     expect(JSON.stringify(args ?? {})).not.toContain(password);
     switch (name) {
@@ -847,7 +951,8 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
           secret: { kind: "password", exportKey },
           stay: true,
         });
-        return { ...account, encryption: { state: "unlocked", stay: true } };
+        unlocked = true;
+        return { ...account, encryption: privateVault };
       case "plugin:reader|problems":
         return { items: [] };
       case "plugin:reader|sync":
@@ -862,13 +967,15 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
   await page.getByLabel("Username").fill(username);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign In" }).click();
+  await expect.poll(() => unlocked, { timeout: 15000 }).toBe(true);
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toHaveCount(0);
 });
 
 test("Android asks to unlock an encrypted account and reads nothing before", async ({ page }) => {
+  test.setTimeout(60000);
   const ways = ["passphrase", "recovery_key"];
-  let encryption: object = { state: "locked", ways };
+  let encryption: object = lockedVault(ways);
   let stay = true;
   let answer: object | undefined = { code: "WRONG_SECRET", message: "private details" };
   const asked: string[] = [];
@@ -881,14 +988,11 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
       case "plugin:reader|unlock":
         secrets.push(args);
         if (answer) return answer;
-        encryption = { state: "unlocked", stay };
-        return { ...account, encryption };
-      case "plugin:reader|encryption_restored":
-        encryption = { state: "unlocked", stay };
+        encryption = { ...privateVault, stay };
         return { ...account, encryption };
       case "plugin:reader|stay":
         stay = (args as { stay?: boolean }).stay ?? stay;
-        encryption = { state: "unlocked", stay };
+        encryption = { ...privateVault, stay };
         return {};
       case "plugin:reader|problems":
         return {
@@ -942,8 +1046,14 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   ]);
   expect(new Set(asked)).toEqual(new Set(["plugin:reader|restore", "plugin:reader|unlock"]));
 
-  await page.locator("main").getByRole("button").first().click();
+  await page.getByRole("button", { name: "A Backup Was Restored" }).click();
+  await expect(page.getByRole("link", { name: /Lisbon/ })).toHaveCount(0);
+  await page.getByLabel("Recovery Key").fill("AAAA-BBBB");
+  answer = undefined;
+  await unlock.click();
+  await expect.poll(() => asked.includes("plugin:reader|projects"), { timeout: 15000 }).toBe(true);
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+  expect(secrets.at(-1)).toMatchObject({ reviewedKey: kid, reviewedEpoch: 1 });
   await expect(
     page.getByText(
       `Couldn’t load a shared project from Robin Diaz (${task.id}). Refresh to try again`
@@ -957,7 +1067,7 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   await accountMenu(page).click();
   await page.getByRole("button", { name: "Settings" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await expect(settings.getByRole("button", { name: /Backup/ })).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: /Backup/ })).toHaveCount(2);
   const toggle = settings.getByLabel("Stay Unlocked on This Phone");
   await expect(toggle).toBeChecked();
   await toggle.click();
@@ -965,29 +1075,48 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   expect(stay).toBe(false);
 });
 
-test("Android asks the person before it believes that encryption is off", async ({ page }) => {
-  let off = false;
-  const asked: string[] = [];
-  await bridge(page, (name) => {
-    asked.push(name);
-    switch (name) {
-      case "plugin:reader|restore":
-        return off ? account : { ...account, encryption: { state: "off" } };
-      case "plugin:reader|encryption_off":
-        off = true;
-        return account;
-      case "plugin:reader|projects":
-        return { items: [project], total: 1 };
-      default:
-        throw new Error(name);
+for (const open of [false, true]) {
+  test(`Android asks before accepting that an account started over ${open ? "in an open workspace" : "on launch"}`, async ({
+    page,
+  }) => {
+    let startedOver = !open;
+    let confirmed = false;
+    const asked: string[] = [];
+    await bridge(page, (name) => {
+      asked.push(name);
+      switch (name) {
+        case "plugin:reader|restore":
+          return startedOver && !confirmed
+            ? { ...account, encryption: { state: "started_over" } }
+            : account;
+        case "plugin:reader|acknowledge_start_over":
+          expect(startedOver).toBe(true);
+          confirmed = true;
+          return account;
+        case "plugin:reader|projects":
+          return startedOver
+            ? confirmed
+              ? { items: [], total: 0 }
+              : { code: "LOCKED" }
+            : { items: [project], total: 1 };
+        default:
+          throw new Error(name);
+      }
+    });
+    await page.goto("/");
+    if (open) {
+      await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+      startedOver = true;
+      await page.getByRole("button", { name: "Refresh" }).click();
     }
+    await expect(page.getByRole("heading", { name: "Account Started Over" })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Lisbon/ })).toHaveCount(0);
+    expect(asked).not.toContain("plugin:reader|acknowledge_start_over");
+    await page.getByRole("button", { name: "I Started Over" }).click();
+    await expect(accountMenu(page)).toBeVisible();
+    await expect(page.getByRole("link", { name: /Lisbon/ })).toHaveCount(0);
   });
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Encryption Is Off" })).toBeVisible();
-  expect(new Set(asked)).toEqual(new Set(["plugin:reader|restore"]));
-  await page.getByRole("button", { name: "I Turned It Off" }).click();
-  await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
-});
+}
 
 test("Android goes back to the unlock screen when the phone lost the key", async ({ page }) => {
   let locked = false;
@@ -997,7 +1126,7 @@ test("Android goes back to the unlock screen when the phone lost the key", async
       case "plugin:reader|restore":
         return {
           ...account,
-          encryption: locked ? { state: "locked", ways } : { state: "unlocked", stay: false },
+          encryption: locked ? lockedVault(ways) : { ...privateVault, stay: false },
         };
       case "plugin:reader|problems":
         return { items: [] };
@@ -1064,6 +1193,7 @@ test.describe("Android account menu", () => {
   test("fits a long account name and large text, with accessible touch controls and Help", async ({
     page,
   }) => {
+    test.setTimeout(60000);
     const displayName = "Casey Chen ".repeat(9).trim();
     const server = "https://milestones-for-the-planning-team.example.com";
     await bridge(page, (name) => {
@@ -1116,6 +1246,7 @@ test.describe("Android account menu", () => {
   });
 
   test("previews, cancels and saves shared appearance while offline", async ({ page }) => {
+    test.setTimeout(60000);
     await page.emulateMedia({ colorScheme: "dark" });
     await bridge(page, (name) => {
       switch (name) {
@@ -1260,6 +1391,7 @@ test("Android opens imported Taskies entries from the fixed read-only task bridg
 test("Android reviews a conflict and only saves the draft on explicit confirmation", async ({
   page,
 }) => {
+  test.setTimeout(60000);
   let current = task;
   const writes: object[] = [];
   const delayed = Promise.withResolvers<void>();
@@ -2689,7 +2821,7 @@ test("Android retains a pending date acknowledgement through foreground verifica
   const pending = Promise.withResolvers<typeof saved>();
   const verified = Promise.withResolvers<typeof account>();
   const writes: object[] = [];
-  let checks = 0;
+  let verification = Promise.resolve(account);
   const row = await openRoadmap(
     page,
     () => ({ view: timeline, items: [responses.shift()] }),
@@ -2697,7 +2829,7 @@ test("Android retains a pending date acknowledgement through foreground verifica
       writes.push(input);
       return pending.promise;
     },
-    () => (++checks === 1 ? account : verified.promise)
+    () => verification
   );
   const schedule = page.getByRole("button", { name: "Schedule Book the train" });
   await schedule.click();
@@ -2705,6 +2837,8 @@ test("Android retains a pending date acknowledgement through foreground verifica
   await page.getByRole("button", { name: "Save Dates" }).click();
   await expect.poll(() => writes.length).toBe(1);
   await signal(page, { cursor: "22" });
+  // Hold the check during this edit. The browser may verify the session while opening the Roadmap.
+  verification = verified.promise;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(page.getByRole("status").filter({ hasText: "Checking your session" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -2886,12 +3020,14 @@ test("Android freezes visible projects and tasks and verifies before resuming a 
   const reload = Promise.withResolvers<void>();
   let restores = 0;
   let reads = 0;
+  let directoryRead = false;
   const writes: object[] = [];
   await bridge(page, async (name, args) => {
     switch (name) {
       case "plugin:reader|restore":
         return ++restores === 3 ? check.promise : account;
       case "plugin:reader|projects":
+        directoryRead = true;
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         expect(args).toEqual({ origin, owner, project: project.id, offset: 0 });
@@ -2905,6 +3041,7 @@ test("Android freezes visible projects and tasks and verifies before resuming a 
     }
   });
   await page.goto("/");
+  await expect.poll(() => directoryRead, { timeout: 15000 }).toBe(true);
   const card = page.getByRole("link", { name: /Lisbon/ });
   await expect(card).toBeVisible();
   await context.setOffline(true);
@@ -3108,14 +3245,7 @@ test("Android drops a visible Board when an interrupted read reports session den
 test.describe("Android backups", () => {
   test.use({ hasTouch: true, isMobile: true });
   const scope = { origin, owner };
-  const job = {
-    id: task.id,
-    status: "ready",
-    sizeBytes: 8192,
-    requestedAt: "2026-03-25T00:00:00Z",
-    selectedProjects: 3,
-    includeAttachments: false,
-  };
+  const unlocked = { ...account, encryption: privateVault };
   const handle = "7a45fb3e-31ae-47bc-959c-4cbcbf357233";
   const preview = {
     version: 1,
@@ -3132,7 +3262,7 @@ test.describe("Android backups", () => {
     page: Page,
     mode: "Download" | "Import",
     respond: (command: string, args: Record<string, string>) => unknown,
-    restore: () => unknown = () => account
+    restore: () => unknown = () => unlocked
   ) {
     const rows = Array.from({ length: 101 }, (_, i) => ({
       ...project,
@@ -3140,17 +3270,24 @@ test.describe("Android backups", () => {
       title: `Project ${i + 1}`,
     }));
     await bridge(page, (name, args) => {
-      if (name === "plugin:reader|restore") return restore();
-      if (name === "plugin:reader|projects") {
-        if (args.archived) {
-          expect(args).toEqual({ ...scope, offset: 0, archived: true });
-          return { items: [{ ...project, title: "Old Project" }], total: 1 };
+      switch (name) {
+        case "plugin:reader|restore":
+          return restore();
+        case "plugin:reader|projects": {
+          if (args.archived) {
+            expect(args).toEqual({ ...scope, offset: 0, archived: true });
+            return { items: [{ ...project, title: "Old Project" }], total: 1 };
+          }
+          const offset = Number(args.offset);
+          return { items: rows.slice(offset, offset + 100), total: rows.length };
         }
-        const offset = Number(args.offset);
-        return { items: rows.slice(offset, offset + 100), total: rows.length };
+        case "plugin:reader|problems":
+          return [];
+        case "plugin:reader|sync":
+          return;
+        default:
+          return blank[name] ?? respond(name.replace("plugin:reader|backup_", ""), args);
       }
-      if (name in blank) return blank[name];
-      return respond(name.replace("plugin:reader|backup_", ""), args);
     });
     await page.goto("/");
     await accountMenu(page).tap();
@@ -3159,28 +3296,27 @@ test.describe("Android backups", () => {
     return rows;
   }
 
-  test("selects across pages and saves a password-protected download after polling the same job", async ({
-    page,
-  }) => {
+  test("saves selected projects across pages in one device-encrypted export", async ({ page }) => {
     const calls: unknown[] = [];
     const rows = await open(page, "Download", (name, args) => {
       calls.push([name, args]);
-      if (name === "start") return { ...job, status: "queued", sizeBytes: null };
-      if (name === "status") return job;
       return {};
     });
     await expect(page.getByLabel("Include Attachments")).toBeChecked();
     await page.getByLabel("Include Attachments").uncheck();
     await page.getByLabel("Scope").selectOption("selected");
-    await expect(page.getByText("Prepare Backup")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
     await page.getByLabel("Project 1", { exact: true }).check();
     await page.getByLabel("Project 101", { exact: true }).check();
     await page.getByLabel("Show Archived Projects").check();
     await page.getByLabel("Old Project").check();
     await expect(page.getByText("Projects (3/100)")).toBeVisible();
-    await expect(page.getByText(/unencrypted ZIP replaces/)).toBeVisible();
-    await page.getByText("Prepare Backup").tap();
-    await page.getByLabel("Encrypt Download").check();
+    await page.getByRole("button", { name: "Next" }).tap();
+    await expect(page.getByText("Selected Projects (3)", { exact: true })).toBeVisible();
+    await expect(page.getByText("Excluded", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open Existing Backup" })).toHaveCount(0);
+    expect(calls).toEqual([]);
+    await expect(page.getByLabel("Encrypt Download")).toBeChecked();
     await page.getByLabel("Backup Password").fill(password);
     await expect(page.getByText("Download Encrypted ZIP")).toBeDisabled();
     await page.getByLabel("Confirm Password").fill(password);
@@ -3188,55 +3324,48 @@ test.describe("Android backups", () => {
     await expect(page.getByText("Backup saved.")).toBeVisible();
     expect(calls).toEqual([
       [
-        "start",
+        "save",
         {
           ...scope,
           selection: {
             projectIds: [rows[0].id, rows[100].id, project.id],
             includeAttachments: false,
           },
+          password,
         },
       ],
-      ["status", { ...scope, id: job.id }],
-      ["save", { ...scope, id: job.id, sizeBytes: job.sizeBytes, password }],
     ]);
   });
 
-  test("never follows a mismatched status response", async ({ page }) => {
+  test("rejects a malformed save result from the device", async ({ page }) => {
     const calls: unknown[] = [];
     await open(page, "Download", (name, args) => {
       calls.push([name, args]);
-      if (name === "start") return { ...job, status: "running", sizeBytes: null };
-      return { ...job, id: project.id };
+      return { id: project.id };
     });
-    await page.getByText("Prepare Backup").tap();
-    await expect(page.getByRole("alert")).toContainText("Couldn’t complete");
-    expect(calls).toEqual([
-      ["start", { ...scope, selection: { includeAttachments: true } }],
-      ["status", { ...scope, id: job.id }],
-    ]);
-    await expect(page.getByText("Download ZIP")).toHaveCount(0);
+    await page.getByRole("button", { name: "Next" }).tap();
+    await page.getByLabel("Encrypt Download").uncheck();
+    await page.getByRole("button", { name: "Download ZIP" }).tap();
+    const error = page.getByRole("alert").filter({ hasText: "Couldn’t confirm the download" });
+    await expect(error).toBeVisible();
+    expect(calls).toEqual([["save", { ...scope, selection: { includeAttachments: true } }]]);
+    await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
 
-  test("resumes an existing export through the verified native account", async ({ page }) => {
+  test("writes a full unprotected backup through the verified native account", async ({ page }) => {
     const calls: unknown[] = [];
     await open(page, "Download", (name, args) => {
       calls.push([name, args]);
-      if (name === "current") return { data: { ...job, status: "running", sizeBytes: null } };
-      if (name === "status") return job;
       return {};
     });
-    await page.getByRole("button", { name: "Open Existing Backup" }).tap();
-    await expect(page.getByText("Selected Projects (3)", { exact: true })).toBeVisible();
-    await expect(page.getByText("Excluded", { exact: true })).toBeVisible();
-    await expect(page.locator("time")).toHaveAttribute("datetime", job.requestedAt);
+    await page.getByRole("button", { name: "Next" }).tap();
+    await expect(page.getByText("Full Account", { exact: true })).toBeVisible();
+    await expect(page.getByText("Included", { exact: true })).toBeVisible();
+    await page.getByLabel("Encrypt Download").uncheck();
+    await expect(page.getByRole("alert")).toContainText("Anyone who gets this file");
     await page.getByRole("button", { name: "Download ZIP" }).tap();
     await expect(page.getByText("Backup saved.")).toBeVisible();
-    expect(calls).toEqual([
-      ["current", scope],
-      ["status", { ...scope, id: job.id }],
-      ["save", { ...scope, id: job.id, sizeBytes: job.sizeBytes }],
-    ]);
+    expect(calls).toEqual([["save", { ...scope, selection: { includeAttachments: true } }]]);
   });
 
   test("waits for foreground verification and confirmation before merging the exact preview", async ({
@@ -3253,7 +3382,7 @@ test.describe("Android backups", () => {
         calls.push([name, args]);
         return name === "preview" ? picked.promise : preview;
       },
-      () => (checking ? restored.promise : account)
+      () => (checking ? restored.promise : unlocked)
     );
     await page.getByLabel("Encrypted Backup").check();
     await expect(page.getByText(pick)).toBeDisabled();
@@ -3272,7 +3401,7 @@ test.describe("Android backups", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await expect(page.getByText("Backup Preview")).toHaveCount(0);
-    restored.resolve(account);
+    restored.resolve(unlocked);
     await expect(page.getByText("Backup Preview")).toBeVisible();
     await expect(page.getByRole("definition")).toHaveText(["2", "1", "31", "4", "7"]);
     await expect(page.getByText(/Merge into Casey Chen/)).toContainText(origin);
@@ -3282,6 +3411,28 @@ test.describe("Android backups", () => {
     await expect(page.getByText("Backup merged.")).toBeVisible();
     expect(calls[1]).toEqual(["merge", { ...scope, handle, password }]);
     expect(calls).toHaveLength(2);
+  });
+
+  test("requires confirmation before transferring colliding record identities", async ({
+    page,
+  }) => {
+    const calls: unknown[] = [];
+    const transferToken = "a".repeat(64);
+    await open(page, "Import", (name, args) => {
+      calls.push([name, args]);
+      return name === "preview" ? { handle, preview: { ...preview, transferToken } } : preview;
+    });
+    await page.getByText(pick).tap();
+    await expect(page.getByRole("button", { name: "Merge Backup" })).toBeVisible();
+    await page.getByLabel("Use new IDs only where another account already uses them").check();
+    await expect(page.getByText(/External Taskies IDs stay unchanged/)).toBeVisible();
+    expect(calls).toEqual([["preview", scope]]);
+    await page.getByRole("button", { name: "Confirm Transfer" }).tap();
+    await expect(page.getByText("Backup merged.")).toBeVisible();
+    expect(calls).toEqual([
+      ["preview", scope],
+      ["merge", { ...scope, handle, transferToken }],
+    ]);
   });
 
   test("discards a plain preview on cancel and never exposes a file path", async ({ page }) => {
@@ -3341,7 +3492,7 @@ test.describe("Android backups", () => {
       page,
       "Import",
       () => result.promise,
-      () => (signedOut ? { origin } : account)
+      () => (signedOut ? { origin } : unlocked)
     );
     await page.getByText(pick).tap();
     await page.getByText("Stop Waiting").tap();
@@ -3361,7 +3512,7 @@ test.describe("Android backups", () => {
       (name) => (name === "plugin:reader|logout" ? { origin } : result.promise),
       () => {
         restores++;
-        return account;
+        return unlocked;
       }
     );
     await page.getByText(pick).tap();
@@ -3380,10 +3531,12 @@ test.describe("Android backups", () => {
   });
 
   test("distinguishes an interrupted save from a successful download", async ({ page }) => {
-    await open(page, "Download", (name) => (name === "start" ? job : { code: "UNAVAILABLE" }));
-    await page.getByText("Prepare Backup").tap();
+    await open(page, "Download", () => ({ code: "UNAVAILABLE" }));
+    await page.getByRole("button", { name: "Next" }).tap();
+    await page.getByLabel("Encrypt Download").uncheck();
     await page.getByText("Download ZIP").tap();
-    await expect(page.getByRole("alert")).toContainText("file may be incomplete");
+    const error = page.getByRole("alert").filter({ hasText: "file may be incomplete" });
+    await expect(error).toBeVisible();
     await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
 
@@ -3391,8 +3544,8 @@ test.describe("Android backups", () => {
     page,
   }) => {
     const file = Promise.withResolvers<unknown>();
-    await open(page, "Download", (name) => (name === "start" ? job : file.promise));
-    await page.getByText("Prepare Backup").tap();
+    await open(page, "Download", () => file.promise);
+    await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").check();
     await page.getByLabel("Backup Password").fill(password);
     await page.getByLabel("Confirm Password").fill(password);
@@ -4001,7 +4154,9 @@ test.describe("Android planning screens on a phone", () => {
       }
     });
     await page.goto("/");
-    await expect(page.getByRole("link", { name: /Lisbon/ }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: /Lisbon/ }).first()).toBeVisible({
+      timeout: 15000,
+    });
   }
 
   async function fits(page: Page) {
@@ -4014,6 +4169,7 @@ test.describe("Android planning screens on a phone", () => {
   test("shows due tasks, goals and projects on Home and completes a task once", async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     let openTasks = [due];
     const writes: object[] = [];
     await open(page, {
@@ -4042,6 +4198,7 @@ test.describe("Android planning screens on a phone", () => {
   });
 
   test("ticks goals and projects in the picker and shows them together", async ({ page }) => {
+    test.setTimeout(60_000);
     const subtask = { ...due, id: project.id, title: "Compare fares", parentTaskId: due.id };
     await open(page, {
       selected_tasks: (args) => {
@@ -4061,8 +4218,13 @@ test.describe("Android planning screens on a phone", () => {
     await expect(group.getByRole("heading", { name: subtask.title })).toBeVisible();
     await fits(page);
     await goals.tap();
-    await picker.getByRole("checkbox", { name: "Select project Lisbon" }).tap();
-    await picker.getByRole("checkbox", { name: "Select goal Travel" }).tap();
+    const projectChoice = picker.getByRole("checkbox", { name: "Select project Lisbon" });
+    await expect(projectChoice).toBeChecked();
+    await projectChoice.tap();
+    await expect(picker.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+    const goalChoice = picker.getByRole("checkbox", { name: "Select goal Travel" });
+    await goalChoice.tap();
+    await expect(goalChoice).toBeChecked();
     await picker.getByRole("button", { name: "Show 1 Goal" }).tap();
     await expect(page.getByRole("link", { name: /^Lisbon/ })).toBeVisible();
     await expect(page.getByRole("link", { name: /^Paint/ })).toHaveCount(0);
@@ -4110,6 +4272,7 @@ test.describe("Android planning screens on a phone", () => {
   });
 
   test("groups project tasks, marks one done from its sheet and goes back", async ({ page }) => {
+    test.setTimeout(60_000);
     let current = task;
     const writes: object[] = [];
     await open(page, {

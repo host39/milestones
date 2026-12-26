@@ -3,6 +3,7 @@ import {
   center,
   companion,
   initialRevision,
+  openPlanning,
   projectUrl,
   setup,
   task,
@@ -20,7 +21,7 @@ function lane(page: Page, name: string) {
 
 test("persists anchored moves and keeps manual order scoped to one view", async ({ page }) => {
   const server = await setup(page);
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   await expect(page.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
   const todo = lane(page, "Todo");
   const progress = lane(page, "In Progress");
@@ -54,7 +55,7 @@ test("persists anchored moves and keeps manual order scoped to one view", async 
     },
   ]);
 
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(progress.locator("[data-board-card]").last()).toHaveAttribute(
     "data-board-card",
     task.id
@@ -72,7 +73,7 @@ test("requires a fresh placement when the view and task change after drag starts
   page,
 }) => {
   const server = await setup(page);
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   const start = await center(
     lane(page, "Todo").getByRole("button", { name: task.title, exact: true })
   );
@@ -120,7 +121,7 @@ test("requires a fresh placement when the view and task change after drag starts
 
 test("does not submit a same-slot drop or an escaped gesture", async ({ page }) => {
   const server = await setup(page);
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   const card = lane(page, "Todo").getByRole("button", { name: task.title, exact: true });
   const start = await center(card);
   const target = await center(lane(page, "In Progress").getByRole("heading"));
@@ -144,7 +145,7 @@ test("does not submit a same-slot drop or an escaped gesture", async ({ page }) 
 test("requires the ordered page and view metadata to agree on revision", async ({ page }) => {
   const server = await setup(page);
   server.orderedRevision = "1";
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace");
   await expect(page.getByText(task.title)).toHaveCount(0);
   server.orderedRevision = undefined;
@@ -160,7 +161,7 @@ test.describe("phone Board", () => {
 
   test("opens on tap and moves by holding the card itself", async ({ page, context }) => {
     const server = await setup(page);
-    await page.goto(url);
+    await openPlanning(page, () => page.goto(url));
     const card = lane(page, "Todo").getByRole("button", { name: task.title, exact: true });
     const dialog = page.getByRole("dialog", { name: "Task Details" });
     await card.tap();
@@ -179,15 +180,26 @@ test.describe("phone Board", () => {
       type: "touchMove",
       touchPoints: [{ x: frame.x + frame.width - 12, y: source.y }],
     });
-    await expect(progress.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
     const destination = progress.locator(`[data-board-card="${companion.id}"]`);
-    const target = await destination.boundingBox();
-    if (!target) throw new Error("Missing destination card");
-    await session.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 4 }],
-    });
-    await expect(destination).toHaveAttribute("data-before", "true");
+    await expect
+      .poll(async () => {
+        // The held contact can scroll past the destination before this poll runs.
+        // Steer back toward it and leave the edge as soon as the card is reachable.
+        const target = await destination.boundingBox();
+        if (!target) throw new Error("Missing destination card");
+        const x = target.x + target.width / 2;
+        const left = frame.x + 12;
+        const right = frame.x + frame.width - 12;
+        const point = { x: Math.max(left, Math.min(right, x)), y: target.y + target.height / 4 };
+        await session.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [point],
+        });
+        return x === point.x && (await destination.getAttribute("data-before")) === "true";
+      })
+      .toBe(true);
+    await expect(progress.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    await expect(destination).toBeInViewport({ ratio: 0.9 });
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(progress.getByRole("button", { name: task.title, exact: true })).toBeInViewport();
     await expect(dialog).toHaveCount(0);
@@ -202,7 +214,7 @@ test.describe("phone Board", () => {
   test("touch drags a card and leaves archived boards read-only", async ({ page, context }) => {
     const server = await setup(page);
     const session = await context.newCDPSession(page);
-    await page.goto(url);
+    await openPlanning(page, () => page.goto(url));
     const grip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
     const source = await center(grip);
     const board = page.locator(".board");
@@ -229,7 +241,7 @@ test.describe("phone Board", () => {
     ]);
 
     server.archived = true;
-    await page.reload();
+    await openPlanning(page, () => page.reload());
     await expect(page.getByText("Archived", { exact: true })).toBeVisible();
     await expect(progress.getByText(task.title)).toBeVisible();
     await expect(page.getByRole("button", { name: `Move ${task.title}` })).toHaveCount(0);
@@ -240,7 +252,7 @@ test.describe("phone Board", () => {
 test("sorted Board moves only across lanes using the task revision", async ({ page }) => {
   const server = await setup(page);
   server.sort = [{ field: "title", direction: "asc" }];
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   const progress = lane(page, "In Progress");
   const todoGrip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
   await expect(todoGrip).toBeEnabled();
@@ -292,7 +304,7 @@ test("sorted Board moves only across lanes using the task revision", async ({ pa
 test("a delayed Board move preserves focus when the user moves away", async ({ page }) => {
   const server = await setup(page);
   server.sort = [{ field: "title", direction: "asc" }];
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   const grip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
   await expect(grip).toBeEnabled();
   const refresh = Promise.withResolvers<void>();
@@ -319,7 +331,7 @@ test("a delayed Board move preserves focus when the user moves away", async ({ p
 test("a stale sorted lane change retains the intended status for review", async ({ page }) => {
   const server = await setup(page);
   server.sort = [{ field: "title", direction: "asc" }];
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   const grip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
   await expect(grip).toBeEnabled();
   server.task = { ...server.task, revision: "13" };

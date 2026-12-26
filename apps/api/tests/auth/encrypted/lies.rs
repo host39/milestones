@@ -17,8 +17,26 @@ pub async fn run(pool: &DbPool, statement: &str) {
 pub async fn friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>, Keys); 2] {
     let first = start(lines[0], sessions[0]).await;
     let second = start(lines[1], sessions[1]).await;
-    for (engine, other) in [(&first.0, sessions[1]), (&second.0, sessions[0])] {
-        let id = me(other).id;
+    verify_friends(first, second).await
+}
+
+pub(super) async fn private_friends(
+    lines: [&Line; 2],
+    sessions: [&Value; 2],
+) -> [(Engine<Line>, Keys); 2] {
+    let first = start_private(lines[0], sessions[0]).await;
+    let second = start_private(lines[1], sessions[1]).await;
+    verify_friends(first, second).await
+}
+
+async fn verify_friends(
+    first: (Engine<Line>, Keys),
+    second: (Engine<Line>, Keys),
+) -> [(Engine<Line>, Keys); 2] {
+    for (engine, id) in [
+        (&first.0, second.0.account()),
+        (&second.0, first.0.account()),
+    ] {
         let key = engine.key_of(id).await.expect("key").expect("key");
         let accepted = engine.accept_key(id, &key.code, true).await;
         accepted.expect("accepted");
@@ -90,7 +108,7 @@ pub fn claims(space: Uuid, project: Uuid) -> Lie {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_invalid_invitee_key_leaves_other_work_and_removal_available(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (_viewer, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (_, private) = project(&owner, "Diary", "Secret").await;
@@ -139,10 +157,11 @@ async fn an_invalid_invitee_key_leaves_other_work_and_removal_available(pool: Db
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_known_key_still_needs_confirmation_under_the_requested_name(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
-    let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let [(owner, keys), (friend, _)] =
+        private_friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (_observer, _) = start(&lines[2], &observer).await;
     let (beds, _) = project(&owner, "Beds", "Dig").await;
     share(&owner, beds, "root", &friend).await;
@@ -190,7 +209,7 @@ async fn a_known_key_still_needs_confirmation_under_the_requested_name(pool: DbP
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_server_cannot_let_somebody_in(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
     let [(owner, _), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
@@ -213,8 +232,8 @@ async fn a_server_cannot_let_somebody_in(pool: DbPool) {
     let space = space_of(&pool, diary).await;
     let them = me(&root).id;
     let added = format!(
-        "INSERT INTO sealed_members (accepted_at, space_id, account_id, role, invited_as)
-         VALUES (now(), '{space}', '{them}', 'viewer', 'root')"
+        "INSERT INTO sealed_members (accepted_at, space_id, account_id, role)
+         VALUES (now(), '{space}', '{them}', 'viewer')"
     );
     run(&pool, &added).await;
     owner.sync().await.expect("sync");
@@ -237,7 +256,7 @@ async fn a_server_cannot_let_somebody_in(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_shared_space_cannot_take_what_is_private(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (theirs, _) = project(&friend, "Pond", "Fish").await;
@@ -290,7 +309,7 @@ async fn a_shared_space_cannot_take_what_is_private(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_shared_space_cannot_take_what_another_one_has(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, _), (friend, keys)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (beds, _) = project(&owner, "Beds", "Dig").await;
@@ -328,7 +347,7 @@ async fn a_shared_space_cannot_take_what_another_one_has(pool: DbPool) {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn editors_do_not_add_work_to_a_task_after_it_leaves_their_project(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
-    let (router, user, root) = sessions_with_storage(pool, Some((files, 1 << 20))).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, Some((files, 1 << 20))).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, _), (editor, keys)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (shared, tasks) = project(&owner, "Garden", "Before").await;
@@ -424,7 +443,7 @@ async fn editors_do_not_add_work_to_a_task_after_it_leaves_their_project(pool: D
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
     let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
@@ -473,7 +492,7 @@ async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool)
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_owner_can_retry_a_contact_lookup_or_remove_the_member_during_an_outage(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (diary, private) = project(&owner, "Diary", "Personal").await;
@@ -583,7 +602,7 @@ async fn an_owner_can_retry_a_contact_lookup_or_remove_the_member_during_an_outa
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, _), (member, keys)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (garden, shared) = project(&owner, "Garden", "Before").await;
@@ -701,7 +720,7 @@ async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn another_owner_device_can_complete_a_pending_invitation(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (project, tasks) = project(&owner, "Garden", "Dig").await;
@@ -757,10 +776,28 @@ async fn another_owner_device_can_complete_a_pending_invitation(pool: DbPool) {
     assert_eq!(titles(&member, &tasks).await, ["Dig"]);
 }
 
+pub(super) async fn remove_with_lost_decision_answer(
+    owner: &Engine<Line>,
+    wire: &Line,
+    path: &str,
+) {
+    assert_eq!(
+        wire.lose_decision_answer.replace(Some(owner.account())),
+        None
+    );
+    let reply = try_ask(owner, "DELETE", path, "", Value::Null).await;
+    assert_eq!(
+        wire.lose_decision_answer.get(),
+        None,
+        "no decision was sent"
+    );
+    assert_eq!(reply.code(), Some("OFFLINE"));
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_interrupted_removal_reaches_the_device_that_invited_the_person(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
     let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
@@ -781,15 +818,13 @@ async fn an_interrupted_removal_reaches_the_device_that_invited_the_person(pool:
     let before = sealed_under(&pool, &space).await;
 
     // The second device loses the reply to its private write before it can delete the grant.
-    let network = line(&router, &user, true);
+    let network = line(&router, &user, false);
     let next = Engine::open(network.clone(), me(&user), keys.clone(), None)
         .await
         .expect("opens");
     let person = me(&root).id;
     let path = format!("{PROJECTS}/{project}/members/{person}");
-    network.left.set(Some(0));
-    let reply = try_ask(&next, "DELETE", &path, "", Value::Null).await;
-    assert_eq!(reply.code(), Some("OFFLINE"));
+    remove_with_lost_decision_answer(&next, &network, &path).await;
     drop(next);
 
     // A malformed key for the remaining member pauses new work only in this group.
@@ -866,7 +901,7 @@ async fn an_interrupted_removal_reaches_the_device_that_invited_the_person(pool:
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_interrupted_removal_keeps_the_members_other_project_in_sync(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, owner_keys), (member, member_keys)] =
         friends([&lines[0], &lines[1]], [&user, &root]).await;
@@ -882,14 +917,12 @@ async fn an_interrupted_removal_keeps_the_members_other_project_in_sync(pool: Db
 
     // The second device saves the decision but loses the reply before it can
     // remove the membership. The original owner device finishes the group change.
-    let network = line(&router, &user, true);
+    let network = line(&router, &user, false);
     let phone = Engine::open(network.clone(), me(&user), owner_keys, None)
         .await
         .expect("second owner device");
     let path = format!("{PROJECTS}/{first}/members/{}", me(&root).id);
-    network.left.set(Some(0));
-    let reply = try_ask(&phone, "DELETE", &path, "", Value::Null).await;
-    assert_eq!(reply.code(), Some("OFFLINE"));
+    remove_with_lost_decision_answer(&phone, &network, &path).await;
     drop(phone);
     owner.sync().await.expect("finish the group change");
     assert!(
@@ -952,7 +985,7 @@ async fn restarting_after_a_lost_group_answer_completes_a_removal(pool: DbPool) 
 }
 
 async fn restart_removal(pool: DbPool, lost_answer: bool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
     let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
@@ -1051,7 +1084,7 @@ async fn interrupt_group_removal(owner: &Engine<Line>, wire: &Line, path: &str, 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn refused_sharing_writes_do_not_advance_the_devices_group_state(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (project, tasks) = project(&owner, "Garden", "Before").await;
@@ -1104,7 +1137,7 @@ async fn refused_sharing_writes_do_not_advance_the_devices_group_state(pool: DbP
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_viewer_leaving_only_the_group_does_not_close_the_owners_project(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
     let [(owner, owner_keys), (viewer, viewer_keys)] =
@@ -1194,7 +1227,7 @@ async fn a_viewer_leaving_only_the_group_does_not_close_the_owners_project(pool:
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_replaced_key_makes_no_records(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
     let (owner, lost) = start(&line, &user).await;
     let (beds, _) = project(&owner, "Beds", "Dig").await;
@@ -1260,7 +1293,7 @@ async fn restore(pool: &DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_tab_cannot_overwrite_a_restored_history_before_its_first_pull(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let wire = line(&router, &user, false);
     let (tab, _) = start(&wire, &user).await;
     let (beds, _) = project(&tab, "Beds", "Plant").await;
@@ -1297,9 +1330,102 @@ async fn a_tab_cannot_overwrite_a_restored_history_before_its_first_pull(pool: D
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_missing_shared_file_does_not_block_reopening_after_revocation(pool: DbPool) {
+    let (folder, files) = storage(&pool).await;
+    let (router, user, root) =
+        raw_sessions_with_storage(pool.clone(), Some((files.clone(), 1 << 20))).await;
+    let wire = line(&router, &user, false);
+    let [(owner, _), (editor, _)] = verify_friends(
+        start(&wire, &user).await,
+        start(&line(&router, &root, false), &root).await,
+    )
+    .await;
+    let (_, private) = project(&owner, "Diary", "Secret").await;
+    let (beds, tasks) = project(&owner, "Beds", "Plant").await;
+    share(&owner, beds, "root", &editor).await;
+    let space = space_of(&pool, beds).await;
+    let them = editor.account();
+    assert!(has_key(&pool, space, them).await);
+    assert_eq!(titles(&editor, &tasks).await, ["Plant"]);
+
+    let work = get(&owner, &tasks).await;
+    let task = work["items"][0]["id"].as_str().expect("task ID");
+    let list = format!("{tasks}/{task}/attachments");
+    let added = owner
+        .upload(&list, "notes.txt", "text/plain", b"notes")
+        .await;
+    assert_eq!(added.status, 201);
+    let added: Value = serde_json::from_slice(&added.body).expect("new attachment");
+    let id: Uuid = data(&added, "id").parse().expect("attachment ID");
+    let path = format!("{list}/{id}");
+    assert_eq!(owner.download(&path).await.expect("file").bytes, b"notes");
+
+    // Recover a repository with one missing file. The encrypted attachment metadata is intact.
+    let mut tx = pool.begin().await.expect("storage transaction");
+    let file: Uuid = sqlx::query_scalar(
+        "SELECT file_id FROM sealed_records WHERE space_id=$1 AND kind='attachment' AND id=$2",
+    )
+    .bind(space)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("stored file");
+    sqlx::query("UPDATE sealed_records SET file_id=NULL WHERE file_id=$1")
+        .bind(file)
+        .execute(&mut *tx)
+        .await
+        .expect("remove missing file reference");
+    sqlx::query("DELETE FROM sealed_files WHERE id=$1")
+        .bind(file)
+        .execute(&mut *tx)
+        .await
+        .expect("remove missing file from storage catalog");
+    tx.commit().await.expect("restore storage catalog");
+    files
+        .reconcile()
+        .await
+        .expect("reconcile disposable storage");
+    assert!(!folder.join(format!("{}.{file}", owner.account())).exists());
+
+    let member = format!("{PROJECTS}/{beds}/members/{them}");
+    ask(&owner, "DELETE", &member, "", Value::Null).await;
+    assert!(!has_key(&pool, space, them).await);
+    editor.sync().await.expect("editor sees revoked access");
+    let denied = try_ask(&editor, "GET", &tasks, "", Value::Null).await;
+    assert_eq!(denied.status, 404);
+
+    let (fresh, _) = start(&line(&router, &user, false), &user).await;
+    assert_eq!(titles(&fresh, &private).await, ["Secret"]);
+    assert_eq!(titles(&fresh, &tasks).await, ["Plant"]);
+    assert_eq!(get(&fresh, &list).await["items"][0]["id"], id.to_string());
+    assert!(fresh.key_renewal_pending().await);
+    assert!(
+        fresh
+            .problems()
+            .await
+            .iter()
+            .any(|issue| issue.code == "UNFINISHED")
+    );
+    create(&fresh, PROJECTS, json!({"title":"Next"})).await;
+    assert_eq!(titles(&fresh, &private).await, ["Secret"]);
+    ask(&fresh, "DELETE", &path, "1", Value::Null).await;
+    fresh.sync().await.expect("finish renewal after repair");
+    assert_eq!(get(&fresh, &list).await["total"], 0);
+    assert!(!fresh.key_renewal_pending().await);
+    assert!(
+        !fresh
+            .problems()
+            .await
+            .iter()
+            .any(|issue| issue.code == "UNFINISHED")
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
-    let (router, user, _) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
     let wire = line(&router, &user, false);
     let (engine, keys) = start(&wire, &user).await;
     let account = me(&user).id;
@@ -1386,7 +1512,11 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
         assert!(problems.iter().any(
             |issue| issue.code == "FILE_MISSING" && issue.title.as_deref() == Some("lost.txt")
         ));
-        assert_eq!(code(device.disable().await), "RECOVERY_PENDING");
+        let (replacement, slots) = new_vault();
+        assert_eq!(
+            code(device.replace_key(replacement, slots).await),
+            "RECOVERY_PENDING"
+        );
     }
     assert_eq!(wire.kept(account).await, before);
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
@@ -1438,7 +1568,8 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_restored_shared_project_names_all_missing_files_across_syncs(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
-    let (router, user, root) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
+    let (router, user, root) =
+        raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(phone, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (id, tasks) = project(&phone, "Beds", "Plant").await;
@@ -1553,7 +1684,7 @@ async fn a_restored_shared_project_names_all_missing_files_across_syncs(pool: Db
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_restored_server_gets_back_what_it_lost(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
     let (engine, keys) = start(&line, &user).await;
     let (beds, tasks) = project(&engine, "Beds", "Dig").await;
@@ -1611,7 +1742,7 @@ async fn a_restored_server_gets_back_what_it_lost(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_passed(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let wire = line(&router, &user, false);
     let (phone, keys) = start(&wire, &user).await;
     let (beds, tasks) = project(&phone, "Beds", "Dig").await;
@@ -1705,7 +1836,7 @@ async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_pass
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let wire = line(&router, &user, false);
     let (phone, keys) = start(&wire, &user).await;
     back_up(&pool).await;
@@ -1731,13 +1862,17 @@ async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: Db
     phone.sync().await.expect("second restore");
     assert_eq!(titles(&phone, PROJECTS).await, ["New work"]);
     assert_eq!(wire.kept(me(&user).id).await, old);
-    assert_eq!(code(phone.disable().await), "RECOVERY_PENDING");
+    let (replacement, slots) = new_vault();
+    assert_eq!(
+        code(phone.replace_key(replacement, slots).await),
+        "RECOVERY_PENDING"
+    );
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_restored_viewer_keeps_the_earlier_shared_copy_without_replaying_edits(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(phone, owner_keys), (member, member_keys)] =
         friends([&lines[0], &lines[1]], [&user, &root]).await;
@@ -1833,10 +1968,10 @@ async fn a_restored_viewer_keeps_the_earlier_shared_copy_without_replaying_edits
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn renewing_the_owner_key_after_a_restore_keeps_both_earlier_shared_copies(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(phone, owner_keys), (member, member_keys)] =
-        friends([&lines[0], &lines[1]], [&user, &root]).await;
+        private_friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (id, tasks) = project(&phone, "Garden", "Prepare").await;
     share(&phone, id, "root", &member).await;
     let space = space_of(&pool, id).await;
@@ -1936,7 +2071,7 @@ async fn renewing_the_owner_key_after_a_restore_keeps_both_earlier_shared_copies
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, _), (editor, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (beds, tasks) = project(&owner, "Beds", "Dig").await;
@@ -1948,13 +2083,22 @@ async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: Db
     let shared = space_of(&pool, beds).await;
     let kept = lines[0].kept(shared).await;
     assert!(!kept.is_empty());
+    let earlier_guest = lines[1].kept(shared).await;
+    assert!(!earlier_guest.is_empty());
     restore(&pool).await;
     run(&pool, "DELETE FROM sealed_spaces WHERE id NOT IN (SELECT id FROM old_spaces);
         UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
     owner.sync().await.expect("owner sees restore");
     editor.sync().await.expect("member sees restore");
     assert_eq!(lines[0].kept(shared).await, kept);
-    assert!(lines[1].kept(shared).await.is_empty());
+    assert_eq!(lines[1].kept(shared).await, earlier_guest);
+    assert!(
+        editor
+            .problems()
+            .await
+            .iter()
+            .any(|issue| issue.code == "WENT_BACK")
+    );
     assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
     assert_eq!(
         try_ask(&editor, "GET", &tasks, "", Value::Null)
@@ -1973,10 +2117,19 @@ async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: Db
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_older_circle_of_people_is_refused(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    const SHARING: &str = "/api/auth/sharing";
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
-    let (owner, keys) = start(&lines[0], &user).await;
-    back_up(&pool).await;
+    let client = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let missing = client.get(SHARING).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.body["code"], "VAULT_MISSING");
+    let (owner, keys) = start_private(&lines[0], &user).await;
+    let older = client.get(SHARING).await;
+    assert_eq!(older.status, StatusCode::OK);
     start(&lines[1], &root).await;
     let key = owner.key_of(me(&root).id).await.expect("key").expect("key");
     let accepted = owner.accept_key(me(&root).id, &key.code, true).await;
@@ -1986,39 +2139,41 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
     let open = |seen| Engine::open(lines[0].clone(), me(&user), keys.clone(), seen);
     open(Some(seen.clone())).await.expect("opens");
 
-    let id = account(&user);
-    let older = format!(
-        "DELETE FROM auth.sharing_keys WHERE user_id='{id}';
-         INSERT INTO auth.sharing_keys SELECT * FROM old_sharing WHERE user_id='{id}'"
-    );
-    run(&pool, &older).await;
+    // Replay the provider's actual older and missing answers without changing
+    // either account or letting the device re-create a missing identity.
+    let replay = |answer: crate::Reply| {
+        lines[0].impostor.replace(Some(Rc::new(move |call| {
+            (call.method == "GET" && call.path == SHARING)
+                .then(|| reply(answer.status.as_u16(), &answer.body))
+        })));
+    };
+    replay(older);
     let refused = open(Some(seen.clone())).await.err().expect("refused");
     assert!(matches!(refused, Fault::Vault(VaultError::Rollback)));
-
-    // Neither is a server that has none any more.
-    let missing = format!(
-        "CREATE TABLE kept_sharing AS TABLE auth.sharing_keys;
-         DELETE FROM auth.sharing_keys WHERE user_id='{id}'"
-    );
-    run(&pool, &missing).await;
+    replay(missing);
     let refused = open(Some(seen.clone())).await.err().expect("refused");
-    assert!(matches!(refused, Fault::Vault(VaultError::Rollback)));
-    let back = "INSERT INTO auth.sharing_keys SELECT * FROM kept_sharing ON CONFLICT DO NOTHING";
-    run(&pool, back).await;
+    assert!(
+        matches!(refused, Fault::Refused(reply) if reply.status == 404 && reply.code() == Some("VAULT_MISSING"))
+    );
+    lines[0].impostor.replace(None);
+    open(Some(seen.clone()))
+        .await
+        .expect("current circle still opens");
 
-    // Encryption that was turned off and on again elsewhere starts over.
-    let other = Engine::open(lines[0].clone(), me(&user), keys.clone(), None).await;
-    other.expect("opens").disable().await.expect("off");
+    // A confirmed start-over invalidates an older circle and its remembered key.
+    Engine::start_over(&lines[0], &keys.kid().to_string())
+        .await
+        .expect("start over");
     let (owner, lost) = start(&lines[0], &user).await;
     let again = Engine::open(lines[0].clone(), me(&user), lost.clone(), Some(seen)).await;
-    again.expect("opens");
+    assert_eq!(code(again), "ENCRYPTION_STARTED_OVER");
 
     // Whoever has a key that was replaced since could make a sharing key and people of their own.
     let seen = owner.seen().await;
     let (next, slots) = new_vault();
     let replaced = owner.replace_key(next.clone(), slots).await;
     replaced.expect("new key");
-    let forged = Identity::generate(&mut OsRandom, id)
+    let forged = Identity::generate(&mut OsRandom, account(&user))
         .and_then(|identity| identity.save(&mut OsRandom, &lost, &Trust::new(), 99))
         .expect("a sharing key");
     let forged = json!(forged);
@@ -2059,9 +2214,10 @@ pub fn reply(status: u16, body: &Value) -> Reply {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
-    let [(owner, found), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let [(owner, _), (member, _)] = private_friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let found = owner.keys().await;
     let (garden, tasks) = project(&owner, "Garden", "Dig").await;
     share(&owner, garden, "root", &member).await;
     let space = space_of(&pool, garden).await;
@@ -2077,9 +2233,16 @@ async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     let stored = client.get("/api/auth/sharing").await.body["data"].clone();
     let stored: Sharing = serde_json::from_value(stored).expect("sharing state");
     let (us, id) = (account(&user), space.to_string());
-    let (identity, trust) = stored.open(&found, us, 0).expect("the found keys");
+    let (identity, trust) = stored
+        .open(&found, us, 0, Access::OnlyMyDevices)
+        .expect("the found keys");
     let before = identity
-        .open_group(&mut trust.clone(), &id, &group().await)
+        .open_group(
+            &mut trust.clone(),
+            &id,
+            &group().await,
+            Access::OnlyMyDevices,
+        )
         .expect("they open the project");
 
     let (keys, slots) = new_vault();
@@ -2092,7 +2255,7 @@ async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     let state = group().await;
     assert!(
         identity
-            .open_group(&mut trust.clone(), &id, &state)
+            .open_group(&mut trust.clone(), &id, &state, Access::OnlyMyDevices)
             .is_err()
     );
     let sealed: String =
@@ -2129,69 +2292,46 @@ async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     }
 }
 
-/// The server refuses the end of encryption, keeps the signed statement and shows it later.
+/// A server's missing vault and contradictory status never reopen planning in plaintext.
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_refused_end_shown_later_gets_nothing_readable(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool, None).await;
+async fn a_disappearing_vault_exposes_no_plaintext(pool: DbPool) {
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
     let device = line(&router, &user, false);
     let (owner, keys) = start(&device, &user).await;
     let (diary, tasks) = project(&owner, "Diary", "Secret").await;
-
-    // The device asks first, so a server that says no gets no statement and no plaintext.
+    let seen = owner.seen().await;
     let asked = Rc::new(RefCell::new(Vec::new()));
     let calls = Rc::clone(&asked);
     device.impostor.replace(Some(Rc::new(move |call: &Call| {
         calls
             .borrow_mut()
             .push((call.method.clone(), call.path.clone()));
-        let is_check = call.method == "GET" && call.path == "/api/auth/vault/disable";
-        is_check.then(|| reply(409, &json!({"code":"SHARING_ACTIVE","error":"No."})))
-    })));
-    assert_eq!(code(owner.disable().await), "SHARING_ACTIVE");
-    assert!(asked.borrow().iter().all(|(method, _)| method == "GET"));
-    device.impostor.replace(None);
-    assert_eq!(titles(&owner, &tasks).await, ["Secret"]);
-
-    // A statement from an attempt that the server refused, and no vault any more.
-    let seen = owner.seen().await;
-    let kid = keys.kid().to_string();
-    let client = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let header = client.get("/api/auth/vault").await.body["data"].clone();
-    let header = serde_json::from_value(header).expect("header");
-    let end = json!(keys.disable(&header, None).expect("statement"));
-    let retired = json!({"items":[{"kid":kid,"epoch":end["epoch"],"seal":end["retiredSeal"],
-        "retiredAt":"2026-12-01T00:00:00Z"}],"total":1});
-    asked.borrow_mut().clear();
-    let calls = Rc::clone(&asked);
-    device.impostor.replace(Some(Rc::new(move |call: &Call| {
-        calls
-            .borrow_mut()
-            .push((call.method.clone(), call.path.clone()));
         match call.path.split('?').next().unwrap_or_default() {
-            "/api/auth/vault" => Some(reply(404, &json!({"code":"ENTITY_NOT_FOUND"}))),
-            "/api/auth/vault/retired" => Some(reply(200, &retired)),
+            "/api/auth/vault" => Some(reply(404, &json!({"code":"VAULT_MISSING"}))),
+            "/api/auth/vault/retired" => Some(reply(200, &json!({"total":0,"items":[]}))),
+            "/api/v1/sealed" => Some(reply(
+                200,
+                &json!({"data":{"available":true,"encrypted":false}}),
+            )),
             _ => None,
         }
     })));
     for seen in [Some(seen), None] {
         let opened = Engine::open(device.clone(), me(&user), keys.clone(), seen).await;
-        assert_eq!(code(opened), "ENCRYPTION_OFF");
+        assert_eq!(code(opened), "ENCRYPTION_UNPROVEN");
     }
     let path = format!("{PROJECTS}/{diary}");
     let edit = json!({"title":"Readable"});
-    let _ = try_ask(&owner, "PATCH", &path, "2", edit).await;
+    let refused = try_ask(&owner, "PATCH", &path, "2", edit).await;
+    assert!(!refused.is_success());
     let _ = owner.sync().await;
-    for (method, path) in asked.borrow().iter() {
-        let is_read = method == "GET" || path == "/api/v1/sealed/changes";
-        assert!(is_read, "{method} {path}");
-    }
+    assert!(asked.borrow().iter().all(|(method, _)| method == "GET"));
 
-    // The person says no: the key still opens everything once the server shows the vault again.
     device.impostor.replace(None);
-    let kept = Engine::open(device.clone(), me(&user), keys, None).await;
-    assert_eq!(titles(&kept.expect("opens"), &tasks).await, ["Secret"]);
+    let reopened = Engine::open(device.clone(), me(&user), keys, None)
+        .await
+        .expect("opens");
+    assert_eq!(titles(&reopened, &tasks).await, ["Secret"]);
+    assert_eq!(data(&get(&reopened, &path).await, "title"), "Diary");
 }

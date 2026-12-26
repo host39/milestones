@@ -7,23 +7,23 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, Method, Request, Uri};
 use futures_util::lock::{Mutex, MutexGuard};
-use jiff::Timestamp;
-use milestones_contracts::{EncryptionDto, SharedKindDto};
+use milestones_contracts::SharedKindDto;
 use milestones_device::{ObservedOptions, Store, planning};
 use milestones_middleware::{Caller, People};
 use milestones_planning::Planning;
 use milestones_planning::sharing::SavedNames;
-use rsauth::vault::{Changes, Header, Keys, SlotKind};
+use rsauth::vault::{Access, Changes, Header, Keys, RetiredKey, SlotKind};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, KeyCheck, Seen, VAULT, read_header, unlock};
+use crate::keys::{Circle, KeyCheck, Ring, Seen, VAULT};
 use crate::problem::Problem;
 use crate::server::{Api, Call, Payload, Reply, Server};
 use crate::share::Action;
 use crate::state::State;
-use crate::sync::{SEALED, Upload};
+use crate::sync::Upload;
+use crate::vault;
 
 /// How often a change is repeated when other devices are faster.
 const ATTEMPTS: usize = 4;
@@ -41,58 +41,158 @@ pub struct Engine<S> {
     pub(crate) server: S,
     pub(crate) store: Store,
     pub(crate) services: Planning,
-    router: Router,
+    router: Option<Router>,
     account: Uuid,
     /// Held while something changes, so changes leave one after the other.
     state: Mutex<State>,
 }
 
 impl<S: Server> Engine<S> {
-    /// Opens the vault of the account with `keys` and reads its records. `seen` is the last
-    /// [`Engine::seen`] of this device.
-    ///
-    /// When turning encryption on was interrupted, [`Engine::is_encrypted`] answers `false`:
-    /// continue with [`Engine::enable`] or [`Engine::disable`].
+    /// Opens an account with an explicitly unlocked or kept key.
     pub async fn open(server: S, me: Me, keys: Keys, seen: Option<Seen>) -> Result<Self, Fault> {
+        Self::open_planning(server, me, keys, seen)
+            .await
+            .map(Self::with_http)
+    }
+
+    /// Silently creates or opens a default vault. Private vaults require an unlocked key.
+    pub async fn connect(
+        server: S,
+        me: Me,
+        keys: Option<Keys>,
+        seen: Option<Seen>,
+    ) -> Result<Self, Fault> {
+        Self::connect_planning(server, me, keys, seen)
+            .await
+            .map(Self::with_http)
+    }
+
+    /// Opens the checked key for a caller that uses the planning services directly.
+    pub async fn open_planning(
+        server: S,
+        me: Me,
+        keys: Keys,
+        seen: Option<Seen>,
+    ) -> Result<Self, Fault> {
+        let mut seen = seen.unwrap_or_default();
+        let (header, retired) = vault::read(&Api(&server)).await?;
+        let memory = vault::ready(&keys, &seen.memory, header.as_ref(), &retired)?;
+        seen.checked_vault(memory, &keys);
+        Self::start(server, me, keys, seen, retired, true).await
+    }
+
+    /// Connects a caller that uses the planning services directly.
+    pub async fn connect_planning(
+        server: S,
+        me: Me,
+        keys: Option<Keys>,
+        seen: Option<Seen>,
+    ) -> Result<Self, Fault> {
+        let mut seen = seen.unwrap_or_default();
+        let (keys, memory, retired) =
+            vault::connect(&Api(&server), me.id, keys, &seen.memory).await?;
+        seen.checked_vault(memory, &keys);
+        Self::start(server, me, keys, seen, retired, true).await
+    }
+
+    /// Reopens an explicitly reviewed older private vault. This is separate from ordinary
+    /// unlock and never requests a server-held key.
+    pub async fn review_private_restore(
+        server: S,
+        me: Me,
+        keys: Keys,
+        mut seen: Seen,
+        reviewed: &Header,
+    ) -> Result<Self, Fault> {
+        let (header, retired) = vault::read(&Api(&server)).await?;
+        seen.memory = vault::review_private_header(&keys, &seen.memory, reviewed, header.as_ref())?;
+        // The confirmed installation also restores its own sharing revision. Only
+        // this review may rebase it. Circle::open verifies the restored sharing
+        // state with the reviewed key and remembers its revision for later opens.
+        seen.sharing = None;
+        seen.restored_at = Some(milestones_core::clock::identifier().to_string());
+        Self::start(server, me, keys, seen, retired, true)
+            .await
+            .map(Self::with_http)
+    }
+
+    /// Builds the same planning engine for one authorized server job, without taking any of a
+    /// device's pending actions, running housekeeping, or asking for a server key over HTTP.
+    pub async fn open_hosted(server: S, me: Me, keys: Keys) -> Result<Self, Fault> {
+        let (header, retired) = vault::read(&Api(&server)).await?;
+        let memory = vault::ready(&keys, &Default::default(), header.as_ref(), &retired)?;
+        if memory.access() != Some(Access::Server) {
+            return Err(rsauth::vault::VaultError::OnlyMyDevices.into());
+        }
+        let seen = Seen {
+            memory,
+            ..Seen::default()
+        };
+        Self::start(server, me, keys, seen, retired, false).await
+    }
+
+    async fn start(
+        server: S,
+        me: Me,
+        keys: Keys,
+        seen: Seen,
+        retired: Vec<RetiredKey>,
+        device: bool,
+    ) -> Result<Self, Fault> {
         let api = Api(&server);
-        let seen = seen.unwrap_or_default();
-        let (mut ring, header) = unlock(&api, keys, Some(seen.epoch)).await?;
-        server.bind_cache(ring.origin());
-        let settled = seen.settled.filter(|kid| *kid == header.kid);
+        let mut ring = Ring::new(keys, &retired)?;
+        let identity = match &seen.restored_at {
+            Some(review) => format!("{}.restored.{review}", ring.origin()),
+            None => ring.origin().to_owned(),
+        };
+        let access = seen.memory.access().ok_or_else(vault::locked)?;
+        let settled = seen
+            .settled
+            .filter(|kid| *kid == ring.current.kid().to_string());
+        let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref(), access).await?;
+        server.bind_cache(&identity);
         if settled.is_some() {
             ring.retire();
         }
-        let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref()).await?;
         let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
-        let (router, _) = milestones_planning::router()
-            .with_state::<()>(services.clone())
-            .split_for_parts();
-        // As much as the server takes in one planning request.
-        let router = router.layer(DefaultBodyLimit::max(64 * 1024));
-        let mut state = State::new(me.id, ring, header.epoch, circle);
+        let mut state = State::new(me.id, ring, seen.memory, circle);
         state.settled = settled;
+        state.restored_at = seen.restored_at;
         state.name = me.name;
         state.username = me.username;
         let engine = Self {
             store,
             services,
-            router,
+            router: None,
             account: me.id,
             state: Mutex::new(state),
             server,
         };
-        if engine.is_encrypted().await? {
+        engine.server.remember(&engine.seen().await).await?;
+        if device {
             engine.start_up().await?;
+        } else {
+            let mut state = engine.lock().await;
+            state.pull(&engine.api(), &engine.store).await?;
         }
         Ok(engine)
+    }
+
+    fn with_http(mut self) -> Self {
+        let (router, _) = milestones_planning::router()
+            .with_state::<()>(self.services.clone())
+            .split_for_parts();
+        self.router = Some(router.layer(DefaultBodyLimit::max(64 * 1024)));
+        self
     }
 
     pub(crate) fn api(&self) -> Api<'_, S> {
         Api(&self.server)
     }
 
-    pub(crate) fn account(&self) -> Uuid {
+    /// The signed-in account that owns this engine.
+    pub fn account(&self) -> Uuid {
         self.account
     }
 
@@ -100,9 +200,9 @@ impl<S: Server> Engine<S> {
         self.state.lock().await
     }
 
-    pub async fn is_encrypted(&self) -> Result<bool, Fault> {
-        let answer: EncryptionDto = self.api().get(SEALED).await?;
-        Ok(answer.encrypted)
+    /// The unlocked data key, for the platform's secret store.
+    pub async fn keys(&self) -> Keys {
+        self.lock().await.ring.current.clone()
     }
 
     /// Keep this after every synchronization and pass it to the next [`Engine::open`].
@@ -114,9 +214,25 @@ impl<S: Server> Engine<S> {
     pub(crate) async fn start_up(&self) -> Result<(), Fault> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
+        match self.upkeep(&mut state).await {
+            Err(fault) if fault.is_refusal() => {
+                tracing::warn!(code = fault.code(), "client.upkeep.refused");
+                self.update(&mut state).await?;
+            }
+            result => result?,
+        }
         state.reseal(&self.api(), &self.store).await?;
-        let upkeep = self.commit_in(&mut state, Upload::Action, async |state| {
-            // Daily upkeep writes project records. Recheck paused projects on every retry.
+        self.server.remember(&state.seen()).await
+    }
+
+    /// Runs scheduled iterations and progress sampling through the same encrypted write path.
+    pub async fn maintain(&self) -> Result<(), Fault> {
+        let mut state = self.lock().await;
+        self.upkeep(&mut state).await
+    }
+
+    async fn upkeep(&self, state: &mut State) -> Result<(), Fault> {
+        self.commit_in(state, Upload::Action, async |state| {
             let paused = state
                 .spaces
                 .values()
@@ -127,15 +243,10 @@ impl<S: Server> Engine<S> {
                 .collect();
             Ok(self
                 .store
-                .catch_up(self.account, Timestamp::now(), &paused)?)
-        });
-        match upkeep.await {
-            Err(fault) if fault.is_refusal() => {
-                tracing::warn!(code = fault.code(), "client.upkeep.refused");
-                self.update(&mut state).await
-            }
-            result => result.map(drop),
-        }
+                .catch_up(self.account, milestones_core::clock::now(), &paused)?)
+        })
+        .await
+        .map(drop)
     }
 
     /// Reads what other devices and people changed.
@@ -143,7 +254,9 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         state.strangers.clear();
         state.left.clear();
-        self.update(&mut state).await
+        self.update(&mut state).await?;
+        state.reseal(&self.api(), &self.store).await?;
+        self.server.remember(&state.seen()).await
     }
 
     /// Pulls, and does the part of the owner until nothing is left to do.
@@ -161,7 +274,7 @@ impl<S: Server> Engine<S> {
                 }
             }
         }
-        Ok(())
+        self.server.remember(&state.seen()).await
     }
 
     async fn update_once(
@@ -170,8 +283,12 @@ impl<S: Server> Engine<S> {
         observed: &ObservedOptions,
     ) -> Result<bool, Fault> {
         let api = self.api();
+        state.require_current_key(&api).await?;
         state.refresh_keys(&api).await?;
         state.pull(&api, &self.store).await?;
+        if self.server.hosted() {
+            return Ok(false);
+        }
         state.finish_removals(&api, &self.store).await?;
         state.send_again(&api, &self.store).await?;
         if state.settle(&api, &self.store).await? {
@@ -207,12 +324,14 @@ impl<S: Server> Engine<S> {
     pub(crate) async fn commit_in<T>(
         &self,
         state: &mut State,
-        upload: Upload,
+        upload: Upload<'_>,
         change: impl AsyncFn(&State) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         for attempt in 1.. {
             if state.behind {
                 self.update(state).await?;
+            } else {
+                state.require_current_key(&self.api()).await?;
             }
             let result = match change(state).await {
                 Ok(done) => state
@@ -347,6 +466,8 @@ impl<S: Server> Engine<S> {
         for attempt in 1.. {
             if state.behind {
                 self.update(state).await?;
+            } else {
+                state.require_current_key(&self.api()).await?;
             }
             match state.act(&self.api(), &self.store, sharing, action).await {
                 Ok(()) => break,
@@ -390,7 +511,10 @@ impl<S: Server> Engine<S> {
         if let Some(saved) = saved {
             request.extensions_mut().insert(saved);
         }
-        let Ok(response) = self.router.clone().oneshot(request).await;
+        let router = self.router.clone().ok_or_else(|| {
+            Fault::Answer("This engine was opened without the planning HTTP routes".to_owned())
+        })?;
+        let Ok(response) = router.oneshot(request).await;
         Ok(Reply::read(response).await)
     }
 
@@ -407,8 +531,7 @@ impl<S: Server> Engine<S> {
             ))
             .chain(state.missing_files(&self.store))
             .chain(
-                state
-                    .went_back
+                (state.went_back || state.restored_at.is_some())
                     .then(|| Problem::went_back(state.private_fork().map(|_| self.account))),
             )
             .chain(state.closed.iter().cloned())
@@ -429,6 +552,7 @@ impl<S: Server> Engine<S> {
     /// compared it with the other person.
     pub async fn accept_key(&self, account: Uuid, code: &str, verified: bool) -> Result<(), Fault> {
         let mut state = self.lock().await;
+        state.require_current_key(&self.api()).await?;
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
@@ -448,6 +572,7 @@ impl<S: Server> Engine<S> {
         verified: bool,
     ) -> Result<(), Fault> {
         let mut state = self.lock().await;
+        state.require_current_key(&self.api()).await?;
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
@@ -465,10 +590,7 @@ impl<S: Server> Engine<S> {
     }
 
     pub(crate) async fn read_vault(&self, state: &mut State) -> Result<Header, Fault> {
-        let header = read_header(&self.api()).await?;
-        state.ring.current.verify(&header, Some(state.epoch))?;
-        state.epoch = header.epoch;
-        Ok(header)
+        state.require_current_key(&self.api()).await
     }
 
     /// Adds, replaces or removes ways to unlock. A recovery key always stays.
@@ -479,18 +601,19 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         let header = self.read_vault(&mut state).await?;
         let keys = state.ring.current.clone();
-        let changes = change(keys.change(&header, Some(state.epoch)), &keys)?;
+        let changes = change(keys.change(&header, state.memory.seen()), &keys)?;
         let (request, header) = changes.finish()?;
-        require_recovery(
-            &header
-                .slots
-                .iter()
-                .map(|slot| slot.kind)
-                .collect::<Vec<_>>(),
-        )?;
+        if header.access() == Access::OnlyMyDevices {
+            require_recovery(
+                &header
+                    .slots
+                    .iter()
+                    .map(|slot| slot.kind)
+                    .collect::<Vec<_>>(),
+            )?;
+        }
         self.api().send("PATCH", VAULT, &request).await?;
-        state.epoch = header.epoch;
-        Ok(header)
+        self.read_vault(&mut state).await
     }
 }
 

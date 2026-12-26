@@ -4,24 +4,35 @@ use super::*;
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn only_private_staging_before_enable_can_omit_history(pool: DbPool) {
+async fn file_staging_requires_the_current_private_history(pool: DbPool) {
     let (folder, storage) = storage(&pool).await;
-    let (router, user, _) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let owner = Device::new(&router, &user).await;
     let path = format!("{SEALED}/spaces/{}/files", owner.account);
+    let observed = owner.observed(&path).await;
     let bytes = seal_file(&Keys::generate(&mut OsRandom), ID, SECRET.as_bytes());
-    owner.upload(&path, &bytes).await;
-    owner.turn_on().await;
-    let plain = owner.observed(&format!("{SEALED}/plain-files")).await;
+    assert_eq!(
+        send_file(&owner.client, &path, &bytes).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    owner.upload(&observed, &bytes).await;
     sqlx::query("UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq")
         .execute(&pool).await.expect("restore");
     let before = files(&folder);
-    for (url, body) in [(&path, bytes.as_slice()), (&plain, SECRET.as_bytes())] {
-        conflict(
-            &send_file(&owner.client, url, body).await,
-            "SEALED_HISTORY_CHANGED",
-        );
-    }
+    conflict(
+        &send_file(&owner.client, &observed, &bytes).await,
+        "SEALED_HISTORY_CHANGED",
+    );
+    assert_eq!(
+        send_file(
+            &owner.client,
+            &format!("{SEALED}/plain-files"),
+            SECRET.as_bytes()
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(files(&folder), before);
     std::fs::remove_dir_all(folder).expect("clean up");
 }
@@ -29,11 +40,9 @@ async fn only_private_staging_before_enable_can_omit_history(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn stale_membership_actions_leave_the_restored_invitation_untouched(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = raw_sessions(pool.clone()).await;
     let mut owner = Device::new(&router, &user).await;
     let recipient = Device::new(&router, &root).await;
-    owner.turn_on().await;
-    recipient.turn_on().await;
     let space = new_id(&mut OsRandom);
     owner.seat(None, &space, &[]).await;
     let target = json!({"accountHistory":owner.history().await,

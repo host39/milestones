@@ -1,3 +1,5 @@
+#[path = "mcp/authorization.rs"]
+mod authorization;
 #[path = "mcp/undo.rs"]
 mod undo;
 
@@ -10,7 +12,6 @@ use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use milestones_core::BoxError;
-use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::repositories::PgMcpRepository;
 use milestones_database::{DbPool, operations::migrate};
 use rsauth::opaque::generate_setup;
@@ -18,13 +19,23 @@ use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::{AuthConfig, EncryptionConfig, RsAuth, Signups};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::backups::{export, preview, run_export};
+use crate::encrypted::{line, me, start};
 use crate::resources::Client;
 use crate::sealed::storage;
-use crate::{Reply, app_with_storage, config, data, read, register, request, send, unauthorized};
+use crate::{Reply, config, data, read, register, request, send, unauthorized};
+use milestones_client::{BackupChoice, Engine};
+
+pub(crate) fn app_with_storage(
+    pool: DbPool,
+    auth: &RsAuth,
+    storage: Option<(std::sync::Arc<milestones_api::LocalAttachments>, u64)>,
+    config: milestones_api::AppConfig,
+) -> Router {
+    let app = crate::app_with_storage(pool.clone(), auth, storage, config);
+    crate::device::over(pool, auth, app)
+}
 
 pub(crate) const MCP: &str = "/mcp";
 const VERSION: &str = "2025-11-25";
@@ -217,6 +228,10 @@ pub(crate) async fn call(
 pub(crate) async fn tokens(pool: &DbPool, setup: &str, enabled: bool) -> RsAuth {
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(crate::SERVER)
         .setup_token(setup)
         .opaque_setup(generate_setup())
@@ -473,7 +488,14 @@ async fn mcp_changes_follow_connection_limits_and_are_recorded(pool: DbPool) {
     let unknown = rpc(&app, Some(token), MCP, unknown, &[]).await;
     assert_eq!(unknown.body["error"]["code"], -32002);
 
-    let logs = PgMcpRepository::new(pool.clone());
+    let logs = PgMcpRepository::new(
+        pool.clone(),
+        rsauth::sealer(
+            &rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test key"),
+            "milestones",
+        ),
+    );
     assert_eq!(logs.purge(1).await.unwrap(), 0);
     sqlx::query("UPDATE mcp_actions SET occurred_at = occurred_at - interval '2 days'")
         .execute(&pool)
@@ -630,7 +652,8 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(
         config(),
     );
     let root = register(&app, "root", Some(setup.expose())).await;
-    let owner = crate::sharing::account(&root).parse()?;
+    let wire = line(&app, &root, false);
+    let (device, _) = start(&wire, &root).await;
     let user = register(&app, "gardener", None).await;
     let stranger = Client {
         router: &app,
@@ -713,14 +736,20 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(
     let again = root.write("POST", &path, None, json!({})).await;
     assert_eq!(again.body["code"], "CANNOT_UNDO");
 
-    let archive = export(&pool, &files, &root, json!({})).await?;
-    let preview = preview(&root, &archive).await;
-    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
-    for collection in ["projects", "tasks", "attachments"] {
-        assert_eq!(preview.body["data"][collection], 1);
-    }
-    let (_, plan) = milestones_backup::merge::plan(Cursor::new(archive), owner, |_, _| Ok(None))
-        .expect("published MCP changes should pass restore validation");
+    device.sync().await?;
+    let choice = BackupChoice {
+        projects: None,
+        include_attachments: true,
+    };
+    let archive = device.back_up(&choice, None).await?;
+    let preview = device.preview_backup(archive.clone(), None).await?;
+    assert_eq!(
+        (preview.projects, preview.tasks, preview.attachments),
+        (1, 1, 1)
+    );
+    let (_, plan) =
+        milestones_backup::merge::plan(Cursor::new(archive), device.account(), |_, _| Ok(None))
+            .expect("published MCP changes should pass restore validation");
     assert_eq!(plan.data().projects[0].fields().title, "Launch");
     assert_eq!(plan.data().work[0].1.fields().title, "Notes");
     assert_eq!(plan.data().attachments[0].1.byte_size(), text.len() as u64);
@@ -748,30 +777,80 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn encrypted_accounts_keep_no_undo_content(pool: DbPool) {
-    let (router, session, _) = crate::resources::sessions(pool.clone()).await;
-    let device = crate::sealed::Device::new(&router, &session).await;
-    device.turn_on().await;
-    let owner = crate::sharing::account(&session).parse().expect("account");
-    let access = McpService::new(std::sync::Arc::new(PgMcpRepository::new(pool.clone())));
-    let id = access
-        .start_action(owner, Uuid::now_v7(), "update_task", None)
+async fn private_accounts_refuse_hosted_changes_and_undo(pool: DbPool) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let app = crate::app(pool.clone(), &auth);
+    let account = register(&app, "root", Some(setup.expose())).await;
+    let client = Client {
+        router: &app,
+        token: data(&account, "token"),
+    };
+    let engine = Engine::connect(line(&app, &account, false), me(&account), None, None).await?;
+    let (token, _) = connection(&client, "Before closing the vault", true, false, None).await;
+    assert_eq!(
+        settings(
+            &client,
+            json!({"enabled":true, "allowDestructive":false, "projectIds":null})
+        )
         .await
-        .unwrap();
-    access
-        .finish_action(owner, id, None, McpOutcome::Succeeded, Some(json!([])))
-        .await
-        .unwrap();
-    assert_eq!(access.claim_undo(owner, id, None).await.unwrap(), None);
+        .status,
+        StatusCode::OK
+    );
+    let created = call(
+        &app,
+        &token,
+        "create_project",
+        json!({"title":"Before closing"}),
+    )
+    .await
+    .expect("hosted edit");
+    let (keys, slots) = crate::device::new_vault();
+    engine.only_my_devices(keys, slots).await?;
+
+    let tried = rpc(
+        &app,
+        Some(&token),
+        MCP,
+        message(
+            "tools/call",
+            json!({
+                "name":"create_project", "arguments":{"title":"Server must not open"}
+            }),
+        ),
+        &[],
+    )
+    .await;
+    assert!(tried.body.get("error").is_some(), "{}", tried.body);
+    let undo = client
+        .write(
+            "POST",
+            &format!(
+                "/api/v1/mcp/actions/{}/undo",
+                created["changeId"].as_str().unwrap()
+            ),
+            None,
+            json!({}),
+        )
+        .await;
+    assert_eq!(undo.body["code"], "VAULT_CLOSED");
+    let actions: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_actions")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(actions, 1);
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_selected_mcp_backup_preserves_the_full_export(pool: DbPool) -> Result<(), BoxError> {
-    let (folder, files) = storage(&pool).await;
+async fn connected_tools_cannot_export_backups_or_change_device_selection(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
     let setup = RandomTokens.issue().0;
     let auth = tokens(&pool, setup.expose(), true).await;
-    let app = app_with_storage(pool.clone(), &auth, Some((files.clone(), 1024)), config());
+    let app = app_with_storage(pool, &auth, None, config());
     let account = register(&app, "root", Some(setup.expose())).await;
     let owner = Client {
         router: &app,
@@ -779,51 +858,55 @@ async fn a_selected_mcp_backup_preserves_the_full_export(pool: DbPool) -> Result
     };
     let selected = project(&owner, "Selected").await;
     project(&owner, "Private").await;
-    let full = owner
+    let (token, _) = connection(&owner, "Scoped reader", true, false, Some(vec![selected])).await;
+    assert_eq!(
+        settings(
+            &owner,
+            json!({
+                "enabled":true, "allowDestructive":false, "projectIds":[selected]
+            })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    for name in ["get_backup", "create_backup"] {
+        let reply = rpc(
+            &app,
+            Some(&token),
+            MCP,
+            message(
+                "tools/call",
+                json!({
+                    "name":name, "arguments":{}
+                }),
+            ),
+            &[],
+        )
+        .await;
+        assert!(
+            reply.body.get("error").is_some() || reply.body["result"]["isError"] == true,
+            "{}",
+            reply.body
+        );
+    }
+    let retired = owner
         .write("POST", "/api/v1/backups", None, json!({}))
         .await;
-    assert_eq!(full.status, StatusCode::ACCEPTED);
-    assert!(full.body["data"]["selectedProjects"].is_null());
-    let full_path = full.headers[axum::http::header::LOCATION].to_str()?;
-    run_export(pool.clone(), files.clone(), &owner, full_path).await?;
-
-    let settings = settings(
-        &owner,
-        json!({
-            "enabled": true, "allowDestructive": false, "projectIds": [selected]
-        }),
-    )
-    .await;
-    assert_eq!(settings.status, StatusCode::OK);
-    let (token, _) = connection(&owner, "Backup tool", true, false, Some(vec![selected])).await;
-    assert_eq!(
-        call(&app, &token, "get_backup", json!({})).await.unwrap(),
-        json!({"backup": null})
-    );
-    let queued = call(&app, &token, "create_backup", json!({}))
-        .await
-        .unwrap();
-    assert_eq!(queued["selectedProjects"], 1);
-    let selected_path = format!("/api/v1/backups/{}", queued["id"].as_str().unwrap());
-    sqlx::query("UPDATE scheduled_jobs SET next_run_at=now() WHERE name='backup.export'")
-        .execute(&pool)
-        .await?;
-    run_export(pool, files, &owner, &selected_path).await?;
-    let ready = call(&app, &token, "get_backup", json!({})).await.unwrap();
-    assert_eq!(ready["backup"]["id"], queued["id"]);
-    assert_eq!(ready["backup"]["status"], "ready");
-
-    let req = request("GET", &format!("{full_path}/download"))
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .body(Body::empty())?;
-    let response = app.clone().oneshot(req).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
-    let bytes = response.into_body().collect().await?.to_bytes();
-    let preview = milestones_backup::preview(std::io::Cursor::new(bytes))
-        .expect("the downloaded archive passes import preview");
-    assert_eq!(preview.projects, 2);
-    tokio::fs::remove_dir_all(folder).await?;
+    assert_eq!(retired.status, StatusCode::NOT_FOUND);
+    let wire = line(&app, &account, false);
+    let (device, _) = start(&wire, &account).await;
+    for (projects, count) in [
+        (Some(std::collections::BTreeSet::from([selected])), 1),
+        (None, 2),
+    ] {
+        let choice = BackupChoice {
+            projects,
+            include_attachments: false,
+        };
+        let archive = device.back_up(&choice, None).await?;
+        assert_eq!(device.preview_backup(archive, None).await?.projects, count);
+    }
     Ok(())
 }
 
@@ -892,7 +975,8 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
     .await
     .unwrap();
     let task_id = task["id"].as_str().unwrap();
-    let from = format!("/api/v1/projects/{source}/tasks/{task_id}");
+    let source_path = format!("/api/v1/projects/{source}");
+    let from = format!("{source_path}/tasks/{task_id}");
     let to = format!("/api/v1/projects/{target}/tasks/{task_id}");
 
     for (tool, arguments) in [
@@ -936,7 +1020,12 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
         member.get(&private_path).await.status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(member.get(&to).await.status, StatusCode::NOT_FOUND);
+    for path in [&source_path, &from, &to] {
+        assert_eq!(member.get(path).await.status, StatusCode::NOT_FOUND);
+    }
+    let unchanged = owner.get(&private_path).await;
+    assert_eq!(unchanged.status, StatusCode::OK);
+    assert_eq!(unchanged.body["data"]["goalId"], Value::Null);
     assert_eq!(owner.get(&from).await.status, StatusCode::OK);
 
     let mut move_project = move_project;
@@ -945,12 +1034,33 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
         .await
         .unwrap();
     assert_eq!(moved["goalId"], goal);
-    assert_eq!(member.get(&private_path).await.status, StatusCode::OK);
+    // The hosted change saves the goal link. A new project group still needs
+    // the owner's device to publish its key on sync.
+    assert_eq!(
+        member.get(&private_path).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let linked = owner.get(&private_path).await;
+    assert_eq!(linked.status, StatusCode::OK);
+    assert_eq!(linked.body["data"]["goalId"], goal);
+    let shared = member.get(&private_path).await;
+    assert_eq!(shared.status, StatusCode::OK);
+    assert_eq!(data(&shared.body, "title"), "Private project");
+    assert_eq!(member.get(&source_path).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(member.get(&to).await.status, StatusCode::NOT_FOUND);
     let mut move_task = move_task;
     move_task["confirmSharing"] = json!(true);
     let moved = call(&app, &token, "move_task", move_task).await.unwrap();
     assert_eq!(moved["projectId"], target);
-    assert_eq!(member.get(&to).await.status, StatusCode::OK);
+    let visible = member.get(&to).await;
+    assert_eq!(visible.status, StatusCode::OK);
+    assert_eq!(data(&visible.body, "id"), task_id);
+    assert_eq!(data(&visible.body, "projectId"), target);
+    assert_eq!(member.get(&source_path).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(member.get(&from).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(owner.get(&source_path).await.status, StatusCode::OK);
+    assert_eq!(owner.get(&from).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(owner.get(&to).await.status, StatusCode::OK);
 
     let comment = member
         .write(

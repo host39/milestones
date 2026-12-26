@@ -66,6 +66,10 @@ async fn oauth() -> Router {
     settings.web_origin = Some("https://planner.example.com".parse().unwrap());
     let key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url("https://planner.example.com")
         .opaque_setup(Fakes::SETUP)
         .setup_token("test-only-setup-token")

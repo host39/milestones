@@ -5,12 +5,12 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "rsbuild dev --port 4000",
-    "build": "rsbuild build",
+    "dev": "node ../../packages/wasm/scripts/link-kept.mjs && rsbuild dev --port 4000",
+    "build": "node ../../packages/wasm/scripts/link-kept.mjs && rsbuild build",
     "preview": "rsbuild preview --port 4000",
     "check": "pnpm type-check && biome check .",
     "check:fix": "biome check --write .",
-    "type-check": "tsc --noEmit",
+    "type-check": "node ../../packages/wasm/scripts/link-kept.mjs && tsc --noEmit",
     "format": "biome format --write ."
   },
   "dependencies": {
@@ -18,7 +18,8 @@
     "@fontsource-variable/outfit": "^5.3.1",
     "@milestones/contracts": "workspace:*",
     "@milestones/wasm": "workspace:*",
-    "@rsauth/contracts": "github:atb00ker/rsauth#464cad149e5474587b33d5fb9c17f8f2bb41eddb&path:packages/contracts",
+    "@rsauth/contracts": "github:atb00ker/rsauth#869c17af48f82d5482ba1bfd1139449cb515ccf0&path:packages/contracts",
+    "@rsauth/vault": "github:atb00ker/rsauth#869c17af48f82d5482ba1bfd1139449cb515ccf0&path:packages/vault",
     "@serenity-kit/opaque": "1.1.0",
     "@tailwindcss/postcss": "^4.3.5",
     "lucide-react": "^1.93.0",

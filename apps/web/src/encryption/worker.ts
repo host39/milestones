@@ -9,6 +9,7 @@ import {
   type Host,
   type Input,
   load,
+  memoryPlace,
   newRecoveryKey,
   type RetainedGoalAttachment,
   type Secret,
@@ -16,7 +17,14 @@ import {
   type Vault,
   type Way,
 } from "@milestones/wasm";
-import { dropKeys, keepKeys, keptKeys, recordCache } from "@web/encryption/storage";
+import { type KeptKeys, keepUnlocked } from "@rsauth/vault/kept";
+import {
+  forgetMemory,
+  readMemory,
+  recordCache,
+  remember,
+  vaultServer,
+} from "@web/encryption/storage";
 
 // The worker that holds the keys has no network access of its own. The page sends its requests,
 // and only sealed records are in them.
@@ -25,6 +33,7 @@ export type ToWorker =
   | { kind: "call"; id: number; name: keyof Calls; args: unknown[] }
   | { kind: "answer"; id: number; answer: Answer | undefined };
 export type FromWorker =
+  | { kind: "locked" }
   | { kind: "done"; id: number; value: unknown }
   | { kind: "failed"; id: number; code: string; message: string }
   | { kind: "send"; id: number; method: string; path: string; body: Input };
@@ -32,15 +41,21 @@ export type Calls = typeof calls;
 
 const waiting = new Map<number, (answer: Answer | undefined) => void>();
 let requests = 0;
-let owner = "";
+let kept: KeptKeys | undefined;
+let owner: string | undefined;
 let unlocked: Device | undefined;
 
 function post(message: FromWorker) {
   globalThis.postMessage(message);
 }
 
-function host(account: string): Host {
+function host(account: string, place: string, before: string | undefined): Host {
   return {
+    async remember(seen) {
+      const saved = await remember(place, before, seen);
+      if (saved) before = seen;
+      return saved;
+    },
     ...recordCache(account),
     send(method, path, body) {
       const id = ++requests;
@@ -75,35 +90,57 @@ const calls = {
   createOptions,
   confirmOptions,
 
-  async start(account: Account, ways: Way[]) {
-    owner = account.id;
-    unlocked = await Device.start(host(owner), account, ways);
-    return unlocked.seen();
-  },
-  /** Without a secret, with the keys that this browser kept. Answers nothing without those. */
-  async open(account: Account, vault: Vault, secret: Secret | undefined, seen?: string) {
-    owner = account.id;
-    let given = secret;
-    if (!given) {
-      const keys = await keptKeys(owner);
-      if (!keys) return;
-      given = { kind: "kept", keys };
+  async open(
+    account: Account,
+    name: string,
+    vault?: Vault,
+    secret?: Secret,
+    reviewRestore = false
+  ) {
+    if (owner !== account.id || !kept) {
+      kept?.close();
+      owner = account.id;
+      kept = await keepUnlocked(vaultServer, owner, () => {
+        unlocked = undefined;
+        post({ kind: "locked" });
+      });
     }
-    const next = await Device.open(host(owner), account, vault, given, seen);
-    unlocked = next;
-    return { seen: await next.seen(), encrypted: await next.isEncrypted() };
+    const session = kept;
+    const place = memoryPlace(vaultServer, name);
+    const seen = await readMemory(place);
+    const saved = secret ? null : await session.load();
+    const given = saved === null ? secret : { kind: "kept" as const, keys: saved };
+    try {
+      const next = await Device.open(
+        host(account.id, place, seen),
+        account,
+        vault,
+        given,
+        seen,
+        reviewRestore
+      );
+      await session.save(await next.keys());
+      unlocked = next;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === "ENCRYPTION_STARTED_OVER" || (saved && error.name === "ENCRYPTION_LOCKED"))
+      )
+        await session.drop();
+      throw error;
+    }
   },
-  async stay(isOn: boolean) {
-    if (isOn) await keepKeys(owner, device().keys());
-    else await dropKeys(owner);
+  async startOver(account: Account, name: string, kid: string) {
+    const place = memoryPlace(vaultServer, name);
+    const seen = await readMemory(place);
+    await Device.startOver(host(account.id, place, seen), kid);
+    unlocked = undefined;
+    await Promise.all([forgetMemory(place), kept?.drop()]);
   },
-  async isStaying() {
-    return (await keptKeys(owner)) !== undefined;
-  },
+  forgetMemory: (name: string) => forgetMemory(memoryPlace(vaultServer, name)),
 
   async sync() {
     await device().sync();
-    return device().seen();
   },
   request: (method: string, path: string, headers: [string, string][], body: Input) =>
     device().request(method, path, headers, body),
@@ -121,8 +158,8 @@ const calls = {
   async previewBackup(file: File, password?: string) {
     return device().previewBackup(await readBackup(file), password);
   },
-  async restoreBackup(file: File, password?: string, replacement?: string) {
-    return device().restoreBackup(await readBackup(file), password, replacement);
+  async restoreBackup(file: File, password?: string, replacement?: string, transfer?: string) {
+    return device().restoreBackup(await readBackup(file), password, replacement, transfer);
   },
   problems: () => device().problems(),
   previousBackup: () => device().previousBackup(),
@@ -135,12 +172,15 @@ const calls = {
   vault: () => device().vault(),
   addWay: (way: Way, replaced?: string) => device().addWay(way, replaced),
   removeWay: (slot: string) => device().removeWay(slot),
-  enable: () => device().enable(),
-  disable: () => device().disable(),
+  async onlyMyDevices(ways: Way[]) {
+    await device().onlyMyDevices(ways);
+    await kept?.save(await device().keys());
+  },
+  openToServer: () => device().openToServer(),
+  restoreServerKey: () => device().restoreServerKey(),
   async replaceKey(ways: Way[]) {
     await device().replaceKey(ways);
-    if (await keptKeys(owner)) await keepKeys(owner, device().keys());
-    return device().seen();
+    await kept?.save(await device().keys());
   },
 };
 

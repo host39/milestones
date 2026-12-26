@@ -2,8 +2,10 @@
 
 use std::collections::HashSet;
 
-use milestones_contracts::RoleDto;
-use milestones_contracts::sealed::{EnvelopeDto, SaveSealedRequest, SealedChangeDto};
+use milestones_contracts::sealed::{
+    ArchiveOperationDto, BackupTransferDto, EnvelopeDto, SaveSealedRequest, SealedChangeDto,
+};
+use milestones_contracts::{ErrorResponse, RoleDto};
 use milestones_core::DomainResult;
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
 use milestones_device::Store;
@@ -23,16 +25,20 @@ pub(super) const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 
 /// How changes reach the server.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Upload {
+pub(crate) enum Upload<'a> {
     /// One edit, even when it touches several spaces or thousands of records.
     Action,
-    /// A restored backup always gets the longer deadline.
+    /// An atomic write that always gets the longer deadline.
     Whole,
+    /// Merge a device archive, with a restore audit record.
+    Backup,
+    /// A confirmed transfer rechecks the reviewed source and destination IDs at commit.
+    Transfer(&'a BackupTransferDto),
     /// Only for independent repairs and key rotation. Each record is already committed.
     Maintenance,
 }
 
-impl Upload {
+impl Upload<'_> {
     /// Choose the route before sending any of an edit. Even a failed retry must never
     /// leave part of the edit on the server.
     pub(super) fn route(self, count: usize, bytes: usize) -> Result<&'static str, Fault> {
@@ -43,7 +49,10 @@ impl Upload {
             ));
         }
         Ok(
-            if self == Self::Whole || count > MAX_CHANGES || bytes > MAX_UPLOAD {
+            if matches!(self, Self::Whole | Self::Backup | Self::Transfer(_))
+                || count > MAX_CHANGES
+                || bytes > MAX_UPLOAD
+            {
                 "restore"
             } else {
                 "changes"
@@ -57,6 +66,19 @@ pub(super) struct Outgoing {
     pub(super) space: Uuid,
     pub(super) key: RecordKey,
     pub(super) keep: bool,
+}
+
+fn blocked_reseal(fault: &Fault) -> bool {
+    let Fault::Refused(reply) = fault else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<ErrorResponse>(&reply.body) else {
+        return false;
+    };
+    matches!(
+        (reply.status, body.code.as_deref(), body.field.as_deref()),
+        (422, Some("FILE_MISSING"), _) | (400, Some("VALIDATION_ERROR"), Some("sealed"))
+    )
 }
 
 impl State {
@@ -135,7 +157,7 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         store: &Store,
-        upload: Upload,
+        upload: Upload<'_>,
     ) -> Result<(), Fault> {
         let mut shared = self
             .spaces
@@ -148,7 +170,7 @@ impl State {
                 .filter_map(|(key, kept)| {
                     (key.0 == RecordKind::Work.as_str() && kept.removed).then_some(key.1)
                 });
-            store.separate_links(self.account, removed)?;
+            store.forget_removed_links(removed)?;
         }
         let mut outgoing = self.outgoing(store)?;
         // A record that moves is added first, so that it is never missing on the server. A project
@@ -170,13 +192,20 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
         outgoing: &[Outgoing],
-        upload: Upload,
+        upload: Upload<'_>,
     ) -> Result<(), Fault> {
         if outgoing.is_empty() {
             return Ok(());
         }
         let mut batch = SaveSealedRequest {
             changes: Vec::new(),
+            archive: matches!(upload, Upload::Backup | Upload::Transfer(_))
+                .then_some(ArchiveOperationDto::Merge),
+            replacement: None,
+            transfer: match upload {
+                Upload::Transfer(ids) => Some(ids.clone()),
+                _ => None,
+            },
         };
         let empty = serde_json::to_vec(&batch)?.len();
         let mut size = empty;
@@ -196,6 +225,9 @@ impl State {
                 length = serde_json::to_vec(&sealed)?.len();
                 batch = SaveSealedRequest {
                     changes: Vec::new(),
+                    archive: None,
+                    transfer: None,
+                    replacement: None,
                 };
                 size = empty;
             }
@@ -406,7 +438,22 @@ impl State {
         Ok(())
     }
 
-    /// Seals the records again that are still under a replaced key of the account.
+    pub fn renewal_pending(&self) -> bool {
+        let own = self.ring.current.kid().to_string();
+        self.settled.as_deref() != Some(&own)
+            || self.spaces.values().any(|held| {
+                held.is_shared()
+                    && held.info.owner.id == self.account
+                    && (held.sharing_pending
+                        || held.group.as_ref().is_none_or(|group| {
+                            let kid = group.keys().kid().to_string();
+                            group.needs_renewal(&self.circle.identity).unwrap_or(true)
+                                || held.records.values().any(|kept| kept.kid != kid)
+                        }))
+            })
+    }
+
+    /// Seals owned records again after the account or a managed group changes keys.
     pub async fn reseal<S: Server>(
         &mut self,
         api: &Api<'_, S>,
@@ -417,23 +464,69 @@ impl State {
             return Ok(());
         }
         let current = self.ring.current.kid().to_string();
-        let Some(held) = self.spaces.get(&self.account) else {
+        let mut old = Vec::new();
+        for held in self
+            .spaces
+            .values()
+            .filter(|held| held.info.owner.id == self.account)
+        {
+            if held.sharing_pending || (held.is_shared() && held.group.is_none()) {
+                continue;
+            }
+            let kid = held.current(self).kid().to_string();
+            old.extend(
+                held.records
+                    .iter()
+                    .filter(|(_, kept)| kept.usable && kept.kid != kid)
+                    .map(|(key, kept)| Outgoing {
+                        space: held.info.id,
+                        key: *key,
+                        keep: !kept.removed,
+                    }),
+            );
+        }
+        if let Err(fault) = self.send_all(api, store, &old, Upload::Maintenance).await {
+            if !blocked_reseal(&fault) {
+                return Err(fault);
+            }
+            // Records and older keys stay available for repair. Pull acknowledged batches again
+            // on the next sync rather than treating a partial rotation as complete.
+            self.distrust(&fault);
+            self.note_unfinished();
+            tracing::warn!(code = fault.code(), "client.key.renewal_pending");
             return Ok(());
-        };
-        let old: Vec<Outgoing> = held
-            .records
-            .iter()
-            .filter(|(_, kept)| kept.usable && kept.kid != current)
-            .map(|(key, kept)| Outgoing {
-                space: self.account,
-                key: *key,
-                keep: !kept.removed,
-            })
-            .collect();
-        self.send_all(api, store, &old, Upload::Maintenance).await?;
-        // The rest does not open with any key.
-        self.ring.retire();
-        self.settled = Some(current);
+        }
+        if self.spaces.contains_key(&self.account) && !self.has_unreadable() {
+            self.ring.retire();
+            self.settled = Some(current);
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::Reply;
+
+    #[test]
+    fn reseal_defers_only_definitive_record_refusals() {
+        for (status, code, field, deferred) in [
+            (422, "FILE_MISSING", None, true),
+            (400, "VALIDATION_ERROR", Some("sealed"), true),
+            (400, "VALIDATION_ERROR", Some("kid"), false),
+            (401, "UNAUTHORIZED", None, false),
+            (403, "FORBIDDEN", None, false),
+            (409, "SEALED_HISTORY_CHANGED", None, false),
+            (409, "ENCRYPTION_ROLLBACK", None, false),
+            (503, "TEMPORARILY_UNAVAILABLE", None, false),
+        ] {
+            let reply = Reply::json(
+                status,
+                &serde_json::json!({"error":"test refusal", "code":code, "field":field}),
+            );
+            assert_eq!(blocked_reseal(&Fault::Refused(reply)), deferred, "{code}");
+        }
+        assert!(!blocked_reseal(&Fault::Offline));
     }
 }

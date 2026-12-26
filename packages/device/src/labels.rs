@@ -14,6 +14,34 @@ fn missing(work: WorkScope) -> DomainError {
 }
 
 impl Data {
+    pub(crate) fn assign_label(
+        &mut self,
+        owner: Uuid,
+        assignment: &LabelAssignment,
+    ) -> DomainResult<()> {
+        validate_create(owner, assignment.record(), "label assignment")?;
+        let work = assignment.scope();
+        let project = work.parent.project_id();
+        self.require_project(owner, project)?;
+        let label = self
+            .live_label(owner, assignment.label_id())
+            .ok_or_else(|| DomainError::not_found("Label", assignment.label_id().to_string()))?;
+        self.live_work(owner, work).ok_or_else(|| missing(work))?;
+        label.scope().require_project(project)?;
+        self.require_new_id(assignment.id())?;
+        if self
+            .assignments_of(owner, work)
+            .any(|row| row.label_id() == assignment.label_id())
+        {
+            return Err(DomainError::business_rule(
+                "This label is already assigned.",
+                "DUPLICATE_ASSIGNMENT",
+            ));
+        }
+        self.assignments.set(assignment.id(), assignment.clone());
+        Ok(())
+    }
+
     fn live_label(&self, owner: Uuid, id: Uuid) -> Option<&Label> {
         self.labels
             .get(id)
@@ -126,31 +154,7 @@ impl LabelRepository for Store {
     }
 
     async fn assign(&self, owner: Uuid, assignment: &LabelAssignment) -> DomainResult<()> {
-        validate_create(owner, assignment.record(), "label assignment")?;
-        let work = assignment.scope();
-        let project = work.parent.project_id();
-        self.write(|data| {
-            data.require_project(owner, project)?;
-            let label = data
-                .live_label(owner, assignment.label_id())
-                .ok_or_else(|| {
-                    DomainError::not_found("Label", assignment.label_id().to_string())
-                })?;
-            data.live_work(owner, work).ok_or_else(|| missing(work))?;
-            label.scope().require_project(project)?;
-            data.require_new_id(assignment.id())?;
-            if data
-                .assignments_of(owner, work)
-                .any(|row| row.label_id() == assignment.label_id())
-            {
-                return Err(DomainError::business_rule(
-                    "This label is already assigned.",
-                    "DUPLICATE_ASSIGNMENT",
-                ));
-            }
-            data.assignments.set(assignment.id(), assignment.clone());
-            Ok(())
-        })
+        self.write(|data| data.assign_label(owner, assignment))
     }
 
     async fn assignments(

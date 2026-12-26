@@ -3,7 +3,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use milestones_client::Seen;
-use rsauth::vault::Keys;
+use rsauth::vault::{Keys, Memory};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
@@ -41,17 +41,10 @@ pub struct Profile {
     pub server: String,
     /// As the person typed it.
     pub username: String,
-    pub encrypted: bool,
     /// What the engine wants to know at the next start.
     pub seen: Option<Seen>,
     pub account: Option<Account>,
-    /// A session for an encrypted account, and a personal access token for others.
     pub token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access_token_id: Option<Uuid>,
-    /// Superseded IDs which still need a session to revoke them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub retire_access_tokens: Vec<Uuid>,
     pub keys: Option<String>,
     pub access: Access,
 }
@@ -164,6 +157,34 @@ impl Location {
         let mut known = self.known_devices();
         known.insert(sign_in(server, username), device.to_owned());
         self.devices().write(&known)
+    }
+
+    pub(crate) fn vault_memory(&self, server: &str, username: &str) -> Self {
+        let name = format!("vault.{}", Memory::place(server, username));
+        match self {
+            Self::SecretStore(_) => Self::SecretStore(name),
+            Self::File(path) => Self::File(path.with_file_name(format!("{name}.json"))),
+        }
+    }
+
+    pub(crate) fn load_memory(&self) -> Result<Option<Seen>> {
+        self.read()?
+            .map(|text| serde_json::from_str(&text).map_err(|_| Error::Answer))
+            .transpose()
+    }
+
+    pub(crate) fn remember(&self, before: Option<&Seen>, after: &Seen) -> Result<()> {
+        let _lock = self.lock_login()?;
+        let saved = self.load_memory()?;
+        if saved.as_ref() == Some(after) {
+            return Ok(());
+        }
+        if saved.as_ref() != before {
+            return Err(Error::refused(
+                "The vault changed in another process. Try again.",
+            ));
+        }
+        self.write(after)
     }
 
     pub fn load(&self) -> Result<Option<Profile>> {

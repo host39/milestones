@@ -2,11 +2,14 @@
 //! (`src/android/Engine.java`). It asks Java for the next request, so nothing here waits for a
 //! command that the web view could send.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::io::{Read, Seek, Write};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use async_trait::async_trait;
-use milestones_client::{Bridge, Call, Folder, Payload, Reply, Server};
+use milestones_client::{Bridge, Call, Fault, Folder, Memory, Payload, Reply, Seen, Server};
 use milestones_contracts::sealed::SealedRecordDto;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,7 +22,9 @@ use uuid::Uuid;
 /// The way to the server through Java, which has the session, and the records on this phone.
 struct Phone<R: Runtime> {
     java: PluginHandle<R>,
-    folder: Folder,
+    base: PathBuf,
+    folder: RefCell<Folder>,
+    scratch: PathBuf,
     /// A record was not kept, so nothing newer may be kept after it.
     broken: Cell<bool>,
 }
@@ -33,43 +38,83 @@ struct Answer {
 #[async_trait(?Send)]
 impl<R: Runtime> Server for Phone<R> {
     async fn send(&self, call: Call) -> Option<Reply> {
+        let download = call.method == "GET" && call.path.starts_with("/api/v1/sealed/files/");
+        let mut file = None;
         let body = match call.payload {
             Payload::Empty => None,
             Payload::Json(body) => Some(body),
-            Payload::Bytes(_) => {
-                tracing::error!("android.engine.file.unsupported");
-                return None;
+            Payload::Bytes(bytes) => {
+                let mut upload = tempfile::tempfile_in(&self.scratch).ok()?;
+                upload.write_all(&bytes).ok()?;
+                file = Some(upload);
+                None
             }
         };
-        let request = json!({ "method": call.method, "path": call.path, "body": body });
+        if download {
+            file = Some(tempfile::tempfile_in(&self.scratch).ok()?);
+        }
+        let request = json!({
+            "method": call.method,
+            "path": call.path,
+            "body": body,
+            "file": file.as_ref().map(AsRawFd::as_raw_fd),
+        });
         let answer: Result<Answer, _> = self
             .java
             .run_mobile_plugin_async("engineSend", request)
             .await;
-        answer.ok().map(|answer| Reply {
+        let answer = answer.ok()?;
+        let body = if download && answer.status == 200 {
+            let mut input = file?;
+            input.rewind().ok()?;
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes).ok()?;
+            bytes
+        } else {
+            answer.body.into_bytes()
+        };
+        Some(Reply {
             status: answer.status,
             headers: Vec::new(),
-            body: answer.body.into_bytes(),
+            body,
         })
     }
 
+    async fn remember(&self, seen: &Seen) -> Result<(), Fault> {
+        let saved: Result<Value, _> = self
+            .java
+            .run_mobile_plugin_async("engineRemember", json!({ "seen": seen }))
+            .await;
+        saved.map(drop).map_err(|_| Fault::Offline)
+    }
+
+    fn bind_cache(&self, identity: &str) {
+        if identity
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            && !matches!(identity, "" | "." | "..")
+        {
+            *self.folder.borrow_mut() = Folder::new(self.base.join(identity));
+        }
+    }
+
     async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {
-        self.folder.kept(space)
+        self.folder.borrow().kept(space)
     }
 
     async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) {
         if self.broken.get() {
             return;
         }
-        if let Err(error) = self.folder.keep(space, records) {
+        if let Err(error) = self.folder.borrow().keep(space, records) {
             tracing::warn!(%error, "android.engine.keep.failed");
             self.broken.set(true);
-            self.folder.drop_kept(space);
+            self.folder.borrow().drop_kept(space);
         }
     }
 
     async fn drop_kept(&self, space: Uuid) {
-        self.folder.drop_kept(space);
+        self.folder.borrow().drop_kept(space);
     }
 }
 
@@ -79,15 +124,29 @@ fn work<R: Runtime>(java: &PluginHandle<R>) -> Result<(), PluginInvokeError> {
         folder: PathBuf,
     }
     let Started { folder } = java.run_mobile_plugin("engineStart", ())?;
+    let scratch = folder.parent().unwrap_or(&folder).to_owned();
     let phone = java.clone();
-    let mut bridge = Bridge::new(move |account| Phone {
-        java: phone.clone(),
-        folder: Folder::new(folder.join(account.id.to_string())),
-        broken: Cell::new(false),
+    let origin = Rc::new(RefCell::new(String::new()));
+    let selected = origin.clone();
+    let mut bridge = Bridge::new(move |account| {
+        let base = folder.join(Memory::place(&selected.borrow(), &account.id.to_string()));
+        Phone {
+            java: phone.clone(),
+            folder: RefCell::new(Folder::new(base.clone())),
+            base,
+            scratch: scratch.clone(),
+            broken: Cell::new(false),
+        }
     });
     let mut answer = Value::Null;
     loop {
-        let ask = java.run_mobile_plugin("engineNext", json!({ "answer": answer }))?;
+        let ask: Value = java.run_mobile_plugin("engineNext", json!({ "answer": answer }))?;
+        if ask["name"] == "open" {
+            *origin.borrow_mut() = ask["args"]["server"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+        }
         answer = block_on(bridge.answer(ask));
     }
 }

@@ -7,7 +7,7 @@
 | API | `apps/api/.env.sample` | `apps/api/.env.local` |
 | Web | `apps/web/.env.example` | `apps/web/.env.local` |
 
-Rust binaries read the process environment only. `scripts/with-env.sh <file> <command>` loads a file first (variables already set in the shell win), which is how `make dev`, `make migrate`, `make seed`, and the database tests use `apps/api/.env.local`.
+Rust binaries read the process environment only. `scripts/with-env.sh <file> <command>` loads a file first (variables already set in the shell win), which is how `make dev`, `make migrate`, and the database tests use `apps/api/.env.local`.
 
 Invalid or missing variables stop the process with a dotted key and every offending name, for example `api.config.env.invalid ENVIRONMENT, PORT`.
 
@@ -26,12 +26,11 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HABITS_WEB_ORIGIN` | No | same as `HABITS_API_ORIGIN` | Exact HTTPS origin of the Habits web app for habit links |
 | `AUTO_MIGRATE` | No | `true` | Apply pending PostgreSQL migrations before listening. Set `false` to require an up-to-date database and migrate manually |
 | `AUTH_ACCESS_TOKENS` | No | `false` | Allow personal access tokens and serve [MCP](./mcp.md) at `/mcp`. With `WEB_ORIGIN`, clients can also sign in with OAuth. Each account still turns MCP on for itself |
-| `AUTH_VAULT` | No | `false` | Let each account turn on [end-to-end encryption](./encryption.md). The sample environment and the Compose file set `true`. Turning it off later locks encrypted accounts out until it is on again |
 | `AUDIT_RETENTION_DAYS` | No | `90` | Days to keep the security audit and the log of MCP changes, from 1 to 3650 |
 | `TASKIES_REFERENCE_WRITES_ENABLED` | No | `false` | With Taskies links enabled, accept exact-sequence reciprocal references, one-off completion updates, recurring summaries, title and note edits, representable date and priority changes, and imported time for selected tasks and subtasks |
 | `TASKIES_TASK_CREATES_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow creating one explicitly selected Taskies task in the caller's chosen Milestones project |
 | `TASKIES_TASK_DELETIONS_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow exact deletion proof and revision-checked removal of reviewed linked leaf tasks |
-| `TASKIES_LINKS_ENABLED` | No | `false` | Enable the read-only Taskies planning projection. Requests use a bearer session and `X-Taskies-Link: 1` |
+| `TASKIES_LINKS_ENABLED` | No | `false` | Allow Taskies previews for accounts that the server may open. Requests use a bearer session and `X-Taskies-Link: 1`. Writes need the additional settings above |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
 | `DB_NAME` | Yes | none | Postgres database name |
@@ -82,7 +81,7 @@ services:
       - ${MILESTONES_AI_FILE:?Set MILESTONES_AI_FILE to a file outside the checkout}:/run/secrets/milestones-ai.json:ro
 ```
 
-The server sends one prompt at a time per signed-in account to the configured provider. A second prompt from another device waits for the first response to finish. The client displays the destination and sends the confirmed prompt. On a project page, **Send With Project** also sends the project title, status, progress counts, and up to ten top-level task titles and statuses. For active projects it also shares the count of unfinished top-level tasks due before today in UTC. On a goal page, **Send With Goal** shares the goal title and counts of open, in-progress, and completed unarchived projects. In task details, **Send With Task** shares the current task’s saved title, status, start date, and due date. **Send With View** shares the view title, layout, and saved filter. Temporary filters stay in Milestones. Project owners can exclude a project from its Ask AI panel on web or Android. Excluded project details stay out of project, task, and view turns and out of goal project counts. The exclusion is kept on the server outside planning backups and applies when a backup restores the same project ID. **Send Prompt** sends only the text. Drafting a goal, project, or task title opens an editable creation form after review. The item is created when you confirm it in that form. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
+The server sends one prompt at a time per signed-in account to the configured provider. A second prompt from another device waits for the first response to finish. The client displays the destination and sends the confirmed prompt. On a project page, **Send With Project** also sends the project title, status, progress counts, and up to ten top-level task titles and statuses. For active projects it also shares the count of unfinished top-level tasks due before today in UTC. On a goal page, **Send With Goal** shares the goal title and counts of open, in-progress, and completed unarchived projects. In task details, **Send With Task** shares the current task’s saved title, status, start date, and due date. **Send With View** shares the view title, layout, and saved filter. Temporary filters stay in Milestones. Project owners can exclude a project from its Ask AI panel on web or Android. Excluded project details stay out of project, task, and view turns and out of goal project counts. The device saves the exclusion in its encrypted project records and keeps existing exclusions when restoring the same project IDs. **Send Prompt** sends only the text. Drafting a goal, project, or task title opens an editable creation form after review. The item is created when you confirm it in that form. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
 
 ## Attachment Storage
 
@@ -90,25 +89,15 @@ Set `ATTACHMENT_STORAGE_ROOT` on a long-running Unix API server to enable file r
 
 The API binds an initially empty storage root to the database's persistent installation identity. It rejects a root bound to a different installation or a nonempty root without its marker. Keep the database, its installation identity and the storage directory together in backups. Use a fresh root with a fresh pre-1.0 database baseline.
 
-The upload limit applies to a single file. The API allows up to 64 KiB of multipart overhead and rejects oversized uploads with HTTP `413`.
+The upload limit applies to a single file. Devices upload ciphertext with a small allowance for the encryption overhead. Oversized files return HTTP `413`. Pending uploads count against the owner’s allocated storage. The server reserves a declared length before receipt and increases the reservation as bytes arrive when the length is unknown.
 
-The file quota includes unfinished uploads by all editors. An upload with a known file size reserves that size before receipt. A multipart request reserves room for the file and adjusts for framing. Without a length, the reservation grows as data arrives. During conversion, the plaintext files and their encrypted replacements have separate allowances so that both can exist until commit.
+The encrypted record quota counts the stored base64url payload and key ID in bytes. When an operator lowers it below current use, the account can still sync, export, delete and reduce its existing records. Increases over the limit return `422 SEALED_QUOTA_EXCEEDED`.
 
-The encrypted record quota counts the stored base64url payload and key ID in bytes. When an operator lowers it below current use, the account can still sync, export, delete and reduce its existing records. Increases over the limit return `422 SEALED_QUOTA_EXCEEDED`. Turning on encryption checks the complete set of records before replacing the plaintext.
+The API stages large encrypted edits and backup imports up to 128 MiB in private temporary files. It stages up to 16 accounts and processes up to two restores at a time. When attachment storage is disabled, use a writable `/tmp` mount for the API user.
 
-The API stages backup uploads, attachment chunks and account conversions in the private storage directory. It accepts up to 16 accounts per [operation](./openapi.md#requests-from-multiple-devices). A conversion body can use up to 128 MiB. Without attachment storage, conversions use the operating system’s temporary directory. If you run the container without attachment storage, provide a writable temporary mount at `/tmp` for the API user.
+## Migration binary
 
-## Migrate and Seed Binaries
-
-Both read the `DB_*` variables above, plus:
-
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `ENVIRONMENT` | Yes | none | `seed` refuses to run in `production` |
-| `LOG_LEVEL` | No | `info` | Log level |
-| `SEED_DIR` | No | `packages/database/seed` | Root folder that holds seed folders |
-| `SEED_SKIP_IF_POPULATED` | No | none | `1` enables `SEED_SKIP_QUERY` |
-| `SEED_SKIP_QUERY` | No | none | SQL returning one boolean; `true` skips seed |
+The migration command reads the `DB_*` variables above, plus the optional `LOG_LEVEL` (defaults to `info`).
 
 An exact CORS origin includes the scheme, hostname, and any non-default port. Use lowercase hostnames and omit credentials, paths, queries, and fragments. A hostname or suffix rule allows either HTTP or HTTPS on any port for the matching hosts.
 
@@ -131,7 +120,8 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_FORWARD_NEW_ACCOUNTS` | No | `pending` | First sign-in waits for administrator approval. `active` permits immediate use |
 | `AUTH_REGISTRATION` | No | `off` | Self-registration after first-run setup. `pending` requires administrator approval and `open` permits immediate sign-in |
 | `AUTH_OPAQUE_SETUP` | With `password` | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
-| `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. rsauth uses this key to encrypt account display names at rest |
+| `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. RSAuth uses this key to seal server-readable fields and to hold copies of account keys when authorized. Back it up separately from the database |
+| `AUTH_ENCRYPTION_KEY_PREVIOUS` | No | none | The old key during rotation. Run `server reseal` after all instances have the new key, and keep it available for older backups |
 | `AUTH_SETUP_TOKEN` | Yes | none | Private token for first-administrator registration. Use a random value with at least 16 characters and no whitespace |
 | `AUTH_SESSION_TTL_DAYS` | No | `30` | Idle lifetime of an RSAuth session |
 | `AUTH_SESSION_MAX_DAYS` | No | `90` | Maximum age of an RSAuth session |
@@ -142,15 +132,17 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_IP_FAILURE_LIMIT` | No | `30` | Failed sign-in attempts per client IP within the failure window |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | No | `60` | Public auth requests per client IP per minute, including bursts up to this value |
 
+`server reseal` rotates server-readable fields. The Milestones columns are `public.sealed_members.invited_as` for pending invitation handles, `public.security_audit.peer_address` for audit peer addresses, and `public.mcp_actions.undo` for MCP undo data. The command keeps audit event IDs, actors, timestamps, and outcomes intact.
+
 The server refuses to start when an `AUTH_*` setting has no effect, for example one of a sign-in method that is off. The error names it. Without `password`, remove `AUTH_OPAQUE_SETUP`, `AUTH_REGISTRATION` and the `AUTH_LOCKOUT_*` settings.
 
 The pinned rsauth provider uses a 15-minute failure window. Account lockouts are shared through PostgreSQL. The two per-IP limits are kept in memory by each API instance, and its native and browser routes share those limits.
 
-`make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. If the file predates rsauth, add `AUTH_PUBLIC_URL` and the three secrets from your secret store or securely transfer fresh values generated on a clean development checkout. Use development secrets for local work.
+`make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. Use development secrets for local work. For a deployment, set `AUTH_PUBLIC_URL` and supply the required auth secrets from your secret store.
 
 Inject deployment secrets from your secret store. Keep the OPAQUE setup and name key identical across API instances and include them in your secure backups. Losing them can prevent password sign-in or make stored display names unreadable. Give the setup token only to the operator who creates the first administrator.
 
-`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/464cad149e5474587b33d5fb9c17f8f2bb41eddb/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
+`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/869c17af48f82d5482ba1bfd1139449cb515ccf0/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
 
 Set `WEB_ORIGIN` to the web app's public HTTPS origin. Forward that origin to the container's HTTP port. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. It stays after the browser or desktop app closes, for at most `AUTH_SESSION_MAX_DAYS`. Signing out or an expired RSAuth session ends it sooner. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
 

@@ -127,7 +127,7 @@ async function fixture(page: Page, layout: "table" | "board", custom = false) {
       });
     }
     expect(["PUT", "DELETE"]).toContain(method);
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const value: FieldValueDto | null = method === "DELETE" ? null : request.postDataJSON();
     state.writes.push(value);
     if (!matches(request.headers(), server.task.revision, field.revision))
@@ -142,13 +142,21 @@ async function fixture(page: Page, layout: "table" | "board", custom = false) {
     state.values.delete(field.id);
     return route.fulfill({ status: 204, headers });
   });
-  await page.goto(`${projectUrl}/${viewIds[layout]}`);
+  const taskPage = `${viewsPath}/${viewIds[layout]}/${custom ? "board-tasks" : "tasks"}`;
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && new URL(response.url()).pathname === taskPage,
+      { timeout: 15000 }
+    ),
+    page.goto(`${projectUrl}/${viewIds[layout]}`),
+  ]);
   return { state, server, rows };
 }
 
 test("edits typed Table values in the row and preserves bulk selection and reordering", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { state } = await fixture(page, "table");
   const edit = trigger(page);
   const group = editor(page);

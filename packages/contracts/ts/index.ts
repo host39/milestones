@@ -8,7 +8,6 @@ import type { AppendIterationsRequest } from "@contracts/generated/AppendIterati
 import type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 import type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 import type { AttachmentDto } from "@contracts/generated/AttachmentDto";
-import type { BackupDto } from "@contracts/generated/BackupDto";
 import type { BackupPasswordRequest } from "@contracts/generated/BackupPasswordRequest";
 import type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 
@@ -117,7 +116,6 @@ export type { AppendIterationsRequest } from "@contracts/generated/AppendIterati
 export type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 export type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 export type { AttachmentDto } from "@contracts/generated/AttachmentDto";
-export type { BackupDto } from "@contracts/generated/BackupDto";
 export type { BackupPasswordRequest } from "@contracts/generated/BackupPasswordRequest";
 export type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 export type { BoardSwimlaneDto } from "@contracts/generated/BoardSwimlaneDto";
@@ -248,22 +246,6 @@ export const backupPasswordRequestSchema = z.strictObject({
     .refine((value) => Array.from(value).length <= 1024),
 }) satisfies z.ZodType<BackupPasswordRequest>;
 
-export const backupSchema = z
-  .strictObject({
-    id: z.uuidv7(),
-    status: z.enum(["queued", "running", "ready", "failed"]),
-    sizeBytes: z.int().positive().max(1_073_741_824).nullable(),
-    requestedAt: z.iso.datetime(),
-    selectedProjects: z.int().min(1).max(100).nullable(),
-    includeAttachments: z.boolean(),
-    failureReason: z.enum(["files", "records", "metadata", "archive", "restore"]).optional(),
-  })
-  .refine(
-    (row) =>
-      (row.status === "ready") === (row.sizeBytes !== null) &&
-      (row.failureReason === undefined || row.status === "failed")
-  ) satisfies z.ZodType<BackupDto>;
-
 export const backupPreviewSchema = z
   .strictObject({
     version: z.literal(1),
@@ -275,6 +257,10 @@ export const backupPreviewSchema = z
     attachments: z.uint32(),
     omissions: z.array(z.string().min(1).max(128)).min(1).max(14).optional(),
     replacementToken: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    transferToken: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),

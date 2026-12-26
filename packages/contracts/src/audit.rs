@@ -4,10 +4,6 @@ use utoipa::ToSchema;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum AuditEventDto {
-    #[serde(rename = "backup.export.requested")]
-    ExportRequested,
-    #[serde(rename = "backup.export")]
-    Export,
     #[serde(rename = "backup.restore")]
     Restore,
 }
@@ -16,7 +12,6 @@ pub enum AuditEventDto {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub enum AuditOutcomeDto {
-    Accepted,
     Succeeded,
     Failed,
 }

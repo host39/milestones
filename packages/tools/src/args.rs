@@ -86,7 +86,6 @@ macro_rules! arguments {
 }
 
 arguments! {
-    Empty {}
 
     Paged {
         #[schemars(range(min = 1, max = 50))]
@@ -239,7 +238,7 @@ arguments! {
         start: Option<Date>,
         #[schemars(with = "Option<String>")]
         end: Option<Date>,
-        /// Copy the tasks and subtasks too. At most 500.
+        /// Copy the tasks and subtasks too. At most 1,200, within the atomic sync size limit.
         include_tasks: Option<bool>,
     }
 
@@ -365,13 +364,6 @@ arguments! {
         layout: Layout,
         /// The same syntax as list_tasks.
         filter: Option<String>,
-    }
-
-    CreateBackup {
-        /// Every project in this connection's access when omitted.
-        project_ids: Option<Vec<Uuid>>,
-        /// Defaults to true.
-        include_attachments: Option<bool>,
     }
 
     Target { task_id: Uuid, revision: i64 }

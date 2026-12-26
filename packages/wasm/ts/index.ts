@@ -9,11 +9,12 @@ import init, {
   confirmOptions as confirmWithOptions,
   createOptions as createWithOptions,
   Device as Engine,
+  memoryPlace,
   newRecoveryKey,
   unlockOptions as unlockWithOptions,
 } from "#pkg/milestones_wasm.js";
 
-export { checkBackupSize, newRecoveryKey };
+export { checkBackupSize, memoryPlace, newRecoveryKey };
 
 export type Account = { id: string; name: string; username: string };
 export type RetainedGoalAttachment = {
@@ -32,13 +33,14 @@ export type Host = {
   /** Nothing when the server did not answer. */
   send(method: string, path: string, body: Input): Promise<Answer | undefined>;
   bindCache(identity: string): void;
+  remember(seen: string): Promise<boolean>;
   kept(space: string): Promise<string>;
   keep(space: string, records: string): Promise<void>;
   dropKept(space: string): Promise<void>;
   forgetReviewed(space: string, records: string): Promise<boolean>;
 };
 
-export type SlotKind = "passphrase" | "recovery_key" | "password" | "security_key";
+export type SlotKind = "passphrase" | "recovery_key" | "password" | "security_key" | "server";
 
 /** A way to unlock, as the server stores it. */
 export type Slot = {
@@ -49,7 +51,7 @@ export type Slot = {
   /** The sign-in password changed since. */
   stale?: boolean;
 };
-export type Vault = { epoch: number; slots: Slot[] };
+export type Vault = { kid: string; epoch: number; slots: Slot[] };
 
 /** `credential.toJSON()` with the PRF result in base64url. */
 export type Credential = {
@@ -162,27 +164,32 @@ export class Device {
     this.#engine = engine;
   }
 
-  static async start(host: Host, account: Account, ways: Way[]) {
-    return new Device(await Engine.start(host, JSON.stringify(account), JSON.stringify(ways)));
-  }
-
   static async open(
     host: Host,
     account: Account,
-    vault: Vault,
-    secret: Secret,
-    seen: string | undefined
+    vault: Vault | undefined,
+    secret: Secret | undefined,
+    seen: string | undefined,
+    reviewRestore: boolean
   ) {
-    const parts = [account, vault, secret].map((part) => JSON.stringify(part));
-    return new Device(await Engine.open(host, parts[0], parts[1], parts[2], seen));
+    return new Device(
+      await Engine.open(
+        host,
+        JSON.stringify(account),
+        vault && JSON.stringify(vault),
+        secret && JSON.stringify(secret),
+        seen,
+        reviewRestore
+      )
+    );
+  }
+
+  static startOver(host: Host, kid: string) {
+    return Engine.startOver(host, kid);
   }
 
   keys() {
     return this.#engine.keys();
-  }
-
-  isEncrypted() {
-    return this.#engine.isEncrypted();
   }
 
   /** What the device keeps for the next `open`. */
@@ -236,13 +243,14 @@ export class Device {
     return JSON.parse(await this.#engine.previewBackup(file, password));
   }
 
-  /** Adds a backup, or replaces everything with the token of its preview. */
+  /** Adds a backup, or uses its preview token to replace data or reassign colliding IDs. */
   async restoreBackup(
     file: Uint8Array,
     password: string | undefined,
-    replacement: string | undefined
+    replacement: string | undefined,
+    transfer?: string
   ): Promise<BackupPreview> {
-    return JSON.parse(await this.#engine.restoreBackup(file, password, replacement));
+    return JSON.parse(await this.#engine.restoreBackup(file, password, replacement, transfer));
   }
 
   async problems(): Promise<Problem[]> {
@@ -284,12 +292,16 @@ export class Device {
     return JSON.parse(await this.#engine.removeWay(slot));
   }
 
-  enable() {
-    return this.#engine.enable();
+  onlyMyDevices(ways: Way[]) {
+    return this.#engine.onlyMyDevices(JSON.stringify(ways));
   }
 
-  disable() {
-    return this.#engine.disable();
+  openToServer() {
+    return this.#engine.openToServer();
+  }
+
+  restoreServerKey() {
+    return this.#engine.restoreServerKey();
   }
 
   replaceKey(ways: Way[]) {

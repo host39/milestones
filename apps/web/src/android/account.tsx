@@ -3,10 +3,13 @@ import {
   type Account,
   activeSessions,
   androidAssistant,
+  changeAccess,
   code,
   endSessions,
   needsSession,
   passwordTransport,
+  recoveryKey,
+  repairServerKey,
   search as searchTitles,
   stayUnlocked,
 } from "@web/android/api";
@@ -37,6 +40,7 @@ import {
   type ComponentProps,
   type ReactElement,
   type ReactNode,
+  type SubmitEvent,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -90,7 +94,7 @@ type Props = {
 function useStay(account: Account, verify: () => void) {
   const { encryption } = account;
   const [checked, setChecked] = useState(encryption.state === "unlocked" && encryption.stay);
-  if (encryption.state === "none") return;
+  if (encryption.state !== "unlocked" || encryption.access === "server") return;
   async function change(next: boolean) {
     setChecked(next);
     try {
@@ -289,8 +293,8 @@ function explainPassword(error: unknown) {
       return "Open Milestones on the web to change your password with your second factor.";
     case "PASSWORD_PROVIDER_MANAGED":
       return "Change your password with your sign-in provider.";
-    case "PASSWORD_VAULT_PRESENT":
-      return "This account has an encryption vault. Change its password after reviewing its unlock methods.";
+    case "PASSWORD_SLOT_REFRESH_FAILED":
+      return "Your password changed. Use a different unlock method if this phone asks you to unlock your data.";
     case "PASSWORD_CHANGE_UNAVAILABLE":
       return "Password changes are unavailable on this server.";
     case "ACCOUNT_CHANGE_BUSY":
@@ -352,14 +356,14 @@ function AccountSettings({
       />
     );
   }
-  const ordinary = online && account.encryption.state === "none";
+  const openAccount = online && account.encryption.state === "unlocked";
   return (
     <Settings
       account={account}
       appearance={draft}
       online={online}
-      backup={ordinary ? backup : undefined}
-      password={ordinary ? () => open({ kind: "password", draft }) : undefined}
+      backup={openAccount ? backup : undefined}
+      password={openAccount ? () => open({ kind: "password", draft }) : undefined}
       sessions={() => open({ kind: "sessions", draft })}
       stay={stay}
       preview={(draft) => open({ kind: "settings", draft })}
@@ -416,18 +420,16 @@ function Settings({
             Change Password
           </button>
         )}
+        {online && account.encryption.state === "unlocked" && <VaultAccess account={account} />}
         {stay && (
-          <>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={stay.checked}
-                onChange={(event) => void stay.change(event.currentTarget.checked)}
-              />
-              Stay Unlocked on This Phone
-            </label>
-            <p className="hint">Your data is encrypted. Change how you unlock it on the web.</p>
-          </>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={stay.checked}
+              onChange={(event) => void stay.change(event.currentTarget.checked)}
+            />
+            Stay Unlocked on This Phone
+          </label>
         )}
         {backup && (
           <>
@@ -449,6 +451,172 @@ function Settings({
         </div>
       </div>
     </Modal>
+  );
+}
+
+function VaultAccess({ account }: { account: Account }) {
+  const [current, setCurrent] = useState(account);
+  const [newKey, setNewKey] = useState<string>();
+  const [saved, setSaved] = useState(false);
+  const [reopen, setReopen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const { encryption } = current;
+  if (encryption.state !== "unlocked") return null;
+
+  async function run(change: () => Promise<void>) {
+    setBusy(true);
+    setNotice("");
+    try {
+      await change();
+    } catch (error) {
+      const problem = code(error);
+      setNotice(
+        problem === "RECOVERY_PENDING"
+          ? "Finish reviewing your saved copy before changing who can open your data."
+          : problem === "SHARING_UNAVAILABLE"
+            ? "Finish updating shared spaces before changing who can open your data."
+            : "Could not update vault access. Refresh your account and try again."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function makePrivate(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!newKey || !saved) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const passphrase = String(fields.get("passphrase"));
+    if (passphrase !== fields.get("confirmPassphrase")) {
+      setNotice("The passphrases don’t match.");
+      return;
+    }
+    if ([...passphrase.normalize("NFC")].length < 12 || passphrase.trim() === newKey) {
+      setNotice("Use a different passphrase of at least 12 characters.");
+      return;
+    }
+    form.reset();
+    setSaved(false);
+    void run(async () => {
+      setCurrent(
+        await changeAccess(current, { access: "only_my_devices", key: newKey, passphrase })
+      );
+      setNewKey(undefined);
+    });
+  }
+
+  return (
+    <fieldset disabled={busy}>
+      <legend>Who Can Open My Data</legend>
+      <p>
+        {encryption.access === "server"
+          ? "The server can open my data"
+          : "Only my devices can open it"}
+      </p>
+      {encryption.access === "only_my_devices" && encryption.renewing && (
+        <p role="status">
+          Your device is still updating the keys for your account and shared spaces.
+        </p>
+      )}
+      {encryption.access === "server" && !newKey && (
+        <>
+          <button
+            type="button"
+            className="control"
+            onClick={() =>
+              void run(async () => {
+                setNewKey(await recoveryKey(current));
+                setSaved(false);
+              })
+            }
+          >
+            Only My Devices
+          </button>
+          <button
+            type="button"
+            className="control"
+            onClick={() =>
+              void run(async () => {
+                await repairServerKey(current);
+                setNotice("Server access repaired.");
+              })
+            }
+          >
+            Repair Server Access
+          </button>
+        </>
+      )}
+      {newKey && (
+        <form method="post" onSubmit={makePrivate}>
+          <p>
+            Keep the recovery key and passphrase separately. You can use either to unlock your data.
+          </p>
+          <output>{newKey}</output>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={saved}
+              onChange={(event) => setSaved(event.currentTarget.checked)}
+            />
+            I saved my recovery key
+          </label>
+          <label>
+            Passphrase
+            <input
+              name="passphrase"
+              type="password"
+              autoComplete="new-password"
+              maxLength={1024}
+              required
+            />
+          </label>
+          <label>
+            Confirm Passphrase
+            <input
+              name="confirmPassphrase"
+              type="password"
+              autoComplete="new-password"
+              maxLength={1024}
+              required
+            />
+          </label>
+          <button type="button" className="control" onClick={() => setNewKey(undefined)}>
+            Cancel
+          </button>
+          <button type="submit" className="control" disabled={!saved}>
+            Allow Only My Devices
+          </button>
+        </form>
+      )}
+      {encryption.access === "only_my_devices" && !reopen && (
+        <button type="button" className="control" onClick={() => setReopen(true)}>
+          Allow the Server
+        </button>
+      )}
+      {reopen && (
+        <>
+          <p>The server will be able to open your existing and future data.</p>
+          <button type="button" className="control" onClick={() => setReopen(false)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="control"
+            onClick={() =>
+              void run(async () => {
+                setCurrent(await changeAccess(current, { access: "server" }));
+                setReopen(false);
+              })
+            }
+          >
+            Allow the Server to Open My Data
+          </button>
+        </>
+      )}
+      {notice && <p role="status">{notice}</p>}
+    </fieldset>
   );
 }
 

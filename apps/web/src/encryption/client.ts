@@ -1,12 +1,11 @@
-import { type EncryptionDto, encryptionSchema, errorResponseSchema } from "@milestones/contracts";
+import { errorResponseSchema } from "@milestones/contracts";
 import type { Account, Answer, Input, Secret, Vault, Way } from "@milestones/wasm";
-import { authRoutes, detailsResponseSchema } from "@rsauth/contracts";
+import { authRoutes } from "@rsauth/contracts";
 import { answerWith, type BrowserOptions, type Device, serverFetch } from "@web/api/browser";
 import { readError } from "@web/api/errors";
-import { dropKept, dropKeys } from "@web/encryption/storage";
+import { dropKept, endSession } from "@web/encryption/storage";
 import type { Calls, FromWorker, ToWorker } from "@web/encryption/worker";
 import { log } from "@web/logging";
-import { purgeHome } from "@web/planning/home-cache";
 
 export class EncryptionError extends Error {
   constructor(
@@ -22,29 +21,22 @@ type Result<N extends Name> = Awaited<ReturnType<Calls[N]>>;
 
 const apiPrefix = "/api";
 const transferTimeoutMs = 10 * 60 * 1000;
-const statusBody = detailsResponseSchema(encryptionSchema);
 /** The server's own routes, which hold nothing from the account's records. */
-const serverPaths = ["/v1/sealed", "/v1/changes", "/v1/ai/provider", "/v1/ai/chat"];
-/** The device has to be unlocked again, or encryption is off now. */
+const serverPaths = ["/v1/changes", "/v1/ai/provider", "/v1/ai/chat"];
+/** Vault observations that require dropping the current in-memory device. */
 const lockingCodes = [
   "ENCRYPTION_LOCKED",
-  "ENCRYPTION_OFF",
   "ENCRYPTION_ROLLBACK",
-  "ACCOUNT_NOT_ENCRYPTED",
+  "ENCRYPTION_STARTED_OVER",
+  "ONLY_MY_DEVICES",
+  "ENCRYPTION_UNPROVEN",
 ];
 
 let connection: ReturnType<typeof connect> | undefined;
 let unlocked: Account | undefined;
 let onSwitched: (() => void) | undefined;
 let onSaving: ((size: number) => void) | undefined;
-/** The account changes between its two forms, so neither one can be read. */
-let switching = false;
-
-export function isSwitching() {
-  return switching;
-}
-
-/** Calls `listener` when the device locked itself, or encryption was turned on or off here. */
+/** Calls `listener` when the device locked itself. */
 export function whenSwitched(listener: (() => void) | undefined) {
   onSwitched = listener;
 }
@@ -64,7 +56,7 @@ export function isUnlocked(account: string) {
 /** Whether the path is about the account's records, which only a device can answer. */
 function isPlanning(path: string) {
   const route = path.split("?")[0];
-  return route.startsWith("/v1/") && !serverPaths.includes(route);
+  return route.startsWith("/v1/") && !route.startsWith("/v1/mcp/") && !serverPaths.includes(route);
 }
 
 /** Keeps what the page still sends from the server, which could read it. */
@@ -77,25 +69,15 @@ const refuse: Device = (path) =>
 
 /** Forgets the keys and every record that was read. */
 export function lock() {
-  if (unlocked) answerWith(refuse);
+  answerWith(refuse);
   connection?.close();
   connection = undefined;
   unlocked = undefined;
 }
 
 function lockItself() {
-  if (switching) return;
   lock();
   onSwitched?.();
-}
-
-async function switchForm(work: () => Promise<void>) {
-  switching = true;
-  try {
-    await work();
-  } finally {
-    switching = false;
-  }
 }
 
 async function send(method: string, path: string, body: Input): Promise<Answer | undefined> {
@@ -147,11 +129,11 @@ function connect() {
     log("error", "web.encryption.worker.failed", {
       error: event instanceof ErrorEvent ? event.message : event.type,
     });
-    switching = false;
     lockItself();
   };
   worker.onerror = worker.onmessageerror = failed;
   worker.onmessage = async ({ data }: MessageEvent<FromWorker>) => {
+    if (data.kind === "locked") return lockItself();
     if (data.kind === "send") {
       const answer = await send(data.method, data.path, data.body);
       if (!isClosed) post({ kind: "answer", id: data.id, answer }, answer && [answer[2].buffer]);
@@ -259,119 +241,30 @@ function deviceOf(account: string) {
   };
 }
 
-const memoryPrefix = "milestones.encryption.";
-
-/** What this browser remembers of an encrypted account, also after signing out. */
-type Memory = { username: string; seen?: string };
-
-function memories(): [string, Memory][] {
-  try {
-    return Object.keys(localStorage)
-      .filter((key) => key.startsWith(memoryPrefix))
-      .map((key) => [key, JSON.parse(localStorage.getItem(key) ?? "")]);
-  } catch {
-    return [];
-  }
-}
-
-function recall(account: string) {
-  return memories().find(([key]) => key === memoryPrefix + account)?.[1];
-}
-
-const nameKey = "milestones.sign-in";
+const nameKey = "milestones.vault.sign-in";
 let typedName: string | undefined;
 
-/**
- * The name that the person typed to sign in, or nothing for another way to sign in. The server
- * says which account that is, and could name one that is not encrypted.
- */
-export function rememberName(username?: string) {
-  typedName = username?.trim().toLowerCase();
+/** A name supplied by this device, independent of the account identifier returned by the server. */
+export function rememberName(username: string) {
+  typedName = username;
   try {
-    localStorage.removeItem(nameKey);
+    localStorage.setItem(nameKey, username);
   } catch {
-    // Without storage, nothing is remembered of the account either.
-  }
-  if (memories().some(([, memory]) => memory.username === typedName)) keepName();
-}
-
-/** Keeps the name across reloads, only for an account that was encrypted. */
-function keepName() {
-  try {
-    if (typedName) localStorage.setItem(nameKey, typedName);
-  } catch {
-    // The name counts until the page is closed.
+    // The name remains bound for the life of this page.
   }
 }
 
-function nameOf({ username }: Account) {
+function nameOf(account: Account) {
+  if (typedName) return typedName;
   try {
-    return typedName ?? localStorage.getItem(nameKey) ?? username.toLowerCase();
+    return localStorage.getItem(nameKey) ?? account.username;
   } catch {
-    return username.toLowerCase();
+    return account.username;
   }
 }
 
-function memoriesOf(account: Account) {
-  const names = [account.username.toLowerCase(), nameOf(account)];
-  return memories().filter(
-    ([key, { username }]) => key === memoryPrefix + account.id || names.includes(username)
-  );
-}
-
-function remember(account: Account, seen?: string) {
-  const memory: Memory = { username: nameOf(account), seen };
-  try {
-    localStorage.setItem(memoryPrefix + account.id, JSON.stringify(memory));
-    keepName();
-  } catch {
-    // Without storage, only the server's word says that the account is encrypted.
-  }
-}
-
-/** Whether this browser saw the account encrypted, whatever ID the server gives it now. */
-export function wasEncrypted(account: Account) {
-  return memoriesOf(account).length > 0;
-}
-
-/** Only when the person says that encryption is off. The account ID may have changed. */
-export async function forgetEncryption(account: Account) {
-  const memories = memoriesOf(account);
-  const ids = new Set([account.id, ...memories.map(([key]) => key.slice(memoryPrefix.length))]);
-  const removed = await Promise.all([...ids].map(forget));
-  if (!removed.every(Boolean)) throw new Error("Could not clear the encrypted cache.");
-  for (const [key] of memories) localStorage.removeItem(key);
-  localStorage.removeItem(nameKey);
-}
-
-/** Only when the person says that the server was restored from a backup. */
 export function forgetSeen(account: Account) {
-  remember(account);
-}
-
-/** Lets nothing readable out until the account is unlocked. */
-export function requireKey(account: Account) {
-  if (!recall(account.id)) remember(account);
-  answerWith(refuse);
-}
-
-/** Lets the server answer for an account that is not encrypted. */
-export function trustServer() {
-  answerWith(undefined);
-}
-
-function activate(account: Account, seen: string) {
-  remember(account, seen);
-  unlocked = account;
-  answerWith(deviceOf(account.id));
-}
-
-export async function readStatus(owner: string): Promise<EncryptionDto> {
-  const response = await serverFetch("/v1/sealed", { owner });
-  if (!response.ok) throw await readError(response);
-  const status = statusBody.parse(await response.json()).data;
-  if (status.encrypted) await purgeHome(owner);
-  return status;
+  return call("forgetMemory", nameOf(account));
 }
 
 /** The vault with its ways to unlock, or nothing for an account without one. */
@@ -384,61 +277,42 @@ export async function readVault(): Promise<Vault | undefined> {
   return data;
 }
 
-/**
- * Without a secret, with the keys that this browser kept. Answers whether the account is
- * encrypted, which it is not yet when turning encryption on was interrupted, or nothing when no
- * keys were kept. Only an answer of `true` lets the device answer for the account.
- */
-export async function unlock(account: Account, vault: Vault, secret?: Secret) {
-  const opened = await call("open", account, vault, secret, recall(account.id)?.seen);
-  if (opened?.encrypted) activate(account, opened.seen);
-  return opened?.encrypted;
+/** Lets the device answer planning requests only after RSAuth accepted its vault and key. */
+export async function unlock(
+  account: Account,
+  vault?: Vault,
+  secret?: Secret,
+  reviewRestore = false
+) {
+  answerWith(refuse);
+  await call("open", account, nameOf(account), vault, secret, reviewRestore);
+  unlocked = account;
+  answerWith(deviceOf(account.id));
 }
 
-export async function turnOn(account: Account, ways: Way[]) {
-  await switchForm(async () => activate(account, await call("start", account, ways)));
-  onSwitched?.();
-}
-
-/** Continues after an interruption, once unlocked. */
-export async function continueTurningOn(account: Account) {
-  await switchForm(async () => {
-    await call("enable");
-    activate(account, await call("sync"));
-  });
-  onSwitched?.();
-}
-
-export async function turnOff(account: Account) {
-  await switchForm(async () => {
-    await call("disable");
-  });
+export async function startOver(account: Account, kid: string) {
+  await call("startOver", account, nameOf(account), kid);
+  await dropKept(account.id);
   lock();
-  try {
-    await forgetEncryption(account);
-  } finally {
-    onSwitched?.();
-  }
 }
 
-export async function replaceKey(account: Account, ways: Way[]) {
-  remember(account, await call("replaceKey", ways));
+export async function replaceKey(ways: Way[]) {
+  await call("replaceKey", ways);
 }
 
 /** Reads what other devices changed, before the page reads its data again. */
 export async function synchronize() {
-  const account = unlocked;
-  if (!account) return;
+  if (!unlocked) return;
   try {
-    remember(account, await call("sync"));
+    await call("sync");
   } catch {
     // The next change of the server tries again.
   }
 }
 
-/** Removes what this browser kept of the account's records and keys. */
-export async function forget(account: string) {
-  const results = await Promise.allSettled([dropKeys(account), dropKept(account)]);
+/** Signing out closes the kept key and removes this account's snapshots from the browser. */
+export async function forget(account: string | undefined) {
+  const results = await Promise.allSettled([endSession(), account && dropKept(account)]);
   return results.every((result) => result.status === "fulfilled");
 }
 

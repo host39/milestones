@@ -1,7 +1,6 @@
 //! `milestones-mcp`: Milestones for AI clients that start a local program (ADR-007).
 //!
-//! It passes messages of an account without encryption on to the server. For an encrypted account
-//! it runs the tools itself, on records that only this computer can open.
+//! It opens encrypted records in this process and runs the planning tools on this computer.
 
 mod changes;
 pub mod commands;

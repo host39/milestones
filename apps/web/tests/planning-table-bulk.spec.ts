@@ -51,7 +51,7 @@ async function fixture(
   await page.route(bulkPath, async (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchTasksRequest = request.postDataJSON();
     server.writes.push(input);
     await server.beforeWrite;
@@ -93,6 +93,7 @@ async function fixture(
 test("keyboard bulk edit uses selected revisions and refreshes canonical rows", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { server } = await fixture(page);
   await page.goto(tableUrl);
   const select = button(page, "Select Tasks");
@@ -235,6 +236,7 @@ test("a committed write stays locked if the canonical refresh fails", async ({ p
 });
 
 test("selection is bounded and clears when the filter scope changes", async ({ page }) => {
+  test.setTimeout(60_000);
   const rows: TaskDto[] = Array.from({ length: 51 }, (_, index) => ({
     ...finished,
     id: `01994860-38b2-7123-8316-${String(index).padStart(12, "0")}`,

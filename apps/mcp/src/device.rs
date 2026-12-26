@@ -100,13 +100,12 @@ pub struct Device<S> {
     keys: Keys,
 }
 
-async fn refused(fault: Fault) -> Error {
+pub(crate) async fn refused(fault: Fault) -> Error {
     if let Fault::Vault(error) = fault {
         return error.into();
     }
     match fault.code().as_str() {
         "OFFLINE" => Error::Offline,
-        "ACCOUNT_NOT_ENCRYPTED" | "ENCRYPTION_OFF" => Error::NotEncrypted,
         "ENCRYPTION_LOCKED" => Error::Locked,
         "UNAUTHORIZED" => Error::Expired,
         _ => Error::Refused(fault.message().await),
@@ -135,36 +134,13 @@ impl<S: Server> Device<S> {
         changes: Changes,
     ) -> Result<Self> {
         let owner = me.id;
-        let engine = match Engine::open(server, me, keys.clone(), seen).await {
+        let engine = match Engine::connect(server, me, Some(keys), seen).await {
             Ok(engine) => engine,
             Err(fault) => return Err(refused(fault).await),
         };
-        match engine.is_encrypted().await {
-            Ok(true) => {}
-            Ok(false) => return Err(Error::NotEncrypted),
-            Err(fault) => return Err(refused(fault).await),
-        }
+        let keys = engine.keys().await;
         let (sender, jobs) = mpsc::unbounded_channel();
-        let planning = engine.services();
-        let services = Services {
-            sharing: Arc::clone(&planning.sharing),
-            people: Arc::new(planning.people.clone()),
-            projects: Arc::clone(&planning.projects),
-            goals: Arc::clone(&planning.goals),
-            work: Arc::clone(&planning.work),
-            dependencies: Arc::clone(&planning.dependencies),
-            fields: Arc::clone(&planning.fields),
-            views: Arc::clone(&planning.views),
-            labels: Arc::clone(&planning.labels),
-            search: Arc::clone(&planning.search),
-            attachments: planning
-                .attachments
-                .as_ref()
-                .map(|attachments| Arc::clone(&attachments.service)),
-            files: Some(Arc::new(Remote(sender))),
-            taskies: Arc::clone(&planning.taskies),
-            backups: None,
-        };
+        let services = Services::from_planning(engine.services(), Some(Arc::new(Remote(sender))));
         Ok(Self {
             engine,
             services,

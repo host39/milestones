@@ -1,23 +1,23 @@
 //! Encrypted accounts (ADR-006). The server checks who may change a record and which key sealed
 //! it. Everything else happens on a device that has the key.
 
-mod convert;
+mod backup;
 mod files;
 
 use std::collections::BTreeMap;
 
-use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
+use axum::{Extension, Json};
 use milestones_contracts::sealed::{
     EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest, PersonDto,
     SaveSealedRequest, SaveSpaceRequest, SavedSpaceDto, SealedChangeDto, SealedRecordDto, SpaceDto,
     SpaceInvitationDto, SpaceMemberDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
-    DetailsResponse, EncryptionDto, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
+    DetailsResponse, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
 };
 use milestones_core::domains::sealed::{
     MAX_CHANGES, ObservedAccount, RecordKind, Sealed, SealedChange, SealedRecord, SpaceScope,
@@ -45,7 +45,6 @@ const UNKNOWN: &str = "Unknown";
 /// Requests of an ordinary size.
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(encryption))
         .routes(routes!(spaces))
         .routes(routes!(invitations))
         .routes(routes!(save_space, delete_space))
@@ -65,33 +64,9 @@ pub fn uploads() -> OpenApiRouter<AppState> {
         .routes(routes!(save))
         .route_layer(DefaultBodyLimit::max(MAX_BODY))
         .route_layer(from_fn(deadline))
-        .merge(convert::router())
+        .merge(backup::router())
         .merge(files::router())
         .route_layer(from_fn(check_expected_owner))
-}
-
-/// Whether the account is encrypted, and whether it could be.
-#[utoipa::path(
-    get, path = "/api/v1/sealed", tag = "encryption", operation_id = "getEncryption",
-    security(("bearerAuth" = [])),
-    responses(
-        (status = 200, body = DetailsResponse<EncryptionDto>),
-        (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
-    )
-)]
-async fn encryption(
-    State(state): State<AppState>,
-    caller: Caller,
-) -> Result<Json<DetailsResponse<EncryptionDto>>, HttpError> {
-    Ok(details(EncryptionDto {
-        available: state.encryption.is_available(),
-        encrypted: state
-            .encryption
-            .service
-            .is_encrypted(caller.user_id)
-            .await?,
-    }))
 }
 
 fn details<T>(data: T) -> Json<DetailsResponse<T>> {
@@ -171,20 +146,23 @@ fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
     responses(
         (status = 200, body = DetailsResponse<SpacesDto>),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
 async fn spaces(
     State(state): State<AppState>,
     caller: Caller,
+    hosted: Option<Extension<crate::hosted::HostedRead>>,
 ) -> Result<Json<DetailsResponse<SpacesDto>>, HttpError> {
+    state.encryption.initialize_account(caller.user_id).await?;
     let service = &state.encryption.service;
-    service.require_encrypted(caller.user_id).await?;
-    let spaces = service.spaces(caller.user_id).await?;
+    let mut spaces = service.spaces(caller.user_id).await?;
+    if hosted.is_some() {
+        spaces.retain(|space| space.owner == caller.user_id);
+    }
     let members = service.members(&spaces).await?;
     let people = state
-        .planning
         .people
         .known(
             spaces
@@ -242,7 +220,7 @@ async fn spaces(
     responses(
         (status = 200, body = ListResponse<SpaceInvitationDto>),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -251,10 +229,9 @@ async fn invitations(
     caller: Caller,
 ) -> Result<Json<ListResponse<SpaceInvitationDto>>, HttpError> {
     let service = &state.encryption.service;
-    service.require_encrypted(caller.user_id).await?;
+    service.require_initialized(caller.user_id).await?;
     let invitations = service.invitations(caller.user_id).await?;
     let people = state
-        .planning
         .people
         .known(invitations.iter().map(|invitation| invitation.space.owner))
         .await?;
@@ -291,7 +268,7 @@ async fn invitations(
         (status = 400, description = "A goal cannot be in a goal", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 404, description = "The caller does not manage this group", body = ErrorResponse),
-        (status = 409, description = "The goal or project has another space, SEALED_HISTORY_CHANGED or ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "The goal or project has another space, SEALED_HISTORY_CHANGED or VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -314,7 +291,10 @@ async fn save_space(
         },
     };
     let encryption = &state.encryption;
-    encryption.service.require_encrypted(caller.user_id).await?;
+    encryption
+        .service
+        .require_initialized(caller.user_id)
+        .await?;
     encryption.require_manager(caller.user_id, id).await?;
     let history = encryption
         .service
@@ -446,7 +426,7 @@ async fn records(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT for a stale version or shared space position, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT for a stale version or shared space position, ENCRYPTION_KEY_REPLACED for another key than the current one", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "FILE_MISSING, RECORD_ID_RESERVED or SEALED_QUOTA_EXCEEDED", body = ErrorResponse),
@@ -458,6 +438,13 @@ async fn save(
     caller: Caller,
     JsonBody(input): JsonBody<SaveSealedRequest>,
 ) -> Result<StatusCode, HttpError> {
+    if input.archive.is_some() || input.transfer.is_some() || input.replacement.is_some() {
+        return Err(
+            DomainError::validation("Use the backup restore route for a backup.")
+                .with_field("changes")
+                .into(),
+        );
+    }
     let changes = input
         .changes
         .into_iter()
@@ -465,6 +452,7 @@ async fn save(
         .collect::<DomainResult<Vec<_>>>()?;
     let encryption = &state.encryption;
     let spaces = encryption.service.check(caller.user_id, &changes).await?;
+    let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
     encryption.admit(caller.user_id, &spaces, &changes).await?;
     encryption
         .service
@@ -481,7 +469,7 @@ async fn save(
     responses(
         (status = 200, body = DetailsResponse<IdDto>),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 422, description = "ACCOUNT_NOT_FOUND", body = ErrorResponse),
         (status = 429, description = "INVITE_RATE_LIMITED: too many lookups in a short time", body = ErrorResponse)
@@ -493,10 +481,9 @@ async fn find_person(
     JsonBody(input): JsonBody<FindPersonRequest>,
 ) -> Result<Json<DetailsResponse<IdDto>>, HttpError> {
     let service = &state.encryption.service;
-    service.require_encrypted(caller.user_id).await?;
+    service.require_initialized(caller.user_id).await?;
     service.count_lookup(caller.user_id)?;
     let id = state
-        .planning
         .people
         .find(input.account.trim())
         .await?
@@ -518,7 +505,7 @@ async fn find_person(
         (status = 200, description = "Visible account names", body = ListResponse<PersonDto>),
         (status = 400, description = "Too many accounts", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -536,7 +523,7 @@ async fn names(
         .service
         .visible_names(caller.user_id, &input.accounts)
         .await?;
-    let people = state.planning.people.known(visible).await?;
+    let people = state.people.known(visible).await?;
     let items: Vec<PersonDto> = people.keys().map(|id| person(&people, *id)).collect();
     Ok(Json(ListResponse {
         total: items.len() as u64,
@@ -558,7 +545,7 @@ async fn names(
         (status = 404, description = "No such space", body = ErrorResponse),
         (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 422, description = "MEMBER_NOT_ENCRYPTED, ALREADY_MEMBER, TOO_MANY_MEMBERS or TOO_MANY_INVITATIONS", body = ErrorResponse),
+        (status = 422, description = "MEMBER_KEY_UNAVAILABLE, ALREADY_MEMBER, TOO_MANY_MEMBERS or TOO_MANY_INVITATIONS", body = ErrorResponse),
         (status = 429, description = "INVITE_RATE_LIMITED", body = ErrorResponse)
     )
 )]

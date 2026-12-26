@@ -5,7 +5,6 @@
 
 mod host;
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use js_sys::{Array, Error, Uint8Array};
@@ -14,7 +13,7 @@ use milestones_client::{
     vault_code,
 };
 use rsauth::vault::prf::{Setup, Target, request_options};
-use rsauth::vault::{Header, Keys, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
+use rsauth::vault::{Header, Keys, Memory, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -59,6 +58,45 @@ fn write(value: &impl Serialize) -> Result<String, JsValue> {
     serde_json::to_string(value).map_err(|error| thrown("INVALID", &error.to_string()))
 }
 
+/// Browser settings also need RSAuth's read-only slot hints.
+#[derive(Serialize)]
+struct VaultForBrowser<'a> {
+    scheme: &'a str,
+    kid: &'a str,
+    epoch: i64,
+    verifier: &'a str,
+    seal: &'a str,
+    slots: Vec<SlotForBrowser<'a>>,
+}
+
+#[derive(Serialize)]
+struct SlotForBrowser<'a> {
+    #[serde(flatten)]
+    slot: &'a Slot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<bool>,
+}
+
+impl<'a> From<&'a Header> for VaultForBrowser<'a> {
+    fn from(header: &'a Header) -> Self {
+        Self {
+            scheme: &header.scheme,
+            kid: &header.kid,
+            epoch: header.epoch,
+            verifier: &header.verifier,
+            seal: &header.seal,
+            slots: header
+                .slots
+                .iter()
+                .map(|slot| SlotForBrowser {
+                    slot,
+                    stale: slot.stale.then_some(true),
+                })
+                .collect(),
+        }
+    }
+}
+
 fn slots(keys: &Keys, ways: &str) -> Result<Vec<Slot>, JsValue> {
     let ways: Vec<Way> = read(ways)?;
     let slots = ways.iter().map(|way| way.slot(keys, None));
@@ -69,6 +107,12 @@ fn slots(keys: &Keys, ways: &str) -> Result<Vec<Slot>, JsValue> {
 #[wasm_bindgen(js_name = checkBackupSize)]
 pub async fn check_backup_file_size(size: u64) -> Result<(), JsValue> {
     done(check_backup_size(size)).await
+}
+
+/// Location of the nonsecret vault memory, normalized by RSAuth.
+#[wasm_bindgen(js_name = memoryPlace)]
+pub fn memory_place(server: &str, username: &str) -> String {
+    Memory::place(server, username)
 }
 
 /// A new recovery key, to show once.
@@ -124,58 +168,58 @@ struct Choice {
 #[wasm_bindgen]
 pub struct Device {
     engine: Engine<Host>,
-    exported: RefCell<String>,
 }
 
 #[wasm_bindgen]
 impl Device {
-    /// Turns encryption on. `ways` need a recovery key.
-    pub async fn start(host: Host, account: String, ways: String) -> Result<Device, JsValue> {
-        let account: Me = read(&account)?;
-        let keys = Keys::generate(&mut random);
-        let slots = slots(&keys, &ways)?;
-        let exported = keys.export().to_string();
-        match Engine::start(host, account, keys, slots).await {
-            Ok(engine) => Ok(Self {
-                engine,
-                exported: RefCell::new(exported),
-            }),
-            Err(fault) => Err(failed(fault).await),
-        }
-    }
-
-    /// Unlocks the vault. `seen` is what [`Device::seen`] answered last.
+    /// Opens an account silently when its server can open it. A private account supplies a slot
+    /// secret or the key from the still-active browser session.
     pub async fn open(
         host: Host,
         account: String,
-        header: String,
-        secret: String,
+        header: Option<String>,
+        secret: Option<String>,
         seen: Option<String>,
+        review_restore: bool,
     ) -> Result<Device, JsValue> {
         let account: Me = read(&account)?;
-        let header: Header = read(&header)?;
-        let secret: Unlock = read(&secret)?;
+        let header: Option<Header> = header.as_deref().map(read).transpose()?;
+        let secret: Option<Unlock> = secret.as_deref().map(read).transpose()?;
         let seen: Option<Seen> = seen.as_deref().map(read).transpose()?;
-        let epoch = seen.as_ref().map(|seen| seen.epoch);
-        let keys = secret.open(&header, epoch).map_err(refused)?;
-        let exported = keys.export().to_string();
-        match Engine::open(host, account, keys, seen).await {
-            Ok(engine) => Ok(Self {
-                engine,
-                exported: RefCell::new(exported),
-            }),
-            Err(fault) => Err(failed(fault).await),
-        }
+        let held = match secret {
+            Some(Unlock::Kept { keys }) => Some(Keys::import(&keys).map_err(refused)?),
+            Some(secret) => {
+                let header = header
+                    .as_ref()
+                    .ok_or_else(|| refused(VaultError::MissingSlot))?;
+                let epoch = if review_restore {
+                    None
+                } else {
+                    seen.as_ref().and_then(|seen| seen.memory.seen())
+                };
+                Some(secret.open(header, epoch).map_err(refused)?)
+            }
+            None => None,
+        };
+        let engine = if review_restore {
+            let (Some(keys), Some(seen), Some(header)) = (held, seen, header) else {
+                return Err(refused(VaultError::Unproven));
+            };
+            done(Engine::review_private_restore(host, account, keys, seen, &header).await).await?
+        } else {
+            done(Engine::connect(host, account, held, seen).await).await?
+        };
+        Ok(Self { engine })
     }
 
-    /// The keys, for a device that stays unlocked. A secret.
-    pub fn keys(&self) -> String {
-        self.exported.borrow().clone()
+    #[wasm_bindgen(js_name = startOver)]
+    pub async fn start_over(host: Host, kid: String) -> Result<(), JsValue> {
+        done(Engine::start_over(&host, &kid).await).await
     }
 
-    #[wasm_bindgen(js_name = isEncrypted)]
-    pub async fn is_encrypted(&self) -> Result<bool, JsValue> {
-        done(self.engine.is_encrypted().await).await
+    /// The keys of this browser session. A secret.
+    pub async fn keys(&self) -> String {
+        self.engine.keys().await.export().to_string()
     }
 
     /// What to keep for the next [`Device::open`].
@@ -304,9 +348,16 @@ impl Device {
         file: Vec<u8>,
         password: Option<String>,
         replacement: Option<String>,
+        transfer: Option<String>,
     ) -> Result<String, JsValue> {
-        let restored = self.engine.restore_backup(file, password, replacement);
-        write(&done(restored.await).await?)
+        let restored = if let Some(token) = transfer {
+            self.engine.transfer_backup(file, password, token).await
+        } else {
+            self.engine
+                .restore_backup(file, password, replacement)
+                .await
+        };
+        write(&done(restored).await?)
     }
 
     pub async fn problems(&self) -> Result<String, JsValue> {
@@ -355,7 +406,8 @@ impl Device {
     }
 
     pub async fn vault(&self) -> Result<String, JsValue> {
-        write(&done(self.engine.vault().await).await?)
+        let header = done(self.engine.vault().await).await?;
+        write(&VaultForBrowser::from(&header))
     }
 
     /// Adds a way to unlock, or makes the one of the slot `replaced` again.
@@ -371,7 +423,8 @@ impl Device {
                 changes.replace(slot)
             })
         });
-        write(&done(change.await).await?)
+        let header = done(change.await).await?;
+        write(&VaultForBrowser::from(&header))
     }
 
     #[wasm_bindgen(js_name = removeWay)]
@@ -379,16 +432,27 @@ impl Device {
         let change = self
             .engine
             .change_vault(|changes, _| Ok(changes.remove(slot)));
-        write(&done(change.await).await?)
+        let header = done(change.await).await?;
+        write(&VaultForBrowser::from(&header))
     }
 
-    /// Continues turning encryption on.
-    pub async fn enable(&self) -> Result<(), JsValue> {
-        done(self.engine.enable().await).await
+    #[wasm_bindgen(js_name = onlyMyDevices)]
+    pub async fn only_my_devices(&self, ways: String) -> Result<(), JsValue> {
+        let keys = Keys::generate(&mut random);
+        let slots = slots(&keys, &ways)?;
+        done(self.engine.only_my_devices(keys, slots).await).await?;
+        Ok(())
     }
 
-    pub async fn disable(&self) -> Result<(), JsValue> {
-        done(self.engine.disable().await).await
+    #[wasm_bindgen(js_name = openToServer)]
+    pub async fn open_to_server(&self) -> Result<(), JsValue> {
+        done(self.engine.open_to_server().await).await?;
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = restoreServerKey)]
+    pub async fn restore_server_key(&self) -> Result<(), JsValue> {
+        done(self.engine.restore_server_key().await).await
     }
 
     /// Every device has to unlock again, with one of the new `ways`.
@@ -396,10 +460,7 @@ impl Device {
     pub async fn replace_key(&self, ways: String) -> Result<(), JsValue> {
         let keys = Keys::generate(&mut random);
         let slots = slots(&keys, &ways)?;
-        let exported = keys.export().to_string();
-        done(self.engine.replace_key(keys, slots).await).await?;
-        self.exported.replace(exported);
-        Ok(())
+        done(self.engine.replace_key(keys, slots).await).await
     }
 }
 
@@ -412,5 +473,35 @@ async fn done<T>(result: Result<T, Fault>) -> Result<T, JsValue> {
     match result {
         Ok(done) => Ok(done),
         Err(fault) => Err(failed(fault).await),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Header, VaultForBrowser};
+    use serde_json::json;
+
+    #[test]
+    fn browser_vault_preserves_read_only_slot_hints() {
+        let response = json!({
+            "scheme": "rsauth/v1",
+            "kid": "account-key",
+            "epoch": 2,
+            "verifier": "verifier",
+            "seal": "seal",
+            "slots": [
+                {"id": "password", "kind": "password", "scheme": "password/v1", "label": "", "stale": true},
+                {"id": "recovery", "kind": "recovery_key", "scheme": "recovery/v1", "label": "", "wrap": "wrap"},
+                {"id": "server", "kind": "server", "scheme": "server/v1", "label": "", "stale": true}
+            ]
+        });
+        let header: Header = serde_json::from_value(response.clone()).expect("read vault response");
+        let browser =
+            serde_json::to_value(VaultForBrowser::from(&header)).expect("write browser vault");
+        assert_eq!(browser, response);
+
+        let provider = serde_json::to_value(&header).expect("write provider header");
+        assert!(provider["slots"][0].get("stale").is_none());
+        assert!(provider["slots"][2].get("stale").is_none());
     }
 }

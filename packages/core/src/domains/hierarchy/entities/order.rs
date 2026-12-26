@@ -321,10 +321,10 @@ mod tests {
 
     fn movement() -> TaskMove {
         TaskMove {
-            task_id: Uuid::now_v7(),
+            task_id: crate::clock::identifier(),
             task_revision: 1,
-            previous_id: Some(Uuid::now_v7()),
-            next_id: Some(Uuid::now_v7()),
+            previous_id: Some(crate::clock::identifier()),
+            next_id: Some(crate::clock::identifier()),
             status: None,
         }
     }

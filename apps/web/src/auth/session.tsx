@@ -8,7 +8,6 @@ import { forget, lock } from "@web/encryption/client";
 import { Gate } from "@web/encryption/gate";
 import { clearEncryptedCache, endSession } from "@web/encryption/storage";
 import type { PlanningConnection } from "@web/planning/data";
-import { claimHome, type HomeLease, observeHomeEpoch, purgeHome } from "@web/planning/home-cache";
 import { LogOut } from "lucide-react";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -41,26 +40,30 @@ function failedSession(
   return { kind: "error", message: sessionError(error) };
 }
 
+// Drop the retired plaintext Home cache. Never create, read or migrate it.
+function discardRetiredHome() {
+  try {
+    indexedDB.deleteDatabase("milestones-home");
+  } catch {
+    // Browsers can deny storage. Session checks must still run.
+  }
+}
+
+function closeWorkspace() {
+  lock();
+  discardRetiredHome();
+}
+
 export function Session() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState(false);
   const [cached, setCached] = useState(false);
   const [cleanupFailed, setCleanupFailed] = useState(false);
+  const [deniedOwner, setDeniedOwner] = useState<string>();
   const verifiedOwner = useRef<string | undefined>(undefined);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
-  const [lease, setLease] = useState<HomeLease>();
-  const activeLease = useRef(lease);
-  const changeLease = useCallback((next?: HomeLease) => {
-    activeLease.current = next;
-    setLease(next);
-  }, []);
-  const clearHome = useCallback(() => {
-    lock();
-    changeLease();
-    void purgeHome();
-  }, [changeLease]);
   const foreground = useRef<number | undefined>(undefined);
   const frozen = useRef(false);
   const [connection, setConnection] = useState<PlanningConnection>(() => ({
@@ -79,8 +82,7 @@ export function Session() {
       result: Awaited<ReturnType<typeof current>>,
       version: number,
       confirm: boolean,
-      checking: PlanningConnection,
-      epoch: string | undefined
+      checking: PlanningConnection
     ) => {
       if (!result || version !== revision.current) return;
       setState(sessionState(result, confirm));
@@ -92,21 +94,17 @@ export function Session() {
       verifiedOwner.current = id;
       setCached(false);
       if (previous && previous !== id) {
-        lock();
-        void endSession(previous).catch(() => setCleanupFailed(true));
+        setDeniedOwner(undefined);
+        closeWorkspace();
+        void endSession().catch(() => setCleanupFailed(true));
       }
       if (pending || disabled) {
         discardExportKey();
-        void endSession(id).catch(() => setCleanupFailed(true));
-        return clearHome();
+        void endSession().catch(() => setCleanupFailed(true));
+        closeWorkspace();
       }
-      if (activeLease.current?.owner === id) return;
-      changeLease();
-      void claimHome(epoch, id).then((next) => {
-        if (version === revision.current) changeLease(next);
-      });
     },
-    [changeConnection, changeLease, clearHome, getConnection]
+    [changeConnection, getConnection]
   );
 
   const refresh = useCallback(
@@ -122,14 +120,14 @@ export function Session() {
       async function onDenial() {
         if (version !== revision.current) return false;
         denied = true;
-        clearHome();
+        closeWorkspace();
         discardExportKey();
         setState({ kind: "loading" });
         const owner = verifiedOwner.current;
         verifiedOwner.current = undefined;
         if (owner) channel.current?.postMessage("expired");
         try {
-          const retained = await endSession(owner);
+          const retained = await endSession();
           if (version === revision.current) setCached(retained);
         } catch {
           setCleanupFailed(true);
@@ -137,10 +135,8 @@ export function Session() {
         return version === revision.current;
       }
       try {
-        const epoch = activeLease.current?.epoch ?? (await observeHomeEpoch());
-        if (version !== revision.current) return;
         const result = await current(onDenial);
-        acceptVerification(result, version, confirm, checking, epoch);
+        acceptVerification(result, version, confirm, checking);
       } catch (error) {
         if (version !== revision.current) return;
         const connection = getConnection();
@@ -149,12 +145,20 @@ export function Session() {
         if (foreground.current === version) foreground.current = undefined;
       }
     },
-    [acceptVerification, clearHome, getConnection]
+    [acceptVerification, getConnection]
   );
-  const recheck = useCallback(() => {
-    clearHome();
-    void refresh();
-  }, [clearHome, refresh]);
+  const recheck = useCallback(
+    (owner?: string) => {
+      closeWorkspace();
+      setDeniedOwner(owner);
+      setState({ kind: "loading" });
+      void refresh();
+    },
+    [refresh]
+  );
+  const recheckWorkspace = useCallback(() => {
+    recheck(verifiedOwner.current);
+  }, [recheck]);
   const recheckStream = useCallback(() => {
     if (foreground.current === undefined) void refresh({ background: true });
   }, [refresh]);
@@ -174,6 +178,7 @@ export function Session() {
   }, [changeConnection, refresh]);
 
   useEffect(() => {
+    discardRetiredHome();
     const events = new BroadcastChannel("milestones.session");
     channel.current = events;
     events.onmessage = ({ data }) => {
@@ -181,13 +186,12 @@ export function Session() {
         verifiedOwner.current = undefined;
         discardExportKey();
       }
-      setState({ kind: "loading" });
       recheck();
     };
     function freeze(event: PageTransitionEvent) {
       if (!event.persisted) return;
       frozen.current = true;
-      clearHome();
+      closeWorkspace();
       revision.current++;
       // The browser may capture the current DOM before a React update can paint.
       flushSync(() => setState({ kind: "loading" }));
@@ -208,7 +212,7 @@ export function Session() {
       events.close();
       channel.current = null;
     };
-  }, [changeConnection, clearHome, recheck, refresh]);
+  }, [changeConnection, recheck, refresh]);
 
   useEffect(() => {
     if (state.kind !== "account" || leaving) return;
@@ -219,6 +223,7 @@ export function Session() {
 
   function changed(action: "login" | "logout") {
     channel.current?.postMessage("changed");
+    setDeniedOwner(undefined);
     setState({ kind: "loading" });
     void refresh({ confirm: action === "login" });
   }
@@ -226,13 +231,13 @@ export function Session() {
   async function signOut() {
     const owner = state.kind === "account" ? state.user.id : undefined;
     revision.current++;
-    clearHome();
+    closeWorkspace();
     discardExportKey();
     verifiedOwner.current = undefined;
     setLeaving(true);
     setError(false);
     try {
-      if (owner && !(await forget(owner))) setCleanupFailed(true);
+      if (!(await forget(owner))) setCleanupFailed(true);
       channel.current?.postMessage("expired");
       await logout();
       changed("logout");
@@ -251,6 +256,21 @@ export function Session() {
   );
   if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
     const { id, displayName, username, email } = state.user;
+    if (deniedOwner === id)
+      return (
+        <main className="auth">
+          <div className="auth-panel">
+            {warning}
+            <p role="alert">Couldn’t load your workspace.</p>
+            <button type="button" className="control" onClick={() => setDeniedOwner(undefined)}>
+              {messages.retry}
+            </button>
+            <button type="button" className="control" onClick={() => void signOut()}>
+              {messages.signOut}
+            </button>
+          </div>
+        </main>
+      );
     return (
       <>
         {warning}
@@ -261,20 +281,15 @@ export function Session() {
           recheck={recheck}
           logoutFailed={error}
         >
-          {(encrypted) => (
-            <Planning
-              key={String(encrypted)}
-              encrypted={encrypted}
-              account={{ id, displayName, username, email }}
-              connection={connection}
-              getConnection={getConnection}
-              signOut={signOut}
-              logoutFailed={error}
-              lease={!encrypted && lease?.owner === id ? lease : undefined}
-              recheck={recheck}
-              recheckStream={recheckStream}
-            />
-          )}
+          <Planning
+            account={{ id, displayName, username, email }}
+            connection={connection}
+            getConnection={getConnection}
+            signOut={signOut}
+            logoutFailed={error}
+            recheck={recheckWorkspace}
+            recheckStream={recheckStream}
+          />
         </Gate>
       </>
     );

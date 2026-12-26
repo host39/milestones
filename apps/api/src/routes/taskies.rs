@@ -1,5 +1,7 @@
 //! Owner-scoped planning projection and optional reciprocal reference writes.
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::{Extension, Json};
@@ -9,6 +11,7 @@ use milestones_core::domains::taskies::{
     ReferencePush, Rejected, SyncPage, cursor,
 };
 use milestones_core::{AppLink, DomainError, LinkApp};
+use milestones_device::{TaskiesChange, TaskiesScope};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,6 +20,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::{Builder, Uuid, Variant, Version};
 
+use crate::hosted::hosted_fault;
 use crate::{AppConfig, AppState, BrowserRequest};
 
 const LINK_HEADER: HeaderName = HeaderName::from_static("x-taskies-link");
@@ -337,19 +341,6 @@ impl WireAccepted {
     }
 }
 
-impl SyncResponse {
-    /// The answer to one paired edit.
-    fn accepted(kind: &'static str, value: Accepted) -> Self {
-        Self {
-            cursor: value.sequence,
-            accepted: vec![WireAccepted::new(kind, value)],
-            rejected: Vec::new(),
-            pull: Vec::new(),
-            more: false,
-        }
-    }
-}
-
 #[derive(Serialize, ToSchema)]
 struct WireRejected {
     kind: String,
@@ -412,13 +403,13 @@ impl From<PullPage> for SyncResponse {
     }
 }
 
-impl From<SyncPage> for SyncResponse {
-    fn from(result: SyncPage) -> Self {
+impl SyncResponse {
+    fn sync(kind: &'static str, result: SyncPage) -> Self {
         Self {
             accepted: result
                 .accepted
                 .into_iter()
-                .map(|value| WireAccepted::new("tasks", value))
+                .map(|value| WireAccepted::new(kind, value))
                 .collect(),
             rejected: result
                 .rejected
@@ -481,17 +472,25 @@ async fn pull(
     )?;
     let after = cursor(request.cursor)?;
     let owner = caller.user_id;
-    let service = &state.taskies;
+    if !state.encryption.server_can_open(owner).await? {
+        return Err(unavailable("TASKIES_LINK_UNAVAILABLE"));
+    }
     let flags = &state.config;
     let writes = flags.taskies_reference_writes_enabled;
-    let reply = match request.action()? {
+    let action = match request.action()? {
         SyncAction::Labels(project) => {
             require(
                 writes,
                 "Taskies label links are disabled.",
                 "TASKIES_LABEL_DISABLED",
             )?;
-            service.pull_labels(owner, after, project).await?.into()
+            Operation::Read(TaskiesScope::Labels(project), None)
+        }
+        SyncAction::Project(project, task) => {
+            Operation::Read(TaskiesScope::Project(project, task), None)
+        }
+        SyncAction::Pull(task) => {
+            Operation::Read(task.map_or(TaskiesScope::Account, TaskiesScope::Task), None)
         }
         SyncAction::PairLabel(label) => {
             require(
@@ -499,12 +498,7 @@ async fn pull(
                 "Taskies label links are disabled.",
                 "TASKIES_LABEL_DISABLED",
             )?;
-            let kind = match label.assign_project_id {
-                Some(_) => "tasks",
-                None => "labels",
-            };
-            let accepted = service.pair_label(owner, label.try_into()?).await?;
-            SyncResponse::accepted(kind, accepted)
+            Operation::Write(TaskiesChange::Label(label.try_into()?))
         }
         SyncAction::ImportTime(time) => {
             require(
@@ -512,20 +506,14 @@ async fn pull(
                 "Taskies time import is disabled.",
                 "TASKIES_TIME_DISABLED",
             )?;
-            let accepted = service.import_time(owner, time.try_into()?).await?;
-            SyncResponse::accepted("tasks", accepted)
-        }
-        SyncAction::Project(project, task) => {
-            let page = service.pull_project(owner, after, project, task).await?;
-            page.into()
+            let mut input = milestones_core::domains::taskies::TimeImport::try_from(time)?;
+            input.validate()?;
+            Operation::Write(TaskiesChange::Time(input))
         }
         SyncAction::DeletionState(target) => {
             require_deletions(flags)?;
             let reference = AppLink::new(LinkApp::Taskies, target.server, target.id)?;
-            let page = service
-                .paired_deletion_state(owner, target.task_id, &reference)
-                .await?;
-            page.into()
+            Operation::Read(TaskiesScope::Task(target.task_id), Some(reference))
         }
         SyncAction::Create(create) => {
             require(
@@ -533,25 +521,59 @@ async fn pull(
                 "Creating tasks from Taskies is disabled on this server.",
                 "TASKIES_CREATE_DISABLED",
             )?;
-            let accepted = service.create_task(owner, create.bind(owner)?).await?;
-            SyncResponse::accepted("tasks", accepted)
+            Operation::Write(TaskiesChange::Create(create.bind(owner)?))
         }
-        SyncAction::Pull(Some(task)) => service.pull_task(owner, after, task).await?.into(),
-        SyncAction::Pull(None) => service.pull(owner, after).await?.into(),
         SyncAction::Push(changes, task) => {
             if changes.iter().any(|change| change.deletion_for.is_some()) {
                 require_deletions(flags)?;
             }
-            let changes = references(changes, writes)?;
-            let task =
-                task.ok_or_else(|| DomainError::validation("Select the Milestones task to link."))?;
-            let result = service
-                .push_references(owner, after, changes, Some(task))
-                .await?;
-            result.into()
+            Operation::Write(TaskiesChange::Push(references(changes, writes)?, task))
         }
     };
-    Ok(Json(reply))
+    let hosted = Arc::clone(&state.hosted);
+    let encryption = Arc::clone(&state.encryption);
+    let (reason, permission) = match &action {
+        Operation::Read(..) => (
+            "milestones.taskies.pull",
+            hosted.owner_read(caller, headers)?,
+        ),
+        Operation::Write(_) => (
+            "milestones.taskies.write",
+            hosted.owner_write(caller, headers)?,
+        ),
+    };
+    hosted
+        .run(state, owner, reason, permission, async move |engine| {
+            let outcome = match action {
+                Operation::Read(scope, deletion) => engine.taskies_read(scope, deletion.as_ref()),
+                Operation::Write(change) => {
+                    let before = encryption.taskies_positions(owner).await?;
+                    match engine.taskies_write(after, &before, &change).await {
+                        Ok(outcome) => outcome,
+                        Err(milestones_client::Fault::Domain(error)) => return Err(error.into()),
+                        Err(fault) => return Err(hosted_fault(fault).await),
+                    }
+                }
+            };
+            let kind = outcome.accepted_kind();
+            let feed = encryption.taskies_positions(owner).await?;
+            let sync = engine.taskies_response(after, &feed, outcome).await?;
+            Ok(Json(SyncResponse::sync(kind, sync)))
+        })
+        .await
+}
+
+enum Operation {
+    Read(TaskiesScope, Option<AppLink>),
+    Write(TaskiesChange),
+}
+
+fn unavailable(code: &'static str) -> HttpError {
+    HttpError::Status {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message: "This Taskies operation is unavailable with the account’s current link and vault settings.",
+        code,
+    }
 }
 
 fn gate(enabled: bool, browser: bool, headers: &HeaderMap) -> Result<(), HttpError> {

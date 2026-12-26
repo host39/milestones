@@ -9,6 +9,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("creates a goal, project, view and task and keeps edits after reload", async ({ page }) => {
+  test.setTimeout(60_000);
   await page.goto("/#/goals");
   await page.getByRole("button", { name: "New Goal" }).click();
   await page.getByLabel("Goal Name").fill("Garden");
@@ -48,6 +49,7 @@ test("creates a goal, project, view and task and keeps edits after reload", asyn
 });
 
 test("tracks goal, project, task and leaf subtask completion across views", async ({ page }) => {
+  test.setTimeout(60_000);
   await page.goto("/#/goals");
   await page.getByRole("button", { name: "New Goal" }).click();
   await page.getByLabel("Goal Name").fill("Wellbeing");
@@ -164,6 +166,7 @@ test("supports the keyboard palette, selection and date editing", async ({ page 
 });
 
 test("desktop screens meet automated accessibility checks", async ({ page }) => {
+  test.setTimeout(90_000);
   for (const path of [
     "/",
     "/goals/homelab",

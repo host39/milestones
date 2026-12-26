@@ -8,10 +8,11 @@ export const wayNames: Record<Slot["kind"], string> = {
   passphrase: "Passphrase",
   recovery_key: "Recovery Key",
   security_key: "Security Key",
+  server: "The Server",
 };
 
 /** The typed ways. A security key has its own dialog in the browser. */
-export type TypedKind = Exclude<Slot["kind"], "security_key">;
+export type TypedKind = Exclude<Slot["kind"], "security_key" | "server">;
 
 export async function typedSecret(
   account: Account,
@@ -49,6 +50,11 @@ const explanations: Record<string, string> = {
   ENCRYPTION_ROLLBACK:
     "The server sent an older key than this browser has seen, so nothing was unlocked. Ask the administrator whether a backup was restored.",
   ENCRYPTION_FAILED: "The server sent something that your key can’t open. Nothing was changed.",
+  ENCRYPTION_STARTED_OVER:
+    "This account started over on the server. Review your recovery options before opening it again.",
+  ONLY_MY_DEVICES:
+    "This browser remembers that only your devices could open your data. It refused the server’s key.",
+  ENCRYPTION_UNPROVEN: "The vault could not be verified. Your data is still locked.",
   ENCRYPTION_LOCKED: "Your data was locked. Unlock it and try again.",
   REAUTH_REQUIRED: "Sign out, sign in again and repeat this within a few minutes.",
   OFFLINE: "Can’t reach the server. Check your connection and try again.",

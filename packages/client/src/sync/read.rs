@@ -93,7 +93,11 @@ impl State {
         let kid = |held: &Held| Some(held.group.as_ref()?.keys().kid().to_string());
         let known = kid(&held);
         if held.is_shared() && (held.group.is_none() || self.stale) {
-            let opened = self.circle.open_group(api, id, held.info.owner.id).await;
+            let access = self.access();
+            let opened = self
+                .circle
+                .open_group(api, id, held.info.owner.id, access)
+                .await;
             match opened {
                 Ok(group) => held.group = Some(group),
                 Err(Fault::Vault(error)) => {
@@ -107,6 +111,12 @@ impl State {
                     return Err(fault);
                 }
             }
+        }
+        if let Some(group) = &held.group
+            && held.info.owner.id == self.account
+            && group.needs_renewal(&self.circle.identity)?
+        {
+            held.sharing_pending = true;
         }
         let result = if held.is_shared() && held.group.is_none() {
             Ok(())
@@ -256,7 +266,12 @@ impl State {
             return Ok(Err(VaultError::OtherKey));
         }
         if held.is_shared() {
-            match self.circle.open_group(api, space, held.info.owner.id).await {
+            let access = self.access();
+            match self
+                .circle
+                .open_group(api, space, held.info.owner.id, access)
+                .await
+            {
                 Ok(group) => held.group = Some(group),
                 Err(Fault::Vault(error)) => return Ok(Err(error)),
                 Err(fault) => return Err(fault),

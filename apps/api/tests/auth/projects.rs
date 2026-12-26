@@ -1,15 +1,12 @@
-use std::sync::Arc;
-
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
-use jiff::Timestamp;
-use milestones_core::{Edit, WorkFields, WorkParent, WorkService};
-use milestones_database::{DbPool, repositories::PgWorkRepository};
+use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
+use crate::sealed::work_tombstone;
 use crate::{data, goals, read, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects";
@@ -372,31 +369,17 @@ async fn clear(client: &Client<'_>, path: &str) {
     );
 }
 
-async fn cascade(pool: DbPool, client: &Client<'_>, owner: Uuid, path: &str) {
-    let id = data(&client.get(path).await.body, "id")
-        .parse()
-        .expect("project ID");
-    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
-    let parent = WorkParent::Project(id);
-    let edit = Edit {
-        owner,
-        actor: owner,
-        id,
-        expected_revision: 3,
-        at: Timestamp::now(),
-    };
-    let task = work
-        .create(
-            parent,
-            edit,
-            None,
-            WorkFields {
-                title: "Plant seeds".into(),
-                ..Default::default()
-            },
+async fn cascade(client: &Client<'_>, session: &Value, path: &str) {
+    let task = client
+        .write(
+            "POST",
+            &format!("{path}/tasks"),
+            Some("\"3\""),
+            json!({"title":"Plant seeds"}),
         )
-        .await
-        .expect("task");
+        .await;
+    assert_eq!(task.status, StatusCode::CREATED, "{}", task.body);
+    let task = data(&task.body, "id");
     assert_eq!(client.get(path).await.headers[ETAG], "\"4\"");
     let deleted = client
         .write("DELETE", path, Some("\"4\""), Value::Null)
@@ -404,22 +387,14 @@ async fn cascade(pool: DbPool, client: &Client<'_>, owner: Uuid, path: &str) {
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     assert!(deleted.body.is_null());
     hidden(client, path).await;
-    let deleted_child: bool = sqlx::query_scalar(
-        "SELECT deleted_at IS NOT NULL FROM records WHERE owner_id=$1 AND id=$2",
-    )
-    .bind(owner)
-    .bind(task.id())
-    .fetch_one(&pool)
-    .await
-    .expect("task tombstone");
-    assert!(deleted_child);
+    work_tombstone(client, session, task, 2).await;
     assert_eq!(client.get(COLLECTION).await.body["total"], 1);
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn scopes_projects_and_links_to_real_sessions(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -451,12 +426,7 @@ async fn scopes_projects_and_links_to_real_sessions(pool: DbPool) {
     unavailable(&owner, &path, &removed).await;
     edits(&owner, &path, &link).await;
     clear(&owner, &path).await;
-    let id = user["data"]["user"]["id"]
-        .as_str()
-        .expect("owner")
-        .parse()
-        .expect("ID");
-    cascade(pool, &owner, id, &path).await;
+    cascade(&owner, &user, &path).await;
     let history = format!("{path}/activity");
     failure(
         &other.get(&history).await,

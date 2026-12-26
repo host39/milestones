@@ -26,11 +26,11 @@ Open `~/.config/milestones/.env` in a private editor. Add `WEB_ORIGIN=https://mi
 | --- | --- |
 | `DB_PASSWORD` | Password for the Milestones PostgreSQL role |
 | `POSTGRES_ADMIN_PASSWORD` | Separate password for PostgreSQL initialization and administration |
-| `AUTH_ENCRYPTION_KEY` | RSAuth key that encrypts display names |
+| `AUTH_ENCRYPTION_KEY` | RSAuth key for server-readable fields and server-held vault keys |
 | `AUTH_OPAQUE_SETUP` | RSAuth server setup for password sign-in |
 | `AUTH_SETUP_TOKEN` | First administrator registration token |
 
-Keep both database passwords and the RSAuth keys stable across restarts. Store a secure copy with your backups. The API uses the Milestones role, which can create and update the application schemas. Only the PostgreSQL container receives the administration password. [Environment Variables](./env.md) lists the accepted formats.
+Keep both database passwords and the RSAuth keys stable across restarts. Store the RSAuth encryption key in a separate secret backup. The API uses the Milestones role, which can create and update the application schemas. Only the PostgreSQL container receives the administration password. [Environment Variables](./env.md) lists the accepted formats.
 
 Forward that origin through your reverse proxy to `http://127.0.0.1:3000`. Terminate TLS at the proxy, preserve the `Origin` header and request paths, and disable buffering for event streams.
 
@@ -50,7 +50,7 @@ Open the public origin and enter `AUTH_SETUP_TOKEN` from the private file when p
 
 The API accepts up to 1,024 connections, with at most 64 per client address. A direct connection counts as soon as it arrives. For a trusted proxy the API allows up to 64 sockets awaiting their first headers, then checks the forwarded client address on every request. It drops excess sockets or returns `429` and closes a reused connection.
 
-Allow 10 seconds to send request headers. Ordinary API requests, OAuth endpoints and static files have 30 seconds to prepare a response. A timeout returns `408`. During a transfer the server closes a connection after 30 seconds without progress. A large download can continue as long as it keeps moving. Processing a received backup, converting an account and waiting for the assistant have their own time limits.
+Allow 10 seconds to send request headers. Ordinary API requests, OAuth endpoints and static files have 30 seconds to prepare a response. A timeout returns `408`. During a transfer the server closes a connection after 30 seconds without progress. A large download can continue as long as it keeps moving. Receiving a staged encrypted edit or restore and waiting for the assistant have separate time limits.
 
 At the public proxy, cap concurrent requests per visitor at 64 or fewer, including streams on a single HTTP/2 connection. Set a 10-second header timeout and 30-second idle limits for receiving request bodies and sending responses to visitors. Allow at least five minutes for upstream processing. Apply the visitor limits before buffering a request or forwarding its headers. Leave room for large backup files and avoid a total time limit on downloads.
 
@@ -185,31 +185,7 @@ The server refuses to start when Taskies writes are enabled without links, or wh
 
 ## Account Exports
 
-Use **Download Backup** from Settings to export the signed-in account or selected projects. You can include attachments and protect the download with a password. A password-protected export uses the `.zip.age` extension. Keep its password so it can be opened during import.
-
-An account export can contain up to 100,000 planning and history rows and 256 attachments. The archive can contain up to 64 MiB of uncompressed `data.json` and 1 MiB of `manifest.json`. The server caps the ZIP at 1 GiB. An encrypted account’s device caps its archive at 512 MiB. If an export exceeds the file limit, omit attachments or select fewer projects. Keep installation backups for accounts that exceed the limits of an account export.
-
-The server stages up to 64 MiB of planning rows per active export in a private temporary file on the attachment volume. Allow this much free space in addition to the ZIP. A single stored row plus the attachment list must fit in 16 MiB. Formatting and timestamp conversion count toward the final `data.json` limit. Preview and import verify the `data.json` checksum, then read the collections in dependency order without holding a separate copy of the full JSON entry in memory.
-
-Planning edits allow up to 64 KiB of UTF-8 per description, README, icon or label name. The planning API also limits the whole JSON request to 64 KiB. Backup restores preserve longer existing values within the archive limits. You can shorten these values or edit other fields without losing them.
-
-| ZIP Entry | Contents |
-| --- | --- |
-| `manifest.json` | The `milestones-backup` format identifier, version, app version, creation time, project selection, record counts, and file sizes and SHA-256 checksums. The current format version is 1. |
-| `data.json` | Readable JSON with arrays of planning records. References between records use their IDs. Comments and status updates are not included. |
-| `attachments/` | Original file contents when included in the export. The manifest maps archive paths to attachment IDs, display names, media types, sizes, and checksums. |
-
-The server cannot read an [encrypted account](./encryption.md#back-up-and-restore). There the device writes and restores the same archives.
-
-Use **Import Backup** in the destination account and preview the archive. **Merge Backup** adds records and stops if any record ID already exists.
-
-When moving to another account that has end-to-end encryption turned off, select **Use new IDs only where another account already uses them** and choose **Confirm Transfer**. This works with regular and password-protected backup files. The server changes only IDs reserved by other accounts, keeps external Taskies IDs and excludes the imported projects from assistants. Existing records in the destination still stop the entire merge. Check the result before repeating a transfer, because fresh IDs can create duplicate copies. This option is unavailable for replacement and for accounts that process their imports on the encrypted device.
-
-For a full account backup that includes attachments, you can select **Replace All Planning Data**. Check the destination account, type `REPLACE`, then choose **Replace Planning Data**. This replaces planning records, history and attachments. It clears comments, status updates, assignees, notifications and progress samples for your records. You can still sign in through the same provider and access projects that other people shared with you. If your planning data changes after preview, preview the file again.
-
-For an account without end-to-end encryption, members lose access to your goals and projects as soon as the replacement commits, even when a restored record has the same ID. Pending invitations you sent end at that commit. Before replacing data in an encrypted account, stop sharing your own goals and projects. Invite people again to share the restored data.
-
-Both modes validate the archive and commit the import in one transaction. If the connection drops during import, check the workspace before retrying. Keep space for the staged files alongside the current attachments until cleanup runs. For installation recovery including RSAuth accounts and server configuration, use the procedure below.
+Use **Settings → Download Backup** from a device with the account unlocked. A device export is separate from the operator’s installation backup. The installation stores encrypted attachment bytes, so copying a file from its volume does not reproduce the original document.
 
 ## Backups and Upgrades
 
@@ -221,7 +197,7 @@ backup="$(mktemp -d "$HOME/milestones-backup.XXXXXXXX")"
 bash deploy/installation-backup.sh backup "$HOME/.config/milestones/.env" milestones-self-host "$backup"
 ```
 
-Check the command succeeded. Keep the dump, the full attachment archive including its hidden installation marker, and the matching environment file together in encrypted storage.
+Check the command succeeded. Keep the dump and full attachment archive, including its hidden installation marker, together in encrypted storage. Keep the matching environment file, including the RSAuth encryption key, in a separate secret backup.
 
 On the recovery machine, check out the matching application version and build or load its `milestones-api:self-host` image. Put the copied environment file outside the checkout with mode `0600`. Use a fresh project name and unused host port and bridge range if another stack is running. Leave the recovery port off the public reverse proxy until you check who has access.
 
@@ -245,4 +221,10 @@ Use the restored instance to sign in, open a project, and download an attachment
 
 If the source stack used the Milestones login as its PostgreSQL superuser, use this backup and restore procedure with a fresh project to set up the separate roles. PostgreSQL runs the initialization SQL when the destination data volume is empty.
 
-Before upgrading, keep the current image tag or Git revision and take a backup. Check the release notes for changes to the pre-1.0 migration baseline. With the new checkout, use the same Compose project and environment file to build the API image and stop the API container. If automatic migration is disabled, run `docker compose run --rm api migrate` with the same file and project options. Start the new image and check readiness and sign-in. If migrations fail, inspect the API logs and preserve both volumes. Roll back using the saved version and its matching backup.
+### Upgrading from an earlier pre-release baseline
+
+The always-encrypted release starts with a fresh PostgreSQL baseline and attachment volume. On your existing installation, download planning backups for the accounts you want to move. Keep its volumes, image tag or Git revision, and installation backup together for recovery with that same version.
+
+Start the new release under a fresh Compose project name with unused volumes. Set up and sign in to each account, then import its planning backup from Settings on a device. Check the restored planning records and files, and recreate the sharing invitations they need before routing public traffic to the new stack.
+
+For upgrades within the same baseline, keep the current image tag or Git revision and take a backup first. Build the new API image and stop the API container. If automatic migration is disabled, run `docker compose run --rm api migrate` with the same environment file and project options. Start the new image and check readiness and sign-in. Roll back with the saved version and its matching backup if the upgrade fails.

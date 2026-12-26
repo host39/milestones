@@ -27,18 +27,29 @@ pub async fn guarded(
         (collection, collection_template, &["get", "post"][..]),
         (item, item_template, &["get", "patch", "delete"][..]),
     ] {
-        for method in methods {
-            assert_eq!(
-                openapi["paths"][template][method]["security"],
-                json!([{"bearerAuth":[]}])
-            );
-            let req = request(&method.to_uppercase(), path)
-                .body(Body::empty())
-                .expect("request");
-            let reply = send(router, req).await;
-            unauthorized(&reply);
-            assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
-        }
+        guarded_methods(router, openapi, path, template, methods).await;
+    }
+}
+
+pub async fn guarded_methods(
+    router: &Router,
+    openapi: &Value,
+    path: &str,
+    template: &str,
+    methods: &[&str],
+) {
+    for method in methods {
+        assert_eq!(
+            openapi["paths"][template][method]["security"],
+            json!([{"bearerAuth":[]}]),
+            "{method} {template}"
+        );
+        let req = request(&method.to_uppercase(), path)
+            .body(Body::empty())
+            .expect("request");
+        let reply = send(router, req).await;
+        unauthorized(&reply);
+        assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
     }
 }
 
@@ -154,30 +165,55 @@ pub async fn hidden(client: &Client<'_>, path: &str) {
 }
 
 pub async fn sessions(pool: DbPool) -> (Router, Value, Value) {
-    sessions_with_storage(pool, None).await
+    sessions_for(pool, None, crate::config(), Fixture::Device).await
 }
 
 pub async fn sessions_with_storage(
     pool: DbPool,
     files: Option<(Arc<LocalAttachments>, u64)>,
 ) -> (Router, Value, Value) {
-    sessions_with_config(pool, files, crate::config()).await
+    sessions_for(pool, files, crate::config(), Fixture::Device).await
 }
 
-pub async fn sessions_with_config(
+pub async fn raw_sessions(pool: DbPool) -> (Router, Value, Value) {
+    raw_sessions_with_storage(pool, None).await
+}
+
+pub async fn raw_sessions_with_storage(
+    pool: DbPool,
+    files: Option<(Arc<LocalAttachments>, u64)>,
+) -> (Router, Value, Value) {
+    raw_sessions_with_config(pool, files, crate::config()).await
+}
+
+pub async fn raw_sessions_with_config(
     pool: DbPool,
     files: Option<(Arc<LocalAttachments>, u64)>,
     app_config: milestones_api::AppConfig,
 ) -> (Router, Value, Value) {
+    sessions_for(pool, files, app_config, Fixture::Server).await
+}
+
+enum Fixture {
+    Device,
+    Server,
+}
+
+async fn sessions_for(
+    pool: DbPool,
+    files: Option<(Arc<LocalAttachments>, u64)>,
+    app_config: milestones_api::AppConfig,
+    fixture: Fixture,
+) -> (Router, Value, Value) {
     let setup = RandomTokens.issue().0;
-    let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
         .public_url(crate::SERVER)
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
-        .encryption(EncryptionConfig::new(encryption_key.expose()).expect("encryption key"))
+        .encryption(
+            EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY).expect("fixture key"),
+        )
         .registration(Signups::Open)
-        .vault(true)
         .build()
         .expect("provider configuration");
     migrate::prepare(&pool, true)
@@ -189,7 +225,11 @@ pub async fn sessions_with_config(
         .build()
         .await
         .expect("provider");
-    let router = app_with_storage(pool, &auth, files, app_config);
+    let app = app_with_storage(pool.clone(), &auth, files, app_config);
+    let router = match fixture {
+        Fixture::Device => crate::device::over(pool, &auth, app),
+        Fixture::Server => app,
+    };
     let root = register(&router, "root", Some(setup.expose())).await;
     let user = register(&router, "gardener", None).await;
     (router, user, root)

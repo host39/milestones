@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use crate::config::AppConfig;
 use crate::helpers::jobs::Runner;
 use crate::helpers::serve::Limits;
-use crate::{AppDependencies, LocalAttachments, create_app};
+use crate::{AppDependencies, AppState, LocalAttachments, assemble_app};
 
 pub struct ApiContext {
     pub stream_shutdown: watch::Sender<bool>,
@@ -24,6 +24,7 @@ pub struct ApiContext {
     pub db: DbPool,
     pub oidc_issuer: Option<String>,
     auth: RsAuth,
+    state: AppState,
     attachments: Option<Arc<LocalAttachments>>,
 }
 
@@ -64,7 +65,7 @@ impl ApiContext {
                 Some(Arc::new(storage))
             }
         };
-        let app = create_app(AppDependencies {
+        let (app, state) = assemble_app(AppDependencies {
             stream_shutdown: stream_shutdown.clone(),
             attachments: attachments.clone(),
             config: config.clone(),
@@ -77,6 +78,7 @@ impl ApiContext {
             attachments,
             config,
             app,
+            state,
             db,
             auth,
             oidc_issuer,
@@ -91,11 +93,9 @@ impl ApiContext {
     }
 
     pub fn start_jobs(&self) -> Runner {
-        Runner::start(
-            self.db.clone(),
-            self.auth.service().clone(),
-            self.attachments.clone(),
-            self.config.audit_retention_days,
+        Runner::start_hosted(
+            self.state.clone(),
+            &self.auth,
             self.stream_shutdown.subscribe(),
         )
     }
@@ -115,6 +115,43 @@ impl ApiContext {
     /// Releases resources. Call once the server has stopped accepting requests.
     pub async fn close(self) {
         self.db.close().await;
+    }
+}
+
+/// Reseal server-readable fields after configuring the new key on every instance.
+pub async fn reseal() -> Result<(), BoxError> {
+    use milestones_database::config::{connect_options, pool_options};
+    use milestones_database::repositories::{
+        AUDIT_PEER_FIELD, INVITATION_HANDLE_FIELD, MCP_UNDO_FIELD,
+    };
+    use rsauth::SealedColumn;
+
+    let env = Env::load();
+    let config = AppConfig::parse(&env)?;
+    let auth = auth_config(&env)?;
+    let encryption = auth.encryption().ok_or("api.auth.encryption-key.missing")?;
+    milestones_logger::init(LoggerOptions {
+        environment: config.environment,
+        level: config.log_level,
+    })?;
+    let connects = connect_options(&config.db).options([("milestones.audit_reseal", "1")]);
+    let db = pool_options(&config.db).connect_lazy_with(connects);
+    migrate::prepare(&db, false).await?;
+    let fields = [
+        SealedColumn::of_account(MCP_UNDO_FIELD, "id", "owner_id"),
+        SealedColumn::of_account(AUDIT_PEER_FIELD, "id", "actor_id"),
+        SealedColumn::of_account(
+            INVITATION_HANDLE_FIELD,
+            "row(space_id, account_id)",
+            "account_id",
+        ),
+    ];
+    let report = rsauth::reseal(&db, &rsauth::sealer(encryption, "milestones"), &fields).await;
+    db.close().await;
+    if report?.finished() {
+        Ok(())
+    } else {
+        Err("api.reseal.remaining".into())
     }
 }
 

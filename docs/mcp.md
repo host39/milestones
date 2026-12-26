@@ -2,6 +2,8 @@
 
 Milestones serves its tools at `POST /mcp` over Streamable HTTP. An AI client can read and manage goals, projects and tasks with them. MCP is off until the server and the account both turn it on.
 
+The hosted connector opens data while **The server can open my data** is selected. It works on one account at a time and releases the key when the job finishes. A hosted job reads up to 32 MiB of sealed records and metadata and has a 30-second budget. Use a local connector if your account exceeds these limits or you select **Only my devices can open it**.
+
 ## Turn It On
 
 1. The operator sets `AUTH_ACCESS_TOKENS=true` on the API and restarts it. In a [Compose deployment](./deployment-container.md), set it in the private environment file and recreate the API container.
@@ -45,7 +47,7 @@ For a self-hosted Open WebUI instance, open the admin **Settings**, select **Int
 
 ## AI Clients on Your Computer
 
-`milestones-mcp` is a program for clients that start a local MCP server over stdin and stdout. It is also the only way to use AI clients with an [encrypted account](./encryption.md), because it runs the tools on your computer with your key.
+`milestones-mcp` is a program for clients that start a local MCP server over stdin and stdout. It opens your account and runs the tools on your computer. It works with both [key settings](./encryption.md).
 
 ### Install It on Linux
 
@@ -71,7 +73,7 @@ On other systems, build it with `cargo build --release -p milestones-mcp` in a c
 milestones-mcp login --server https://<milestones-host> --write
 ```
 
-Use the address you open Milestones at. A sign-in at another address of the same server is refused. It asks for your username, your password and, for an encrypted account, your encryption passphrase. Add `--recovery` to use the recovery key instead. Then it prints the settings for your AI client. The server needs a certificate from a public authority, such as Let's Encrypt. The program does not read the certificates that you added to your system. For Claude Code, the command is:
+Use the address you open Milestones at. A sign-in at another address of the same server is refused. Sign in with your username and password. If only your devices can open the account and the password cannot unlock it, enter your encryption passphrase when prompted or add `--recovery` to use the recovery key. The program then prints the settings for your AI client. The server needs a certificate from a public authority, such as Let's Encrypt. The program does not read the certificates that you added to your system. For Claude Code, the command is:
 
 ```sh
 claude mcp add milestones -- ~/.local/bin/milestones-mcp serve
@@ -79,22 +81,17 @@ claude mcp add milestones -- ~/.local/bin/milestones-mcp serve
 
 Without `--write`, clients can only read. `--destructive` adds the tools that delete, and `--project ID` limits them to one project and can be repeated.
 
-| | Without encryption | Encrypted |
-| --- | --- | --- |
-| Where the tools run | On the server. The program creates its own connection and passes messages on | On your computer |
-| Change the access later | Run `milestones-mcp login` again with the new limits | `milestones-mcp access`, with the same options |
-| Changes and undo | In Connected AI Apps and the API, as below | `milestones-mcp changes` and `milestones-mcp undo CHANGE-ID` |
-| Disconnect | In Connected AI Apps | `milestones-mcp logout`, or `lock` to forget only the key |
+Run `milestones-mcp access` to change the limits. Run `milestones-mcp changes` to review changes, and `milestones-mcp undo CHANGE-ID` to take back a change. Run `milestones-mcp logout` to end the session or `milestones-mcp lock` to forget the key.
 
-Signing in again to the same unencrypted account from the same profile retires that profile’s previous token once the replacement has been saved. A failed sign-in retains the working token. Older profiles did not record the token ID. If the CLI reports a missing ID, use the server’s RSAuth token list to identify the earlier token and revoke it with `DELETE /api/auth/tokens/{id}`.
+Signing in again to the same account from the same profile saves the replacement session and then tries to end the previous session. A failed sign-in retains the working session.
 
-**What the tools return goes to your AI client and the company behind it, also from an encrypted account.** The server learns nothing new.
+**What the tools return goes to your AI client and the company behind it.** The local connector keeps its copy of the account key on your computer.
 
 The session and the key are in the secret store of your system: Keychain, Credential Manager or Secret Service. Set `MILESTONES_MCP_STORE=file` on a computer without one, and they are in a file that only your user can read. The log of changes is in the data folder of your user, with the undo data encrypted. It keeps the last 500 changes.
 
-The program stops when the server says that the account is not encrypted any more. If you turned encryption off yourself, sign in again with `--encryption-off`. It also stops when the server sends older keys than before. Run `milestones-mcp unlock --server-restored` only if the administrator restored a backup.
+The program refuses an unproven vault change. For an older private vault, run `milestones-mcp unlock --server-restored` only after the administrator confirms the restore.
 
-Accounts that need a second sign-in step or have no password cannot use it. Backup tools do not work with an encrypted account; the web app writes its backups. The [decision record](./adr/007-ai-apps-and-taskies-for-encrypted-accounts.md) has the reasons, and why the link with Taskies stays off.
+The local connector requires password sign-in without a second sign-in step. The [decision record](./adr/007-ai-apps-and-taskies-for-encrypted-accounts.md) describes how the connectors and Taskies use the account’s key setting.
 
 ## What a Client Can Reach
 
@@ -105,15 +102,19 @@ Accounts that need a second sign-in step or have no password cannot use it. Back
 | `projectIds` | Limits the connection to 1 to 100 projects. Null selects every project, including later ones |
 | `allowDestructive` | Adds the tools that delete records or change many tasks at once |
 
-Projects that are kept out of the Assistant stay out of MCP too. Goals, new projects and shared labels need access to every project. Each connection keeps the projects and deletion permission it was given. Changing the defaults in **Connected AI Apps** applies to future OAuth connections.
+Projects that are kept out of the Assistant stay out of MCP too. The hosted connector opens spaces owned by the account. Goals, new projects and shared labels need access to every project. Each connection keeps the projects and deletion permission it was given. Changing the defaults in **Connected AI Apps** applies to future OAuth connections.
 
 Turn off **Let AI Apps Connect** and save to pause access while keeping the connections. Select **Disconnect** to revoke one or **Disconnect All** to revoke every AI connection. The API offers `DELETE /api/v1/mcp/connections/{id}` and `DELETE /api/v1/mcp/connections`. Revoked tokens stay unusable when access resumes or a new connection starts.
 
-`list_labels` shows labels assigned to live work in the requested project. Backup tools work with selections of 1 to 100 approved projects. A new backup replaces the previous export for that same selection when it is ready. Full account backups are created in Settings and remain available at their existing download URLs.
+`list_labels` shows labels assigned to live work in the requested project.
 
 `tools/list` returns only the tools the connection may use, with a schema for each one. Changes need the `revision` that the client last read, so a client cannot overwrite an edit it has not seen.
 
 `get_goal` and `get_project` show who can open the item and whether anyone has a pending invitation. Comments show the author's display name and whether the author owns the project. Ask the owner before retrying `update_project` or `move_task` with `confirmSharing: true` when a move would give new people access.
+
+## Backups
+
+Use **Settings** on a device with the account open to create or import a backup. Backup export through AI clients is tracked in [#402](https://github.com/host39/milestones/issues/402).
 
 ## Tools
 
@@ -128,12 +129,11 @@ Turn off **Let AI Apps Connect** and save to pause access while keeping the conn
 | Dependencies | `list_dependencies`, `list_schedule_warnings` | `add_dependency`, `remove_dependency` | |
 | Fields | `list_fields`, `list_iterations`, `get_field_value` | `set_field_value` | |
 | Views | `list_views`, `run_view` | `create_view` | `delete_view` |
-| Backups | `get_backup` | `create_backup` | |
 | Earlier changes | | `undo_change` | |
 
 The resources are `milestones://projects`, `milestones://open-tasks`, `milestones://projects/{projectId}` and `milestones://goals/{goalId}`. The prompts are `weekly_status_report` and `plan_goal`.
 
-`copy_project` turns any project into a template: the new project gets its description, README, custom fields, views and labels, and on request its tasks and subtasks as new work without dates or people. A hosted copy supports up to 500 tasks and subtasks. An encrypted account on the local connector supports up to 1,200 within the atomic sync size limit. `move_task` takes the subtasks, comments, files, dependencies and shared labels along. Labels and custom values of the first project are removed.
+`copy_project` copies a project’s description, README, custom fields, views and labels. It can include up to 1,200 tasks and subtasks as new work without dates or people, subject to the atomic sync size limit. `move_task` takes the subtasks, comments, files, dependencies and shared labels along. Labels and custom values of the first project are removed.
 
 Each new description, project README and label name can contain up to 64 KiB of UTF-8 text. A rejected edit leaves the previous value in place. Titles and custom fields retain their shorter limits.
 
@@ -149,12 +149,12 @@ The result of a change has a `changeId` when it can be undone. `undo_change` tak
 
 - An undo needs the record as the change left it. After a later edit it is refused, so it never overwrites one.
 - Undoing a creation removes the goal, project, task or subtask when it has no protected additions. When new content blocks the undo, the message names what would be affected, such as comments, files, status updates, linked projects, members or invitations.
-- For an encrypted account, `milestones-mcp undo CHANGE-ID` uses the unlocked owner's session, including after the AI app's access is made read-only.
+- `milestones-mcp undo CHANGE-ID` uses the unlocked owner's session, including after the AI app's access is made read-only.
 - After an undone `move_task`, the labels and custom values that the move removed stay removed.
 - An undo of `update_tasks` skips the tasks that have changed since and returns their number as `skipped`.
-- Deletions, comments, files and backups cannot be undone.
+- Deletions, comments and files cannot be undone.
 
-Milestones keeps the earlier values for this as long as the log entry. Encrypting the account deletes them.
+Milestones encrypts the earlier values for undo and keeps them as long as the log entry.
 
 ## Changes Are Logged
 

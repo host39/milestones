@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::data;
 use crate::encrypted::{Line, PROJECTS, ask, code, create, get, line, me, start, titles, try_ask};
-use crate::resources::sessions_with_storage;
+use crate::resources::raw_sessions_with_storage;
 
 const ALL: BackupChoice = BackupChoice {
     projects: None,
@@ -48,7 +48,7 @@ impl Server for PartialServer {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_partly_saved_deletion_is_reported_and_left_intact(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
     let (first, keys) = start(&line(&router, &user, false), &user).await;
     let project = create(&first, PROJECTS, json!({"title":"Plants"})).await;
     let path = format!("{PROJECTS}/{project}");
@@ -103,10 +103,50 @@ async fn check_deleted_project(device: &Engine<Line>, path: &str) {
 
 async fn refuses_incomplete_backup(device: &Engine<Line>) {
     assert_eq!(code(device.back_up(&ALL, None).await), "BACKUP_INCOMPLETE");
-    assert_eq!(code(device.disable().await), "TASKS_ORPHANED");
     assert!(
         titles(device, &format!("{PROJECTS}?archived=true"))
             .await
             .is_empty()
     );
+}
+
+struct StreamEdit(Line);
+
+#[async_trait(?Send)]
+impl Server for StreamEdit {
+    async fn send(&self, mut call: Call) -> Option<Reply> {
+        if call.path == "/api/v1/sealed/changes" {
+            call.path = "/api/v1/sealed/restore".to_owned();
+        }
+        self.0.send(call).await
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn the_streamed_edit_route_only_audits_device_archive_operations(pool: DbPool) {
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
+    let device = Engine::connect(
+        StreamEdit(line(&router, &user, false)),
+        me(&user),
+        None,
+        None,
+    )
+    .await
+    .expect("opens");
+    let reply = device
+        .request(Call {
+            method: "POST".to_owned(),
+            path: PROJECTS.to_owned(),
+            headers: Vec::new(),
+            payload: Payload::Json(json!({"title":"Ordinary edit"}).to_string()),
+        })
+        .await;
+    assert_eq!(reply.status, 201);
+    let restores: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM security_audit WHERE event_type='backup.restore'")
+            .fetch_one(&pool)
+            .await
+            .expect("audit count");
+    assert_eq!(restores, 0);
 }

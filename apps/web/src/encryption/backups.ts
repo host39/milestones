@@ -1,9 +1,19 @@
-import type { BackupPreviewDto, ExportRequest } from "@milestones/contracts";
+import {
+  type BackupPreviewDto,
+  backupPreviewSchema,
+  type ExportRequest,
+} from "@milestones/contracts";
 import { type Archive, BackupError, chooseTarget } from "@web/api/backups";
 import { call, EncryptionError } from "@web/encryption/client";
 
 /** The change may have arrived, or the page locks itself. */
-const unclear = ["OFFLINE", "INTERNAL_ERROR", "ENCRYPTION_LOCKED"];
+const unclear = [
+  "OFFLINE",
+  "INTERNAL_ERROR",
+  "ENCRYPTION_LOCKED",
+  "ACCOUNT_CHANGED",
+  "UNAUTHORIZED",
+];
 
 async function explained<T>(work: Promise<T>) {
   try {
@@ -36,11 +46,18 @@ export async function savePrevious() {
 export async function readBackup(
   action: "preview" | "merge" | "replace",
   { file, password }: Archive,
-  preview?: BackupPreviewDto
+  preview?: BackupPreviewDto,
+  reassign = false
 ): Promise<BackupPreviewDto> {
-  if (action === "preview") return explained(call("previewBackup", file, password));
+  if (action === "preview")
+    return backupPreviewSchema.parse(await explained(call("previewBackup", file, password)));
   const token = action === "replace" ? preview?.replacementToken : undefined;
+  const transfer = action === "merge" && reassign ? preview?.transferToken : undefined;
   if (action === "replace" && !token)
     throw new BackupError("Preview a full account backup before replacing your data.");
-  return explained(call("restoreBackup", file, password, token));
+  if (reassign && !transfer)
+    throw new BackupError("Preview the backup before transferring its records.");
+  return backupPreviewSchema.parse(
+    await explained(call("restoreBackup", file, password, token, transfer))
+  );
 }

@@ -5,26 +5,29 @@ use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::resources::{failure, sessions_with_config};
+use crate::resources::{failure, raw_sessions_with_config};
 use crate::sealed::{Device, SEALED, done, seal, send_file};
 use crate::{config, request};
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn conversion_refuses_an_oversized_account_before_replacing_plaintext(pool: DbPool) {
+async fn atomic_restore_refuses_oversized_records_before_saving_any(pool: DbPool) {
     let mut settings = config();
     settings.sealed_owner_max_bytes = 1;
-    let (router, user, _) = sessions_with_config(pool, None, settings).await;
+    let (router, user, _) = raw_sessions_with_config(pool, None, settings).await;
     let device = Device::new(&router, &user).await;
-    crate::projects::goal(&device.client).await;
-    let before = device.plain().await;
-    let input = device.first(&before).await;
+    let before = device.records(&device.account).await;
+    let restore = super::restore_body(&device, "Quota").await;
+    let refused = device
+        .client
+        .write("POST", "/api/v1/sealed/restore", None, restore)
+        .await;
     failure(
-        &device.enable(input).await,
+        &refused,
         StatusCode::UNPROCESSABLE_ENTITY,
         "SEALED_QUOTA_EXCEEDED",
     );
-    assert_eq!(device.plain().await, before);
+    assert_eq!(device.records(&device.account).await, before);
 }
 
 #[sqlx::test(migrations = false)]
@@ -32,9 +35,8 @@ async fn conversion_refuses_an_oversized_account_before_replacing_plaintext(pool
 async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usage(pool: DbPool) {
     let mut settings = config();
     settings.sealed_owner_max_bytes = 1024;
-    let (router, user, _) = sessions_with_config(pool.clone(), None, settings).await;
+    let (router, user, _) = raw_sessions_with_config(pool.clone(), None, settings).await;
     let device = Device::new(&router, &user).await;
-    device.turn_on().await;
     let space = &device.account;
     let id = Uuid::now_v7().to_string();
     let content = seal(
@@ -123,9 +125,11 @@ async fn sealed_files_reserve_their_announced_size_before_polling_the_body(pool:
     let mut settings = config();
     settings.attachment_owner_max_bytes = Some(8);
     let (router, user, _) =
-        sessions_with_config(pool.clone(), Some((storage, 100)), settings).await;
+        raw_sessions_with_config(pool.clone(), Some((storage, 100)), settings).await;
     let device = Device::new(&router, &user).await;
-    let path = format!("{SEALED}/spaces/{}/files", device.account);
+    let path = device
+        .observed(&format!("{SEALED}/spaces/{}/files", device.account))
+        .await;
     let held = device
         .client
         .headers_only(
@@ -134,11 +138,13 @@ async fn sealed_files_reserve_their_announced_size_before_polling_the_body(pool:
                 .header(CONTENT_LENGTH, "8"),
         )
         .await;
+    let owner: Uuid = device.account.parse().expect("account ID");
     let bytes: i64 =
-        sqlx::query_scalar("SELECT byte_size FROM attachment_uploads WHERE purpose='sealed'")
+        sqlx::query_scalar("SELECT byte_size FROM attachment_uploads WHERE owner_id=$1")
+            .bind(owner)
             .fetch_one(&pool)
             .await
-            .unwrap();
+            .expect("the owner's reservation exists before the body is polled");
     assert_eq!(bytes, 8);
     failure(
         &send_file(&device.client, &path, b"RSF1data").await,

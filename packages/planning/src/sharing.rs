@@ -458,7 +458,8 @@ mod tests {
 
     #[test]
     fn one_unreadable_record_preserves_its_membership_and_other_rows() -> DomainResult<()> {
-        let [unreadable, healthy, deleted, offline] = [1, 2, 3, 4].map(|_| Uuid::now_v7());
+        let [unreadable, healthy, deleted, offline] =
+            [1, 2, 3, 4].map(|_| milestones_core::clock::identifier());
         let membership = |id: Uuid| UnavailableShareDto {
             id: id.to_string(),
             kind: SharedKindDto::Project,

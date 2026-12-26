@@ -1,34 +1,35 @@
-//! Encrypted accounts on the server: which key a record needs, and the conversion between the two
-//! forms of an account.
-
-pub(crate) mod plain;
+//! Which key a record needs, and where the caller is allowed to store it.
 
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::extract::{OriginalUri, Request, State};
+use axum::http::{Method, header::AUTHORIZATION};
 use axum::middleware::Next;
 use axum::response::Response;
+use milestones_core::DomainError;
 use milestones_core::domains::sealed::{
-    ACCOUNT_ENCRYPTED, SealedChange, SealedService, Space, SpaceScope,
+    SealedChange, SealedService, Space, SpaceScope, VAULT_MISSING,
 };
-use milestones_core::{DomainError, DomainResult};
 use milestones_database::DbPool;
-use milestones_database::repositories::{PgConversionRepository, PgSealedRepository};
-use milestones_middleware::{Caller, HttpError};
-use rsauth::{Refusal, RsAuth, SharingService, VaultService, VaultStatus, admit};
+use milestones_database::repositories::{KeyWriteGuard, KeyWrites, PgSealedRepository};
+use milestones_middleware::HttpError;
+use rsauth::{
+    AuthError, AuthService, Refusal, RsAuth, SharingService, VaultService, VaultStatus, admit,
+    bearer,
+};
 use uuid::Uuid;
 
 use crate::admission::Queue;
 
-/// A whole account is in memory while it is converted.
-const CONVERSIONS: usize = 2;
+/// Whole-account backup imports are admitted separately from ordinary changes.
+const RESTORES: usize = 2;
 
 pub struct Encryption {
     pub service: SealedService,
-    pub conversion: PgConversionRepository,
-    keys: Option<Keys>,
-    pub(crate) conversions: Queue,
+    records: Arc<PgSealedRepository>,
+    keys: Keys,
+    gate: KeyWrites,
+    pub(crate) restores: Queue,
 }
 
 struct Keys {
@@ -43,41 +44,79 @@ impl Encryption {
         owner_max_bytes: Option<u64>,
         sealed_max_bytes: u64,
     ) -> Self {
-        let keys = auth
-            .vault()
-            .zip(auth.sharing())
-            .map(|(vault, sharing)| Keys {
-                vault: Arc::clone(vault),
-                sharing: Arc::clone(sharing),
-            });
+        let keys = Keys {
+            vault: Arc::clone(auth.vault()),
+            sharing: Arc::clone(auth.sharing()),
+        };
+        let records = Arc::new(PgSealedRepository::new(
+            db.clone(),
+            crate::operator_sealer(auth),
+            owner_max_bytes,
+            sealed_max_bytes,
+        ));
         Self {
-            service: SealedService::new(Arc::new(PgSealedRepository::new(
-                db.clone(),
-                owner_max_bytes,
-                sealed_max_bytes,
-            ))),
-            conversion: PgConversionRepository::new(db.clone(), sealed_max_bytes),
+            service: SealedService::new(records.clone()),
+            records,
             keys,
-            conversions: Queue::uploads(CONVERSIONS, "ENCRYPTION_BUSY"),
+            gate: KeyWrites::new(db),
+            restores: Queue::uploads(RESTORES, "ENCRYPTION_BUSY"),
         }
     }
 
-    pub fn is_available(&self) -> bool {
-        self.keys.is_some()
+    pub(crate) async fn snapshot_exceeds(
+        &self,
+        owner: Uuid,
+        limit: usize,
+    ) -> milestones_core::DomainResult<bool> {
+        self.records.snapshot_exceeds(owner, limit).await
     }
 
-    fn keys(&self) -> Result<&Keys, HttpError> {
-        self.keys.as_ref().ok_or(HttpError::Status {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            message: "This server does not offer encryption.",
-            code: "ENCRYPTION_UNAVAILABLE",
-        })
+    pub(crate) async fn taskies_positions(
+        &self,
+        owner: Uuid,
+    ) -> milestones_core::DomainResult<milestones_core::domains::taskies::TaskiesFeed> {
+        self.records.taskies_positions(owner).await
     }
 
-    /// The account has a vault. While it turns encryption on, its records are still plaintext.
+    pub(crate) async fn server_can_open(&self, owner: Uuid) -> Result<bool, AuthError> {
+        self.keys.vault.server_can_open(owner.into()).await
+    }
+
+    pub(crate) async fn due_accounts(&self) -> milestones_core::DomainResult<Vec<Uuid>> {
+        self.records.due_accounts().await
+    }
+
+    pub(crate) async fn schedule_next(
+        &self,
+        owner: Uuid,
+        succeeded: bool,
+    ) -> milestones_core::DomainResult<()> {
+        self.records.schedule_next(owner, succeeded).await
+    }
+
+    pub(crate) async fn initialize_account(&self, owner: Uuid) -> Result<(), HttpError> {
+        if self.records.initialize_account(owner).await? {
+            Ok(())
+        } else {
+            // The sync endpoint reports the same conflict as SealedService::require_initialized.
+            Err(DomainError::business_rule(Refusal::NoVault.to_string(), VAULT_MISSING).into())
+        }
+    }
+
+    /// RSAuth must have initialized the account before Milestones accepts records.
     pub async fn require_vault(&self, account: Uuid) -> Result<VaultStatus, HttpError> {
-        let status = self.keys()?.vault.status(account.into()).await?;
-        status.ok_or_else(|| refused(Refusal::Off))
+        let status = self.keys.vault.status(account.into()).await?;
+        status.ok_or_else(|| rsauth::AuthError::VaultMissing.into())
+    }
+
+    pub async fn guard_records(
+        &self,
+        account: Uuid,
+        spaces: &[Space],
+    ) -> Result<KeyWriteGuard, HttpError> {
+        let ids =
+            std::iter::once(account).chain(spaces.iter().flat_map(|space| [space.id, space.owner]));
+        Ok(self.gate.lock(ids, false).await?)
     }
 
     /// Every record is sealed with the current key of its space.
@@ -87,7 +126,7 @@ impl Encryption {
         spaces: &[Space],
         changes: &[SealedChange],
     ) -> Result<(), HttpError> {
-        let keys = self.keys()?;
+        let keys = &self.keys;
         for space in spaces {
             let status = match space.scope {
                 SpaceScope::Account => keys.vault.status(account.into()).await?,
@@ -111,7 +150,7 @@ impl Encryption {
     /// Only a manager of an RSAuth group decides what it is for.
     pub async fn require_manager(&self, account: Uuid, group: Uuid) -> Result<(), HttpError> {
         let place = self
-            .keys()?
+            .keys
             .sharing
             .membership(group.into(), account.into())
             .await?;
@@ -122,18 +161,8 @@ impl Encryption {
     }
 
     pub async fn remove_group(&self, group: Uuid) -> Result<(), HttpError> {
-        self.keys()?.sharing.remove(group.into()).await?;
-        Ok(())
-    }
-
-    /// The routes and tools that work with plaintext are closed to an encrypted account.
-    pub async fn require_plaintext(&self, account: Uuid) -> DomainResult<()> {
-        if self.service.is_encrypted(account).await? {
-            return Err(DomainError::business_rule(
-                "This account is encrypted. Open it in an app that has its key.",
-                ACCOUNT_ENCRYPTED,
-            ));
-        }
+        let _guard = self.gate.lock([group], true).await?;
+        self.keys.sharing.remove(group.into()).await?;
         Ok(())
     }
 }
@@ -142,24 +171,56 @@ pub(crate) fn refused(refusal: Refusal) -> HttpError {
     DomainError::business_rule(refusal.to_string(), refusal.code()).into()
 }
 
-/// These neither read nor store a record. The cursor says only that something changed, and a chat
-/// gets what the device sends with it.
-const OPEN: [&str; 5] = [
-    "/api/v1/changes",
-    "/api/v1/changes/stream",
-    "/api/v1/ai/provider",
-    "/api/v1/ai/chat",
-    "/api/v1/ai/context/chat",
-];
-
-pub(crate) async fn plaintext_only(
-    State(encryption): State<Arc<Encryption>>,
-    caller: Caller,
+/// Serialize provider key and membership changes with record admission across instances.
+pub(crate) async fn guard_provider_writes(
+    State((encryption, auth)): State<(Arc<Encryption>, Arc<AuthService>)>,
     request: Request,
     next: Next,
 ) -> Result<Response, HttpError> {
-    if !OPEN.contains(&request.uri().path()) {
-        encryption.require_plaintext(caller.user_id).await?;
-    }
+    let path = request
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| request.uri().path(), |uri| uri.0.path());
+    let path = path.strip_prefix("/web").unwrap_or(path);
+    let Some(target) = provider_write(path, request.method()) else {
+        return Ok(next.run(request).await);
+    };
+
+    let credential = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(bearer)
+        .ok_or(AuthError::Unauthorized)?;
+    let principal = auth.verify(credential).await?;
+    let ids = std::iter::once(principal.user_id.as_uuid()).chain(target);
+    let _guard = encryption.gate.lock(ids, true).await?;
     Ok(next.run(request).await)
+}
+
+/// Match routes whose commits can invalidate keys, group access or an AI connection.
+fn provider_write(path: &str, method: &Method) -> Option<Option<Uuid>> {
+    if method.is_safe() {
+        return None;
+    }
+    if path == "/api/v1/account/password/finish" {
+        return Some(None);
+    }
+    if let Some(target) = path.strip_prefix("/api/admin/users/") {
+        return target.parse().ok().map(Some);
+    }
+    let path = path.strip_prefix("/api/auth/")?;
+    if let Some(group) = path.strip_prefix("sharing/groups/") {
+        return group.split('/').next()?.parse().ok().map(Some);
+    }
+    match path {
+        "sharing"
+        | "vault"
+        | "vault/rotate"
+        | "vault/server"
+        | "vault/start-over"
+        | "opaque/password/finish" => Some(None),
+        token if *method == Method::DELETE && token.starts_with("tokens/") => Some(None),
+        _ => None,
+    }
 }

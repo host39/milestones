@@ -1,7 +1,6 @@
 //! PostgreSQL schema migrations shared by startup and the manual commands.
 
 mod command;
-pub mod seed;
 
 use milestones_core::BoxError;
 use sqlx::migrate::Migrator;

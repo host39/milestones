@@ -2,26 +2,21 @@
 
 mod attachments;
 mod audit;
-mod backups;
 pub mod docs;
 pub mod health;
 mod jobs;
 pub(crate) mod mcp;
 mod providers;
-mod reads;
-mod sealed;
+pub(crate) mod sealed;
 mod stream;
 mod taskies;
 mod write;
-
-use std::sync::Arc;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CACHE_CONTROL, HeaderValue};
 use axum::middleware::{from_fn, from_fn_with_state, map_response};
 use axum::response::Response;
 use milestones_middleware::{StreamVerifier, deadline};
-use milestones_planning::Planning;
 use rsauth::{Role, RsAuth};
 use tokio::sync::watch;
 use utoipa::OpenApi;
@@ -29,41 +24,23 @@ use utoipa_axum::router::OpenApiRouter;
 
 use crate::config::AppState;
 use crate::routes::docs::ApiDoc;
-use crate::sealed::{Encryption, plaintext_only};
 
 /// Every documented route, collected into one router plus the OpenAPI document.
-pub fn router(
-    auth: &RsAuth,
-    planning: Planning,
-    encryption: Arc<Encryption>,
-    shutdown: watch::Sender<bool>,
-    pool_size: u32,
-) -> OpenApiRouter<AppState> {
+pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<AppState> {
     let providers = providers::router().merge(providers::chat::router(
         StreamVerifier::new(auth),
         shutdown.clone(),
     ));
     let stream = stream::router(StreamVerifier::new(auth), shutdown);
 
-    // Backups and model replies bound their own time and may outlast the deadline.
-    let slow = backups::router().merge(providers);
-    let small = milestones_planning::router()
-        .with_state(planning)
-        .route_layer(from_fn_with_state(
-            reads::Limits::new(pool_size),
-            reads::limit,
-        ))
-        .merge(stream)
+    // Model replies bound their own time and may outlast the ordinary deadline.
+    let small = stream
         .merge(mcp::settings::router())
         .merge(taskies::router())
         .route_layer(from_fn(deadline))
-        .merge(slow)
-        .route_layer(from_fn_with_state(Arc::clone(&encryption), plaintext_only))
+        .merge(providers)
         .merge(sealed::router());
-    let uploads = attachments::router()
-        .merge(backups::uploads())
-        .route_layer(from_fn_with_state(encryption, plaintext_only))
-        .merge(sealed::uploads());
+    let uploads = sealed::uploads();
     let writes = || from_fn_with_state(StreamVerifier::new(auth), write::authorize);
 
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.

@@ -1,0 +1,196 @@
+import { readFile } from "node:fs/promises";
+import type { Page } from "@playwright/test";
+import type { Change, Header, NewVault, RetiredKey, Rotation, Sharing } from "@rsauth/vault";
+import init, { DeviceKey } from "../../../../packages/wasm/pkg/rsauth/rsauth_vault_wasm.js";
+
+export const account = "01994860-38b2-7123-8316-78234be12230";
+
+export const user = {
+  id: account,
+  username: "casey",
+  displayName: "Casey Chen",
+  role: "administrator",
+  pending: false,
+  disabled: false,
+  createdAt: "2026-03-25T00:00:00Z",
+  updatedAt: "2026-03-25T00:00:00Z",
+};
+
+type RecordChange = {
+  kind: string;
+  id: string;
+  version: number;
+  content: object;
+  removed?: boolean;
+};
+
+/** Persist the opaque requests from the real device. Only their public headers are returned. */
+class VaultServer {
+  publicKey = recipient();
+  vault?: Header;
+  sharing?: Sharing;
+  retired: RetiredKey[] = [];
+  records = new Map<string, RecordChange & { seq: number; fileId: null }>();
+  seq = 0;
+  restoreSeq?: number;
+  sent: string[] = [];
+
+  install(input: NewVault | Rotation) {
+    const { kid, verifier, scheme, seal, slots, sharing } = input;
+    const epoch = input.epoch + Number("retiredSeal" in input);
+    if ("retiredSeal" in input && this.vault) {
+      this.retired.push({
+        kid: this.vault.kid,
+        epoch: this.vault.epoch,
+        nextKid: kid,
+        seal: input.retiredSeal,
+        wrap: input.retiredWrap,
+      });
+    }
+    this.vault = { kid, verifier, scheme, seal, epoch, slots };
+    const { revision, publicKey, sealed, trust } = sharing;
+    this.sharing = { kid, publicKey, sealed, trust, revision: revision + 1 };
+  }
+
+  update(input: Change) {
+    const current = this.vault;
+    if (!current) throw new Error("Missing vault");
+    const slots = current.slots.filter(
+      (slot) =>
+        !input.remove.includes(slot.id) && !input.replace.some((next) => next.id === slot.id)
+    );
+    this.vault = {
+      ...current,
+      seal: input.seal,
+      epoch: input.epoch + 1,
+      slots: [...slots, ...input.add, ...input.replace],
+    };
+  }
+
+  save({ kind, id, version, content, removed = false }: RecordChange) {
+    this.records.set(`${kind} ${id}`, {
+      kind,
+      id,
+      version,
+      content,
+      removed,
+      fileId: null,
+      seq: ++this.seq,
+    });
+  }
+
+  loseVault(startedOver: boolean) {
+    const vault = this.vault;
+    if (!vault) throw new Error("Missing private vault");
+    if (startedOver) this.retired.push({ kid: vault.kid, epoch: vault.epoch });
+    this.vault = undefined;
+    this.sharing = undefined;
+    return vault;
+  }
+
+  restore() {
+    this.records.clear();
+    this.restoreSeq = 0;
+    this.seq++;
+  }
+}
+
+/** RSAuth makes a public recipient for the server slot. The fixture never opens the slot. */
+async function recipient() {
+  const wasm = new URL(
+    "../../../../packages/wasm/pkg/rsauth/rsauth_vault_wasm_bg.wasm",
+    import.meta.url
+  );
+  await init({ module_or_path: await readFile(wasm) });
+  const key = new DeviceKey();
+  const publicKey = key.publicKey();
+  key.free();
+  return publicKey;
+}
+
+export async function encryption(page: Page, server = new VaultServer()) {
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: user } }));
+  const publicKey = await server.publicKey;
+  page.on("request", (request) => server.sent.push(request.postData() ?? ""));
+  await page.route("**/web/api/auth/vault/server", (route) =>
+    route.fulfill({ json: { data: { publicKey } } })
+  );
+  await page.route("**/web/api/auth/vault/next", (route) =>
+    route.fulfill({ json: { data: { epoch: (server.retired.at(-1)?.epoch ?? 0) + 1 } } })
+  );
+  await page.route("**/web/api/auth/vault/rotate", (route) => {
+    server.install(route.request().postDataJSON());
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/web/api/auth/vault", (route) => {
+    const req = route.request();
+    if (req.method() === "POST") server.install(req.postDataJSON());
+    if (req.method() === "PATCH") server.update(req.postDataJSON());
+    return server.vault
+      ? route.fulfill({ json: { data: server.vault } })
+      : route.fulfill({ status: 404, json: { error: "Not found", code: "VAULT_MISSING" } });
+  });
+  await page.route("**/web/api/auth/vault/retired", (route) =>
+    route.fulfill({ json: { items: server.retired, total: server.retired.length } })
+  );
+  await page.route("**/web/api/auth/sharing/groups", (route) =>
+    route.fulfill({ json: { items: [], total: 0 } })
+  );
+  await page.route("**/web/api/auth/sharing", (route) => {
+    if (route.request().method() === "PUT") {
+      const { revision, kid, publicKey, sealed, trust } = route.request().postDataJSON();
+      server.sharing = { revision: revision + 1, kid, publicKey, sealed, trust };
+      return route.fulfill({ json: { data: { revision: revision + 1 } } });
+    }
+    return route.fulfill({ json: { data: server.sharing } });
+  });
+  await page.route("**/web/api/v1/sealed/**", (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.split("/sealed/")[1];
+    const owner = { id: account, name: "Casey Chen", username: "casey" };
+    const restored = server.restoreSeq !== undefined;
+    const space = {
+      id: account,
+      owner,
+      target: null,
+      role: "owner",
+      seq: server.seq,
+      history: restored ? "01994860-38b2-7123-8316-78234be12244" : account,
+      previousHistory: restored ? account : null,
+      restoreSeq: server.restoreSeq ?? 0,
+      members: [],
+    };
+    switch (path) {
+      case "spaces":
+        return route.fulfill({ json: { data: { spaces: [space] } } });
+      case "invitations":
+        return route.fulfill({ json: { items: [], total: 0 } });
+      case `spaces/${account}/records`: {
+        const after = Number(url.searchParams.get("after"));
+        const items = [...server.records.values()]
+          .filter((row) => row.seq > after)
+          .sort((a, b) => a.seq - b.seq);
+        return route.fulfill({ json: { items, total: items.length } });
+      }
+      case "backup-position":
+        return route.fulfill({
+          json: {
+            data: {
+              keyId: server.vault?.kid,
+              ownedRevision: 1,
+              spaces: [{ id: account, history: space.history, seq: space.seq }],
+            },
+          },
+        });
+      case "backup-collisions":
+        return route.fulfill({ json: { data: [] } });
+      case "changes":
+      case "restore":
+        for (const row of request.postDataJSON().changes) server.save(row);
+        return route.fulfill({ status: 204 });
+    }
+    return route.abort();
+  });
+  return server;
+}

@@ -3,14 +3,15 @@ use std::collections::{HashMap, HashSet};
 use milestones_contracts::sealed::PersonDto;
 use milestones_core::Invitation;
 use milestones_middleware::Person;
-use rsauth::vault::PublicKey;
+use rsauth::vault::{Access, Header, Memory, PublicKey};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, Ring, Seen, read_header};
+use crate::keys::{Circle, Ring, Seen};
 use crate::problem::Problem;
 use crate::server::{Api, Server};
 use crate::sync::{Held, Opened, Resent};
+use crate::vault;
 
 /// What an unlocked device knows besides the records themselves.
 pub(crate) struct State {
@@ -18,7 +19,8 @@ pub(crate) struct State {
     pub name: String,
     pub username: String,
     pub ring: Ring,
-    pub epoch: i64,
+    pub memory: Memory,
+    pub restored_at: Option<String>,
     /// See [`Seen::settled`].
     pub settled: Option<String>,
     pub circle: Circle,
@@ -57,13 +59,14 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub fn new(account: Uuid, ring: Ring, epoch: i64, circle: Circle) -> Self {
+    pub fn new(account: Uuid, ring: Ring, memory: Memory, circle: Circle) -> Self {
         Self {
             account,
             name: String::new(),
             username: String::new(),
             ring,
-            epoch,
+            memory,
+            restored_at: None,
             settled: None,
             circle,
             keys: HashMap::new(),
@@ -90,7 +93,8 @@ impl State {
 
     pub fn seen(&self) -> Seen {
         Seen {
-            epoch: self.epoch,
+            memory: self.memory.clone(),
+            restored_at: self.restored_at.clone(),
             sharing: Some(self.circle.seen(&self.ring)),
             settled: self.settled.clone(),
         }
@@ -104,17 +108,33 @@ impl State {
         self.distrust_sent();
     }
 
-    /// Fails when another device replaced the key: this one has to be unlocked again.
-    pub async fn require_current_key<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
-        let header = read_header(api).await?;
-        if header.kid != self.ring.current.kid().to_string() {
-            return Err(Fault::rule(
-                "Your key was replaced on another device. Unlock your data again.",
-                "ENCRYPTION_LOCKED",
-            ));
+    pub fn access(&self) -> Access {
+        self.memory.access().unwrap_or(Access::Server)
+    }
+
+    /// Fails before any write when the device no longer holds the current key.
+    pub async fn require_current_key<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+    ) -> Result<Header, Fault> {
+        let (header, retired) = vault::read(api).await?;
+        let memory = vault::ready(&self.ring.current, &self.memory, header.as_ref(), &retired)?;
+        self.remember(api, memory).await?;
+        header.ok_or_else(vault::locked)
+    }
+
+    pub async fn remember<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        memory: Memory,
+    ) -> Result<(), Fault> {
+        if self.memory == memory {
+            return Ok(());
         }
-        self.ring.current.verify(&header, Some(self.epoch))?;
-        self.epoch = header.epoch;
+        let mut seen = self.seen();
+        seen.memory = memory;
+        api.0.remember(&seen).await?;
+        self.memory = seen.memory;
         Ok(())
     }
 
@@ -123,7 +143,8 @@ impl State {
         if self.stale {
             self.require_current_key(api).await?;
             let seen = self.circle.seen(&self.ring);
-            self.circle = Circle::open(api, &self.ring, self.account, Some(&seen)).await?;
+            self.circle =
+                Circle::open(api, &self.ring, self.account, Some(&seen), self.access()).await?;
             self.unknown.clear();
             self.keys.clear();
         }

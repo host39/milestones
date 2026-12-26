@@ -4,10 +4,10 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use jiff::Timestamp;
 use milestones_core::{
-    AppLink, Attachment, AttachmentService, BackupProjects, DependencyScope, DomainError, Estimate,
-    FieldType, FieldValue, GoalPatch, LabelFields, LabelScope, LinkChange, NewView, Presentation,
-    ProjectCopy, ProjectFields, ProjectPatch, Schedule, TaskBatch, TaskDetails, TaskStatus,
-    ViewChange, WorkFields, WorkParent, WorkPatch,
+    AppLink, Attachment, AttachmentService, DependencyScope, DomainError, Estimate, FieldType,
+    FieldValue, GoalPatch, LabelFields, LabelScope, LinkChange, NewView, Presentation, ProjectCopy,
+    ProjectFields, ProjectPatch, Schedule, TaskBatch, TaskDetails, TaskStatus, ViewChange,
+    WorkFields, WorkParent, WorkPatch,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -170,7 +170,7 @@ impl Toolbox<'_> {
             record::project_details(&project),
             "delete_project",
             "projectId",
-            Timestamp::now(),
+            milestones_core::clock::now(),
         ))
     }
 
@@ -631,23 +631,6 @@ impl Toolbox<'_> {
             _ => Box::pin(self.run(&step.tool, arguments)).await?.record,
         };
         Ok(())
-    }
-
-    pub(crate) async fn create_backup(&self, input: args::CreateBackup) -> CallResult {
-        let Some(backups) = &self.services.backups else {
-            return Err(unavailable("Backup storage").into());
-        };
-        let projects = input
-            .project_ids
-            .unwrap_or_else(|| self.grant.projects.clone());
-        for &project in &projects {
-            self.reach(project)?;
-        }
-        let projects = BackupProjects::new(projects)?;
-        let attachments = input.include_attachments.unwrap_or(true);
-        let backup = backups.create(self.owner, &projects, attachments).await?;
-        serde_json::to_value(backup)
-            .map_err(|error| DomainError::internal("tools.backup.invalid", error).into())
     }
 
     pub(crate) async fn update_tasks(&self, input: args::UpdateTasks) -> ChangeResult {

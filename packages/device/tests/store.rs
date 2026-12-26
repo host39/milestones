@@ -1,5 +1,5 @@
 //! What the server's own tests cannot reach: daily upkeep, uploads that fail, and speed.
-//! `scripts/test-device.sh` runs the API's planning tests against the same store.
+//! The API integration tests also exercise this store through the encrypted device engine.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -239,10 +239,6 @@ async fn every_record_destined_for_a_new_viewer_excludes_private_content() {
         ..own.clone()
     };
     device.store.set_spaces(vec![own, space], Vec::new());
-    device
-        .store
-        .separate_links(OWNER, std::iter::empty())
-        .expect("private links");
     let snapshot = |space| {
         let mut text = String::new();
         for row in device.store.placed() {
@@ -865,7 +861,7 @@ async fn a_valid_backup_from_a_fast_device_can_be_restored_and_edited() {
     let device = Device::new();
     device
         .store
-        .restore(&plan, &Default::default(), false)
+        .restore(&plan, &Default::default(), false, false)
         .expect("restored");
     let path = format!("/api/v1/goals/{}", record.id());
     let changed = device

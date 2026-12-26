@@ -7,6 +7,7 @@ mod account;
 mod admission;
 pub mod config;
 pub mod helpers;
+mod hosted;
 mod provider;
 pub mod routes;
 mod sealed;
@@ -23,24 +24,15 @@ use axum::middleware::{Next, from_fn, from_fn_with_state, map_response};
 use axum::response::Response;
 use axum::{Extension, Router};
 use milestones_core::domains::mcp::McpService;
-use milestones_core::{
-    DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
-    SharingService, StatusUpdateService, ViewService, WorkService,
-};
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgAssistantReplies, PgAuditRepository, PgChangeRepository, PgDependencyRepository,
-    PgFieldRepository, PgGoalRepository, PgJobRepository, PgLabelRepository, PgMcpRepository,
-    PgNotificationRepository, PgProjectRepository, PgSearchRepository, PgShareRepository,
-    PgStatusUpdateRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
+    PgAuditRepository, PgChangeRepository, PgJobRepository, PgMcpRepository,
 };
 use milestones_middleware::{
     BrowserAuth, Connections, CorsOptions, People, browser_only_forward, browser_session,
     catch_panics, cors, method_not_allowed, not_found, request_id, request_logger,
     security_headers,
 };
-use milestones_planning::Planning;
-use milestones_planning::attachments::Attachments;
 use rsauth::{IpRange, RsAuth};
 use tokio::sync::watch;
 
@@ -59,7 +51,20 @@ pub struct AppDependencies {
     pub attachments: Option<Arc<LocalAttachments>>,
 }
 
+pub(crate) fn operator_sealer(auth: &RsAuth) -> rsauth::Sealer {
+    rsauth::sealer(
+        auth.config()
+            .encryption()
+            .expect("Milestones requires a server encryption key"),
+        "milestones",
+    )
+}
+
 pub fn create_app(dependencies: AppDependencies) -> Router {
+    assemble_app(dependencies).0
+}
+
+pub(crate) fn assemble_app(dependencies: AppDependencies) -> (Router, AppState) {
     let AppDependencies {
         stream_shutdown,
         config,
@@ -71,44 +76,34 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         allow_localhost: config.environment.is_local(),
         allowed_origins: config.cors_allowed_origins.clone(),
     };
-    let planning = planning(&config, &db, &auth, attachments.as_ref());
     let encryption = Arc::new(Encryption::new(
         &db,
         &auth,
         config.attachment_owner_max_bytes,
         config.sealed_owner_max_bytes,
     ));
-    let backups = attachments
-        .clone()
-        .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone()));
     let mcp = Arc::new(routes::mcp::Mcp::new(
-        McpService::new(Arc::new(PgMcpRepository::new(db.clone()))),
-        Arc::clone(&encryption),
-        tools(&config, &planning, attachments.as_ref(), backups.clone()),
+        McpService::new(Arc::new(PgMcpRepository::new(
+            db.clone(),
+            operator_sealer(&auth),
+        ))),
         &auth,
     ));
     let state = AppState {
         encryption: Arc::clone(&encryption),
-        backups,
+        hosted: Arc::new(hosted::Hosted::new(&auth)),
         attachments,
-        audit: PgAuditRepository::new(db.clone()),
+        audit: PgAuditRepository::new(db.clone(), operator_sealer(&auth)),
         jobs: PgJobRepository::new(db.clone()),
         provider_slots: Arc::new(admission::Queue::new(8, "PROVIDER_BUSY")),
         config: Arc::new(config),
         mcp,
-        planning: planning.clone(),
-        taskies: Arc::new(PgTaskiesPull::new(db.clone())),
+        changes: Arc::new(PgChangeRepository::new(db.clone())),
+        people: People::new(auth.service().clone()),
         db,
     };
 
-    let (router, openapi) = routes::router(
-        &auth,
-        planning,
-        encryption,
-        stream_shutdown,
-        state.db.options().get_max_connections(),
-    )
-    .split_for_parts();
+    let (router, openapi) = routes::router(&auth, stream_shutdown).split_for_parts();
     #[cfg(feature = "docs")]
     let router = if state.config.environment.is_local() {
         let mut openapi = openapi;
@@ -128,9 +123,10 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let router = router
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(
-            account::Changes::new(&auth, Arc::clone(&state.encryption), state.db.clone()),
-            account::guard,
-        ));
+            (Arc::clone(&encryption), Arc::clone(auth.service())),
+            sealed::guard_provider_writes,
+        ))
+        .layer(from_fn_with_state(account::service(&auth), account::guard));
 
     // Share the provider, rate limits and guarded handlers. Only native routes use CORS.
     let web = state.config.web_origin.clone().map(|origin| {
@@ -168,96 +164,11 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         app = app.merge(logged(mcp));
     }
     let trusted_proxies: Arc<[IpRange]> = auth.config().trusted_proxies().into();
-    app.with_state(state)
+    let app = app
+        .with_state(state.clone())
         .layer(from_fn_with_state(trusted_proxies, warn_untrusted_proxy))
-        .layer(from_fn(security_headers))
-}
-
-/// The services behind the planning routes, on the database.
-fn planning(
-    config: &AppConfig,
-    db: &DbPool,
-    auth: &RsAuth,
-    attachments: Option<&Arc<LocalAttachments>>,
-) -> Planning {
-    let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-        db.clone(),
-    ))));
-    Planning {
-        assistant_replies: Arc::new(PgAssistantReplies::new(db.clone())),
-        attachments: attachments.map(|storage| Attachments {
-            service: Arc::new(storage.metadata(config.attachment_owner_max_bytes)),
-            files: storage.clone(),
-        }),
-        changes: Arc::new(PgChangeRepository::new(db.clone())),
-        dependencies: Arc::new(DependencyService::new(Arc::new(
-            PgDependencyRepository::new(db.clone()),
-        ))),
-        fields: Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
-            db.clone(),
-        )))),
-        labels: Arc::new(LabelService::new(Arc::new(PgLabelRepository::new(
-            db.clone(),
-        )))),
-        notifications: Arc::new(PgNotificationRepository::new(db.clone())),
-        people: People::new(auth.service().clone()),
-        projects: Arc::new(ProjectService::new(
-            Arc::new(PgProjectRepository::new(db.clone())),
-            Arc::clone(&goals),
-        )),
-        goals,
-        search: Arc::new(SearchService::new(Arc::new(PgSearchRepository::new(
-            db.clone(),
-        )))),
-        sharing: Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
-            db.clone(),
-        )))),
-        status_updates: Arc::new(StatusUpdateService::new(Arc::new(
-            PgStatusUpdateRepository::new(db.clone()),
-        ))),
-        taskies: Arc::new(PgTaskiesPull::new(db.clone())),
-        views: Arc::new(ViewService::new(Arc::new(PgViewRepository::new(
-            db.clone(),
-        )))),
-        work: Arc::new(WorkService::new(Arc::new(PgWorkRepository::new(
-            db.clone(),
-        )))),
-    }
-}
-
-/// The same services for the tools of AI apps.
-fn tools(
-    config: &AppConfig,
-    planning: &Planning,
-    attachments: Option<&Arc<LocalAttachments>>,
-    backups: Option<crate::storage::backups::Exporter>,
-) -> milestones_tools::Services {
-    milestones_tools::Services {
-        sharing: Arc::clone(&planning.sharing),
-        people: Arc::new(planning.people.clone()),
-        projects: Arc::clone(&planning.projects),
-        goals: Arc::clone(&planning.goals),
-        work: Arc::clone(&planning.work),
-        dependencies: Arc::clone(&planning.dependencies),
-        fields: Arc::clone(&planning.fields),
-        views: Arc::clone(&planning.views),
-        labels: Arc::clone(&planning.labels),
-        search: Arc::clone(&planning.search),
-        attachments: planning
-            .attachments
-            .as_ref()
-            .map(|files| Arc::clone(&files.service)),
-        files: attachments.map(|storage| {
-            Arc::new(routes::mcp::AttachedFiles {
-                storage: Arc::clone(storage),
-                metadata: storage.metadata(config.attachment_owner_max_bytes),
-                max_bytes: config.attachment_max_bytes,
-                owner_max_bytes: config.attachment_owner_max_bytes,
-            }) as Arc<dyn milestones_tools::Files>
-        }),
-        taskies: Arc::clone(&planning.taskies),
-        backups: backups.map(|exporter| Arc::new(exporter) as Arc<dyn milestones_tools::Backups>),
-    }
+        .layer(from_fn(security_headers));
+    (app, state)
 }
 
 async fn warn_untrusted_proxy(

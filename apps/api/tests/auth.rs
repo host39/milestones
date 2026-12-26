@@ -76,11 +76,15 @@ use axum::routing::get;
 use axum::{Json, Router, middleware};
 use http_body_util::BodyExt;
 use milestones_api::{AppConfig, AppDependencies, LocalAttachments, create_app};
+use milestones_client::Engine;
 use milestones_database::{DbPool, Env, operations::migrate};
 use milestones_middleware::{Caller, REQUEST_ID_HEADER, request_id};
 use rsauth::opaque::{Login, Registration, generate_setup};
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FakeOpaque, Fakes};
+use rsauth::vault::{
+    Access, Header, Keys, OsRandom, RecoveryKey, Secret, VaultError, new_id, unlock,
+};
 use rsauth::{AuthConfig, BuildError, EncryptionConfig, RsAuth, base64url, bind_to_server};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -128,21 +132,17 @@ fn app_with_storage(
         .layer(auth.guard())
         .layer(middleware::from_fn(request_id));
 
-    let app = create_app(AppDependencies {
+    create_app(AppDependencies {
         stream_shutdown: Default::default(),
         config,
-        db: db.clone(),
+        db,
         auth: auth.clone(),
         attachments,
     })
-    .merge(probe);
-    if device::is_selected() {
-        return device::over(db, auth, app);
-    }
-    app
+    .merge(probe)
 }
 
-struct Reply {
+pub(crate) struct Reply {
     status: StatusCode,
     headers: HeaderMap,
     body: Value,
@@ -211,6 +211,10 @@ fn unauthorized(response: &Reply) {
 async fn mounts_public_and_guarded_provider_routes() {
     let setup = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SERVER)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
@@ -224,7 +228,7 @@ async fn mounts_public_and_guarded_provider_routes() {
         .await
         .expect("fake provider");
     let db = DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool");
-    let router = app(db, &auth);
+    let router = app(db.clone(), &auth);
 
     assert_eq!(read(&router, "/health", None).await.status, StatusCode::OK);
     assert_eq!(
@@ -257,6 +261,8 @@ async fn mounts_public_and_guarded_provider_routes() {
     unauthorized(&read(&router, PROBE, None).await);
 
     guarded_routes(&router, &openapi.body).await;
+    let devices = device::over(db, &auth, router.clone());
+    guarded_device_routes(&devices, &device::openapi()).await;
 
     let started = post(
         &router,
@@ -287,24 +293,11 @@ async fn mounts_public_and_guarded_provider_routes() {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn rejects_malformed_requests(pool: DbPool) {
-    let (router, _, root) = resources::sessions(pool.clone()).await;
-    // Access comes first, so the malformed requests name projects the caller owns.
-    for id in 1..=3 {
-        sqlx::query(
-            "WITH record AS (
-               INSERT INTO records (id, owner_id, kind, created_at, updated_at)
-               VALUES ($1::uuid, $2::uuid, 'project', 0, 0) RETURNING id, owner_id)
-             INSERT INTO projects (id, owner_id, title) SELECT id, owner_id, 'Beds' FROM record",
-        )
-        .bind(format!("018d0000-0000-7000-8000-00000000000{id}"))
-        .bind(sharing::account(&root))
-        .execute(&pool)
-        .await
-        .expect("project");
-    }
+    let (router, user, root) = resources::sessions(pool).await;
+    // Access checks precede some validation. Give the caller the three IDs the cases use.
+    backups::seed_validation_projects(&router, &user, &root).await;
     let token = data(&root, "token");
     assignments::invalid(&router, token).await;
-    attachments::disabled(&router, token).await;
     backups::disabled(&router, token).await;
     dependencies::invalid(&router, token).await;
     fields::invalid(&router, token).await;
@@ -320,26 +313,76 @@ async fn rejects_malformed_requests(pool: DbPool) {
 }
 
 async fn guarded_routes(router: &Router, openapi: &Value) {
-    assignments::anonymous(router, openapi).await;
-    attachments::anonymous(router, openapi).await;
     backups::anonymous(router, openapi).await;
     changes::anonymous(router, openapi).await;
+    jobs::anonymous(router, openapi).await;
+    providers::anonymous(router, openapi).await;
+    sealed::anonymous(router, openapi).await;
+    sealed_file_contracts(openapi);
+    stream::anonymous(router, openapi).await;
+}
+
+async fn guarded_device_routes(router: &Router, openapi: &Value) {
+    assignments::anonymous(router, openapi).await;
+    file_contracts(router, openapi).await;
     dependencies::anonymous(router, openapi).await;
     fields::anonymous(router, openapi).await;
     goals::anonymous(router, openapi).await;
-    jobs::anonymous(router, openapi).await;
     labels::anonymous(router, openapi).await;
     links::anonymous(router, openapi).await;
     ordering::anonymous(router, openapi).await;
-    providers::anonymous(router, openapi).await;
     projects::anonymous(router, openapi).await;
-    sealed::anonymous(router, openapi).await;
     search::anonymous(router, openapi).await;
-    stream::anonymous(router, openapi).await;
     tasks::anonymous(router, openapi).await;
     views::anonymous(router, openapi).await;
     subtasks::anonymous(router, openapi).await;
     progress::anonymous(router, openapi).await;
+    providers::anonymous_device(router, openapi).await;
+}
+
+async fn file_contracts(router: &Router, openapi: &Value) {
+    const TASK: &str = "/api/v1/projects/{projectId}/tasks/{taskId}";
+    const ID: &str = "018d0000-0000-7000-8000-000000000001";
+    for parent in [
+        "/api/v1/goals/{goalId}".to_owned(),
+        TASK.to_owned(),
+        format!("{TASK}/subtasks/{{subtaskId}}"),
+    ] {
+        let collection = format!("{parent}/attachments");
+        let item = format!("{collection}/{{attachmentId}}");
+        let path = collection
+            .replace("{goalId}", ID)
+            .replace("{taskId}", ID)
+            .replace("{projectId}", ID)
+            .replace("{subtaskId}", ID);
+        resources::guarded_methods(router, openapi, &path, &collection, &["get"]).await;
+        resources::guarded_methods(
+            router,
+            openapi,
+            &format!("{path}/{ID}"),
+            &item,
+            &["patch", "delete"],
+        )
+        .await;
+        assert!(openapi["paths"][&collection].get("post").is_none());
+        assert!(openapi["paths"][&item].get("get").is_none());
+    }
+    let schemas = &openapi["components"]["schemas"];
+    assert!(schemas.get("UploadAttachment").is_none());
+    assert_eq!(
+        schemas["PatchAttachmentRequest"]["additionalProperties"],
+        false
+    );
+}
+
+fn sealed_file_contracts(openapi: &Value) {
+    let paths = &openapi["paths"];
+    let upload = &paths["/api/v1/sealed/spaces/{spaceId}/files"]["post"];
+    assert!(upload["requestBody"]["content"]["application/octet-stream"].is_object());
+    assert!(upload["responses"]["201"].is_object());
+    assert!(upload["responses"]["413"].is_object());
+    let download = &paths["/api/v1/sealed/files/{fileId}"]["get"];
+    assert!(download["responses"]["200"]["content"]["application/octet-stream"].is_object());
 }
 
 async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value {
@@ -377,6 +420,10 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     let setup = RandomTokens.issue().0;
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SERVER)
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
@@ -398,7 +445,7 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
         .build()
         .await
         .expect("Postgres provider");
-    let router = app(pool, &auth);
+    let router = app(pool.clone(), &auth);
 
     let registered = register(&router, "root", Some(setup.expose())).await;
     assert_eq!(registered["data"]["user"]["role"], "administrator");
@@ -437,15 +484,29 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     assert_eq!(send(&router, request).await.status, StatusCode::NO_CONTENT);
     unauthorized(&read(&router, ME, Some(token)).await);
     unauthorized(&read(&router, PROBE, Some(token)).await);
-    unauthorized(&read(&router, goals::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, labels::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, projects::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, tasks::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, views::COLLECTION, Some(token)).await);
-    unauthorized(&read(&router, subtasks::COLLECTION, Some(token)).await);
+    unauthorized(&read(&router, "/api/v1/sealed/spaces", Some(token)).await);
+    let devices = device::over(pool, &auth, router);
+    for path in [
+        goals::COLLECTION,
+        labels::COLLECTION,
+        projects::COLLECTION,
+        tasks::COLLECTION,
+        views::COLLECTION,
+        subtasks::COLLECTION,
+    ] {
+        unauthorized(&read(&devices, path, Some(token)).await);
+    }
 }
 
 async fn login(router: &Router, username: &str, password: &str) -> Value {
+    login_with_export_key(router, username, password).await.0
+}
+
+async fn login_with_export_key(
+    router: &Router,
+    username: &str,
+    password: &str,
+) -> (Value, zeroize::Zeroizing<Vec<u8>>) {
     let (login, login_request) = Login::start(password).expect("start login");
     let started = post(
         router,
@@ -457,7 +518,7 @@ async fn login(router: &Router, username: &str, password: &str) -> Value {
     let response =
         base64url::decode(data(&started, "credentialResponse")).expect("credential response");
     let proof = login.finish(password, &response).expect("finish login");
-    post(
+    let session = post(
         router,
         "/api/auth/opaque/login/finish",
         json!({
@@ -467,14 +528,37 @@ async fn login(router: &Router, username: &str, password: &str) -> Value {
         }),
         StatusCode::OK,
     )
-    .await
+    .await;
+    (session, proof.export_key)
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(pool: DbPool) {
-    let (router, user, admin) = resources::sessions(pool).await;
+    let (router, user, admin) = resources::raw_sessions(pool).await;
     let id = user["data"]["user"]["id"].as_str().expect("user id");
+    let (_, initial_export) = login_with_export_key(&router, "gardener", PASSWORD).await;
+    let (device, _) = encrypted::start(&encrypted::line(&router, &user, false), &user).await;
+    let keys = Keys::generate(&mut OsRandom);
+    let recovery = RecoveryKey::generate(&mut OsRandom);
+    let recovery_id = new_id(&mut OsRandom);
+    let password_id = new_id(&mut OsRandom);
+    let slots = vec![
+        keys.recovery(&mut OsRandom, &recovery_id, "", &recovery)
+            .expect("recovery slot"),
+        keys.password(&mut OsRandom, &password_id, "", &initial_export)
+            .expect("password slot"),
+    ];
+    let expected_key = keys.kid().to_string();
+    device
+        .only_my_devices(keys, slots)
+        .await
+        .expect("private vault");
+    let title = "Private plans survive account recovery";
+    let project = encrypted::create(&device, projects::COLLECTION, json!({"title":title})).await;
+    let project_path = format!("{}/{project}", projects::COLLECTION);
+    drop(device);
+
     let path = format!("/api/admin/users/{id}/enroll");
     let reset = |session| {
         let client = resources::Client {
@@ -489,6 +573,7 @@ async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(poo
     let response = reset(data(&admin, "token")).await;
     assert_eq!(response.status, StatusCode::OK);
     unauthorized(&read(&router, ME, Some(token)).await);
+    unauthorized(&read(&router, "/api/v1/sealed/spaces", Some(token)).await);
 
     let password = "another disposable password";
     let (registration, request) = Registration::start(password).expect("start enrollment");
@@ -514,7 +599,69 @@ async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(poo
         StatusCode::OK,
     )
     .await;
-    let signed_in = login(&router, "gardener", password).await;
-    let profile = read(&router, ME, Some(data(&signed_in, "token"))).await;
+    let (signed_in, export) = login_with_export_key(&router, "gardener", password).await;
+    let signed_token = data(&signed_in, "token");
+    let profile = read(&router, ME, Some(signed_token)).await;
     assert_eq!(profile.body["data"]["id"], id);
+
+    let line = encrypted::line(&router, &signed_in, false);
+    let me = encrypted::me(&signed_in);
+    let locked = Engine::connect(line.clone(), me.clone(), None, None).await;
+    assert_eq!(
+        locked.err().map(|error| error.code()).as_deref(),
+        Some("ENCRYPTION_LOCKED")
+    );
+    let fetched = read(&router, "/api/auth/vault", Some(signed_token)).await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    let vault: Header =
+        serde_json::from_value(fetched.body["data"].clone()).expect("private vault");
+    assert_eq!(vault.kid, expected_key);
+    assert_eq!(vault.access(), Access::OnlyMyDevices);
+    let stale = vault.password().expect("old password slot");
+    assert_eq!(stale.id, password_id);
+    assert!(stale.stale);
+    assert_eq!(
+        unlock(&vault, &password_id, &Secret::Password(&export), None).err(),
+        Some(VaultError::StalePassword)
+    );
+
+    let recovered = unlock(&vault, &recovery_id, &Secret::RecoveryKey(&recovery), None)
+        .expect("the existing recovery key still opens the vault");
+    let device = Engine::open(line, me, recovered, None)
+        .await
+        .expect("open the recovered planning data");
+    let opened = encrypted::ask(&device, "GET", &project_path, "", Value::Null).await;
+    assert_eq!(data(&opened, "title"), title);
+    let renewed = device
+        .change_vault(|change, keys| {
+            let slot = keys.password(&mut OsRandom, &password_id, &stale.label, &export)?;
+            Ok(change.replace(slot))
+        })
+        .await
+        .expect("renew the password slot from the recovered device");
+    assert_eq!(renewed.kid, expected_key);
+    assert_eq!(renewed.epoch, vault.epoch + 1);
+    assert_eq!(renewed.access(), Access::OnlyMyDevices);
+    let slot = renewed.password().expect("updated password slot");
+    assert_eq!(slot.id, password_id);
+    assert!(!slot.stale);
+
+    let (fresh, fresh_export) = login_with_export_key(&router, "gardener", password).await;
+    let reopened = unlock(
+        &renewed,
+        &password_id,
+        &Secret::Password(&fresh_export),
+        Some(renewed.epoch),
+    )
+    .expect("a fresh login opens the renewed slot");
+    let fresh_device = Engine::open(
+        encrypted::line(&router, &fresh, false),
+        encrypted::me(&fresh),
+        reopened,
+        None,
+    )
+    .await
+    .expect("reopen the same planning data after login");
+    let same_project = encrypted::ask(&fresh_device, "GET", &project_path, "", Value::Null).await;
+    assert_eq!(data(&same_project, "title"), title);
 }

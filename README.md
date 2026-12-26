@@ -55,7 +55,7 @@ Logos, icons, colours and social images are in [`docs/brand`](docs/brand/README.
 
 ```bash
 make tools          # once: the Rust target and CLI for WebAssembly
-make setup          # install, create local env files, start Postgres, migrate + seed
+make setup          # install, create local env files, start Postgres, migrate
 make dev            # Postgres, API on :3000 + web at https://localhost:4000
 ```
 
@@ -83,14 +83,13 @@ For Android, follow the [debug APK and device setup](./apps/apk/README.md) to ru
 | `make update-latest` | Update pnpm dependencies to latest stable; bump Cargo versions in `Cargo.toml` by hand |
 | `make tools` | Install the Rust target and the CLI that build the web app’s WebAssembly |
 | `make wasm` | Build the engine of encrypted accounts for the web app, after a change to the Rust code it uses |
-| `make setup` | Install, create local env files, start DB, migrate, seed |
+| `make setup` | Install, create local env files, start DB, migrate |
 | `make api-env` | Create the local API env file with fresh authentication secrets |
 | `make dev` | Start Postgres, then run API + web in parallel |
 | `make dev-api` | Start Postgres, then run the API only |
 | `make dev-web-https` | Run the HTTPS web dev server with the loopback API proxy |
 | `make dev-web` | Run the HTTP web dev server for Tauri |
 | `make migrate` | Apply migrations + readonly grants |
-| `make seed` | Apply local SQL seed files |
 | `make migrations` | Scaffold a migration pair (`name=create_widgets`) |
 | `make contracts` | Regenerate TypeScript bindings from the Rust contracts |
 | `pnpm db:stop` / `pnpm db:reset` | Stop or reset the Postgres container |
@@ -122,12 +121,12 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `apps/mcp` | `milestones-mcp` | MCP server over stdio for AI clients on a person's computer, also for encrypted accounts ([ADR-007](./docs/adr/007-ai-apps-and-taskies-for-encrypted-accounts.md)) |
 | `packages/native` | `milestones-native` | Shared Rust for the Tauri shells; root of their own Cargo workspace ([README](./packages/native/README.md)) |
 | `packages/core` | `milestones-core` | Domain entities, services, ports, shared errors and types |
-| `packages/database` | `milestones-database` | Postgres pool, env, migrations, seed, sqlx repositories |
+| `packages/database` | `milestones-database` | Postgres pool, env, migrations and sqlx repositories |
 | `packages/middleware` | `milestones-middleware` | CORS, auth guard (real authentication: rsauth, [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger |
 | `packages/logger` | `milestones-logger` | tracing subscriber (readable locally, JSON elsewhere) |
 | `packages/backup` | `milestones-backup` | The backup archive: writing, checking and reading it, on the server and on a device |
 | `packages/planning` | `milestones-planning` | Planning routes over the core services, for the server and for a device with an encrypted account ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
-| `packages/client` | `milestones-client` | An unlocked encrypted account: keys, synchronization, sharing, files, and turning encryption on and off ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
+| `packages/client` | `milestones-client` | An unlocked encrypted account: keys, synchronization, sharing, files, and vault access settings ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
 | `packages/device` | `milestones-device` | The records of an unlocked encrypted account in memory, behind the same ports as the database ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
 | `packages/wasm` | `milestones-wasm` + `@milestones/wasm` | `packages/client` as WebAssembly, for the web app. `make wasm` builds it |
 | `packages/tools` | `milestones-tools` | MCP protocol, tools, resources and prompts on core services |
@@ -154,7 +153,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 - **Architecture**: [docs/adr/001-domain-driven-design.md](./docs/adr/001-domain-driven-design.md) (layering, dependency rules, adding a domain end to end)
 - **Rust backend stack**: [docs/adr/003-rust-backend-stack.md](./docs/adr/003-rust-backend-stack.md)
 - **Contracts shared with the web app**: [docs/adr/004-contracts-and-type-sharing.md](./docs/adr/004-contracts-and-type-sharing.md)
-- **Migrations and seed**: [docs/adr/002-database-migrations-and-seed.md](./docs/adr/002-database-migrations-and-seed.md)
+- **Database migrations**: [docs/adr/002-database-migrations-and-seed.md](./docs/adr/002-database-migrations-and-seed.md)
 - **Authentication**: [docs/adr/005-authentication-with-rsauth.md](./docs/adr/005-authentication-with-rsauth.md) (use rsauth, never hand-rolled auth)
 - **Environment variables**: [docs/env.md](./docs/env.md)
 - **End-to-end encryption**: [docs/encryption.md](./docs/encryption.md)

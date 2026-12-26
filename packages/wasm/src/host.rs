@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
-use milestones_client::{Call, Payload, Reply, Server};
+use milestones_client::{Call, Fault, Payload, Reply, Seen, Server};
 use milestones_contracts::sealed::SealedRecordDto;
 use uuid::Uuid;
 use wasm_bindgen::prelude::{JsCast, JsValue, wasm_bindgen};
@@ -22,6 +22,9 @@ extern "C" {
 
     #[wasm_bindgen(method, js_name = bindCache)]
     fn bind(this: &Host, identity: &str);
+
+    #[wasm_bindgen(method, catch)]
+    async fn remember(this: &Host, seen: String) -> Result<JsValue, JsValue>;
 
     /// The kept records of a space as a JSON list.
     #[wasm_bindgen(method, catch)]
@@ -81,6 +84,20 @@ impl Server for Host {
 
     fn bind_cache(&self, identity: &str) {
         Host::bind(self, identity);
+    }
+
+    async fn remember(&self, seen: &Seen) -> Result<(), Fault> {
+        let seen = serde_json::to_string(seen).map_err(|error| Fault::Answer(error.to_string()))?;
+        if Host::remember(self, seen)
+            .await
+            .is_ok_and(|saved| saved.as_bool() == Some(true))
+        {
+            Ok(())
+        } else {
+            Err(Fault::Answer(
+                "Could not save this device’s vault history. Reload the page and try again.".into(),
+            ))
+        }
     }
 
     async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {

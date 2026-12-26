@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use milestones_core::{DomainError, DomainResult};
-use milestones_database::repositories::{FilePurpose, PgAttachmentRepository};
+use milestones_database::repositories::PgAttachmentRepository;
 use tokio::fs::File;
 use uuid::Uuid;
 
@@ -13,7 +13,6 @@ use crate::storage::{LocalAttachments, Upload, UploadSlot, blocking, directory};
 pub(super) struct Pending {
     slot: UploadSlot,
     repository: Arc<PgAttachmentRepository>,
-    purpose: FilePurpose,
     limit: Option<u64>,
     granted: u64,
 }
@@ -23,7 +22,6 @@ impl LocalAttachments {
         &self,
         actor: Uuid,
         owner: Uuid,
-        purpose: FilePurpose,
         limit: Option<u64>,
         minimum: u64,
         preferred: u64,
@@ -39,7 +37,6 @@ impl LocalAttachments {
         upload.pending = Some(Pending {
             slot,
             repository: self.repository.clone(),
-            purpose,
             limit,
             granted: 0,
         });
@@ -64,22 +61,11 @@ impl LocalAttachments {
 }
 
 impl Upload {
-    pub(crate) fn actor(&self) -> Uuid {
-        self.pending.as_ref().expect("pending upload").slot.actor
-    }
-
     async fn reserve(&mut self, minimum: u64, preferred: u64) -> DomainResult<()> {
         let pending = self.pending.as_mut().expect("pending upload");
         pending.granted = pending
             .repository
-            .reserve_upload(
-                self.owner,
-                self.id,
-                pending.purpose,
-                pending.limit,
-                minimum,
-                preferred,
-            )
+            .reserve_upload(self.owner, self.id, pending.limit, minimum, preferred)
             .await?;
         Ok(())
     }

@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use jiff::Timestamp;
 use milestones_core::DomainError;
 use milestones_core::domains::mcp::McpGrant;
 use serde::Deserialize;
@@ -177,7 +176,7 @@ async fn answer(
         owner: connection.owner(),
         grant: &grant,
         writable: connection.writable(),
-        now: Timestamp::now(),
+        now: milestones_core::clock::now(),
         log: connection.log(),
     };
     records(&toolbox, method, params).await

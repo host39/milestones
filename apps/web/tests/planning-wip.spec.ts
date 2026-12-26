@@ -43,7 +43,7 @@ async function setupLimits(page: Page) {
       });
     }
     expect(request.method()).toBe("PUT");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: ReplaceWipLimitsRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     state.writes.push({ input, ifMatch });
