@@ -1,9 +1,9 @@
 import {
+  descriptionInputSchema,
   type ProjectDto,
   type RoadmapTaskDto,
   type RoleDto,
   type TaskDto,
-  taskDescriptionInputSchema,
   taskSchema,
   type ViewDto,
 } from "@milestones/contracts";
@@ -97,7 +97,7 @@ function validate({ title, estimate, start, end }: Draft, description?: string) 
     return "Enter a valid date.";
   if (!taskSchema.shape.estimate.safeParse(estimate).success)
     return "Enter an estimate between 0 and 100,000.";
-  if (description !== undefined && !taskDescriptionInputSchema.safeParse(description).success)
+  if (description !== undefined && !descriptionInputSchema.safeParse(description).success)
     return "Use at most 64 KiB of UTF-8 text and remove any null characters.";
   if (start && end && start > end) return "Due date must be on or after the start date.";
   return "";

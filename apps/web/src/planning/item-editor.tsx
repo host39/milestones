@@ -1,5 +1,6 @@
 import {
   createGoalRequestSchema,
+  descriptionInputSchema,
   type GoalDto,
   type PatchGoalRequest,
   type PatchProjectRequest,
@@ -124,6 +125,11 @@ export function ItemEditor(props: Props) {
   }
 
   function save(draft: PatchGoalRequest & PatchProjectRequest) {
+    if (
+      draft.description !== undefined &&
+      !descriptionInputSchema.safeParse(draft.description).success
+    )
+      return setError("Use at most 64 KiB of UTF-8 text and remove any null characters.");
     if (props.kind === "Goal") {
       const patch = changes<GoalDto>(props.item, draft);
       return patch ? run((signal) => patchGoal(props.item, patch, signal)) : close();
@@ -155,12 +161,15 @@ export function ItemEditor(props: Props) {
     if (!createGoalRequestSchema.shape.title.safeParse(title).success)
       return setError("Enter a name between 1 and 160 characters.");
     const description = text("description");
-    if (kind === "Goal") return void save({ title, description, color });
+    // The textarea normalizes line endings. Preserve stored text when editing other fields.
+    const descriptionChanged = description !== item.description.replace(/\r\n?/g, "\n").trim();
+    const draft = { title, color, ...(descriptionChanged && { description }) };
+    if (kind === "Goal") return void save(draft);
     const start = text("start") || null;
     const end = text("end") || null;
     if (start && end && start > end)
       return setError("The end date must be on or after the start date.");
-    void save({ title, description, color, start, end, goalId: text("goal") || null });
+    void save({ ...draft, start, end, goalId: text("goal") || null });
   }
 
   function remove() {
