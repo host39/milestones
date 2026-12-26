@@ -182,6 +182,10 @@ async fn fixture(owner: &Client<'_>, device: &Engine<Line>) {
         )
         .await;
     assert_eq!(assigned.status, StatusCode::OK);
+    device
+        .sync()
+        .await
+        .expect("the archive device sees the task before uploading its attachment");
     put_photo(device, &format!("{task}/attachments"), "photo.png", IMAGE).await;
 }
 
@@ -473,6 +477,10 @@ async fn scoped_fixture(
         json!({"title":"Selected"}),
     )
     .await;
+    device
+        .sync()
+        .await
+        .expect("the archive device sees the selected task before uploading its attachment");
     put_photo(device, &format!("{task}/attachments"), "photo.png", IMAGE).await;
     let (removed, _) = create_item(
         owner,
