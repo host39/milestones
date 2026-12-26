@@ -595,7 +595,8 @@ test("two tabs show restored projects while one reviews the earlier copy", async
   expect(await cachedRecords(page)).toEqual(previous);
 
   // Reading the current history again in the other tab must leave this review usable.
-  await other.reload();
+  await Promise.all([sealedSpaces(other), other.reload()]);
+  await expect(menu(other)).toBeVisible({ timeout: 15000 });
   await showProjects(other, projects);
   await expect(review(other)).toBeVisible();
   const download = page.waitForEvent("download");
