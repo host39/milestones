@@ -1,9 +1,10 @@
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, ETAG};
-use milestones_database::{DbPool, repositories::PgProjectRepository};
+use milestones_database::DbPool;
 use serde_json::{Value, json};
 
+use crate::encrypted::{line, start};
 use crate::resources::{Client, FIRST, failure, sessions};
 use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{data, goals, projects, read, unauthorized};
@@ -280,6 +281,8 @@ async fn records_the_first_owner_scoped_progress_observation(pool: DbPool) {
         router: &router,
         token: data(&root, "token"),
     };
+    let wire = line(&router, &user, false);
+    let (device, _) = start(&wire, &user).await;
     let project = project(&owner).await;
     let history = format!("{project}/progress-history");
     metric(&owner, &history, json!([])).await;
@@ -291,8 +294,8 @@ async fn records_the_first_owner_scoped_progress_observation(pool: DbPool) {
         json!({"title":"Plant"}),
     )
     .await;
-    let repo = PgProjectRepository::new(pool);
-    repo.capture_progress().await.expect("first observation");
+    device.sync().await.expect("latest records");
+    device.maintain().await.expect("first observation");
     let first = owner.get(&history).await;
     assert_eq!(first.status, StatusCode::OK);
     let sample = &first.body["data"][0];
@@ -304,7 +307,8 @@ async fn records_the_first_owner_scoped_progress_observation(pool: DbPool) {
     );
     assert_eq!(sample["progress"], json!({"done":0,"total":1}));
     patch(&owner, &task, FIRST, json!({"status":"done"})).await;
-    repo.capture_progress().await.expect("repeat observation");
+    device.sync().await.expect("latest records");
+    device.maintain().await.expect("repeat observation");
     let repeated = owner.get(&history).await;
     assert_eq!(repeated.body["data"][0], *sample);
     absent(&other, &history).await;

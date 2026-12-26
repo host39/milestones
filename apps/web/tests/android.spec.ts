@@ -3229,7 +3229,8 @@ test.describe("Android backups", () => {
     await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").uncheck();
     await page.getByRole("button", { name: "Download ZIP" }).tap();
-    await expect(page.getByRole("alert")).toContainText("Couldn’t confirm the download");
+    const error = page.getByRole("alert").filter({ hasText: "Couldn’t confirm the download" });
+    await expect(error).toBeVisible();
     expect(calls).toEqual([["save", { ...scope, selection: { includeAttachments: true } }]]);
     await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
@@ -3417,7 +3418,8 @@ test.describe("Android backups", () => {
     await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").uncheck();
     await page.getByText("Download ZIP").tap();
-    await expect(page.getByRole("alert")).toContainText("file may be incomplete");
+    const error = page.getByRole("alert").filter({ hasText: "file may be incomplete" });
+    await expect(error).toBeVisible();
     await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
 

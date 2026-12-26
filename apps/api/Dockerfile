@@ -14,6 +14,7 @@ RUN rustup target add wasm32-unknown-unknown \
         --version "$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' Cargo.toml)"
 COPY apps/api/ apps/api/
 COPY apps/mcp/ apps/mcp/
+COPY apps/copilot/ apps/copilot/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
@@ -45,6 +46,7 @@ COPY .cargo/ .cargo/
 COPY Cargo.toml Cargo.lock ./
 COPY apps/api/ apps/api/
 COPY apps/mcp/ apps/mcp/
+COPY apps/copilot/ apps/copilot/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
