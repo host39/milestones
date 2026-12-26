@@ -332,6 +332,7 @@ async fn guarded_device_routes(router: &Router, openapi: &Value) {
     views::anonymous(router, openapi).await;
     subtasks::anonymous(router, openapi).await;
     progress::anonymous(router, openapi).await;
+    providers::anonymous_device(router, openapi).await;
 }
 
 async fn file_contracts(router: &Router, openapi: &Value) {
