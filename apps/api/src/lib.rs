@@ -122,11 +122,11 @@ pub(crate) fn assemble_app(dependencies: AppDependencies) -> (Router, AppState) 
 
     let router = router
         .method_not_allowed_fallback(method_not_allowed)
-        .layer(from_fn_with_state(account::service(&auth), account::guard))
         .layer(from_fn_with_state(
             (Arc::clone(&encryption), Arc::clone(auth.service())),
             sealed::guard_provider_writes,
-        ));
+        ))
+        .layer(from_fn_with_state(account::service(&auth), account::guard));
 
     // Share the provider, rate limits and guarded handlers. Only native routes use CORS.
     let web = state.config.web_origin.clone().map(|origin| {
