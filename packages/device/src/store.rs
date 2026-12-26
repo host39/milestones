@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use milestones_core::{
-    AppLinks, AssistantReply, Dependency, DomainError, DomainResult, Edit, Goal, Invitation, Label,
+    AssistantReply, Dependency, DomainError, DomainResult, Edit, Goal, Invitation, Label,
     LabelAssignment, PaginatedResult, PaginationOptions, Record, StatusUpdate, stale,
 };
 use milestones_middleware::Person;
@@ -133,7 +133,7 @@ tables! {
     projects: ProjectRow = "project",
     progress: ProgressRow = "progress",
     work: WorkRow = "work",
-    work_links: AppLinks = "work_links",
+    work_links: crate::taskies::PrivateLinks = "work_links",
     fields: FieldRow = "field",
     views: ViewRow = "view",
     labels: Label = "label",
