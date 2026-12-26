@@ -387,7 +387,8 @@ async fn retired_option_crosses_task_choices_and_board_limits(
     let tasks = format!("{root}/tasks");
     let plant = ask(&first, "POST", &tasks, "2", json!({"title":"Plant"})).await;
     let water = ask(&first, "POST", &tasks, "3", json!({"title":"Water"})).await;
-    let plant = format!("{tasks}/{}", data(&plant, "id"));
+    let plant_id = data(&plant, "id");
+    let plant = format!("{tasks}/{plant_id}");
     let water = format!("{tasks}/{}", data(&water, "id"));
     let views = format!("{root}/views");
     let existing = ask(&first, "GET", &views, "", Value::Null).await;
@@ -397,7 +398,8 @@ async fn retired_option_crosses_task_choices_and_board_limits(
         .iter()
         .find(|view| view["layout"] == "board")
         .expect("Board");
-    let board = format!("{views}/{}", board["id"].as_str().expect("view ID"));
+    let board_id = board["id"].as_str().expect("view ID");
+    let board = format!("{views}/{board_id}");
     ask(
         &first,
         "PATCH",
@@ -443,6 +445,12 @@ async fn retired_option_crosses_task_choices_and_board_limits(
     )
     .await;
     assert_eq!(unknown["data"]["value"], retired["id"]);
+    // The device that saw the old option might stay offline. A fresh device must
+    // still back up the readable data without changing the saved limits.
+    let before = read(&fresh, &limits).await;
+    assert_eq!(before["total"], 2);
+    check_fresh_board_backup(&router, &fresh, plant_id, board_id).await?;
+    assert_eq!(read(&fresh, &limits).await, before);
     second.sync().await.expect("reconcile retired references");
     first.sync().await.expect("see repaired references");
 
@@ -460,6 +468,38 @@ async fn retired_option_crosses_task_choices_and_board_limits(
         .await
         .expect("archive restores");
     assert_eq!(rows(&written(&destination).await)?, expected);
+    Ok(())
+}
+
+async fn check_fresh_board_backup(
+    router: &Router,
+    fresh: &Engine<Line>,
+    task: &str,
+    board: &str,
+) -> Result<(), BoxError> {
+    let archive = written(fresh).await;
+    let preview = fresh
+        .preview_backup(archive.clone(), None)
+        .await
+        .expect("preview before the earlier device syncs");
+    assert_eq!((preview.projects, preview.tasks), (1, 2));
+    assert!(preview.replacement_token.is_none());
+    let omissions = preview.omissions.expect("partial backup");
+    assert_eq!(omissions.len(), 2);
+    for id in [task, board] {
+        assert!(omissions.iter().any(|entry| entry.contains(id)));
+    }
+
+    let target = register(router, "reader", None).await;
+    let (destination, _) = start(&line(router, &target, false), &target).await;
+    transfer(&destination, archive).await;
+    check_restored_choices(&destination).await;
+    let restored = rows(&written(&destination).await)?;
+    let limits = restored["viewWipLimits"].as_array().expect("limits");
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0]["laneKind"], "single_select");
+    assert_eq!(limits[0]["laneId"], restored["fieldOptions"][0]["id"]);
+    assert_eq!(limits[0]["maxItems"], 2);
     Ok(())
 }
 
