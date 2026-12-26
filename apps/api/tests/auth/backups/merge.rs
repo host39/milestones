@@ -840,7 +840,7 @@ async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxErr
         )
         .await
         .expect("selected archive");
-    let summary = milestones_backup::preview(Cursor::new(&selected))?;
+    let summary = milestones_backup::preview(Cursor::new(&selected)).expect("selected summary");
     assert_eq!(
         (summary.projects, summary.goals, summary.attachments),
         (1, 1, 0)
