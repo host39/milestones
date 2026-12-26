@@ -289,21 +289,9 @@ async fn mounts_public_and_guarded_provider_routes() {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn rejects_malformed_requests(pool: DbPool) {
-    let (router, _, root) = resources::sessions(pool.clone()).await;
-    // Access comes first, so the malformed requests name projects the caller owns.
-    for id in 1..=3 {
-        sqlx::query(
-            "WITH record AS (
-               INSERT INTO records (id, owner_id, kind, created_at, updated_at)
-               VALUES ($1::uuid, $2::uuid, 'project', 0, 0) RETURNING id, owner_id)
-             INSERT INTO projects (id, owner_id, title) SELECT id, owner_id, 'Beds' FROM record",
-        )
-        .bind(format!("018d0000-0000-7000-8000-00000000000{id}"))
-        .bind(sharing::account(&root))
-        .execute(&pool)
-        .await
-        .expect("project");
-    }
+    let (router, user, root) = resources::sessions(pool).await;
+    // Access checks precede some validation. Give the caller the three IDs the cases use.
+    backups::seed_validation_projects(&router, &user, &root).await;
     let token = data(&root, "token");
     assignments::invalid(&router, token).await;
     backups::disabled(&router, token).await;
@@ -331,6 +319,7 @@ async fn guarded_routes(router: &Router, openapi: &Value) {
 
 async fn guarded_device_routes(router: &Router, openapi: &Value) {
     assignments::anonymous(router, openapi).await;
+    file_contracts(router, openapi).await;
     dependencies::anonymous(router, openapi).await;
     fields::anonymous(router, openapi).await;
     goals::anonymous(router, openapi).await;
@@ -343,6 +332,39 @@ async fn guarded_device_routes(router: &Router, openapi: &Value) {
     views::anonymous(router, openapi).await;
     subtasks::anonymous(router, openapi).await;
     progress::anonymous(router, openapi).await;
+}
+
+async fn file_contracts(router: &Router, openapi: &Value) {
+    const TASK: &str = "/api/v1/projects/{projectId}/tasks/{taskId}";
+    const ID: &str = "018d0000-0000-7000-8000-000000000001";
+    for parent in [
+        "/api/v1/goals/{goalId}".to_owned(),
+        TASK.to_owned(),
+        format!("{TASK}/subtasks/{{subtaskId}}"),
+    ] {
+        let collection = format!("{parent}/attachments");
+        let item = format!("{collection}/{{attachmentId}}");
+        let path = collection
+            .replace("{goalId}", ID)
+            .replace("{taskId}", ID)
+            .replace("{projectId}", ID)
+            .replace("{subtaskId}", ID);
+        resources::guarded(router, openapi, &path, &format!("{path}/{ID}"), &item).await;
+        let post = &openapi["paths"][&collection]["post"];
+        assert!(post["requestBody"]["content"]["multipart/form-data"].is_object());
+        assert!(post["responses"]["201"]["headers"]["Location"].is_object());
+        assert!(post["responses"]["413"].is_object());
+        assert!(openapi["paths"][&item]["get"]["responses"]["200"]["content"]["application/octet-stream"].is_object());
+    }
+    let schemas = &openapi["components"]["schemas"];
+    assert_eq!(
+        schemas["UploadAttachment"]["properties"]["file"]["format"],
+        "binary"
+    );
+    assert_eq!(
+        schemas["PatchAttachmentRequest"]["additionalProperties"],
+        false
+    );
 }
 
 async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value {
