@@ -1199,7 +1199,7 @@ async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
 ) -> Result<(), BoxError> {
     let (_folder, storage) = crate::sealed::storage(&pool).await;
     let config = milestones_api::AppConfig {
-        attachment_owner_max_bytes: Some(128),
+        attachment_owner_max_bytes: Some(rsauth::vault::sealed_size(80)),
         ..crate::config()
     };
     let (router, _, admin) =
