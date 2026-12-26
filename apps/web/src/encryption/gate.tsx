@@ -1,3 +1,4 @@
+import { vaultResponseSchema } from "@rsauth/contracts";
 import { messages } from "@web/auth/messages";
 import { takeExportKey } from "@web/auth/password";
 import { SessionSettings } from "@web/auth/sessions";
@@ -22,11 +23,15 @@ import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } fr
 import { createPortal } from "react-dom";
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
+const typedKinds: TypedKind[] = ["password", "passphrase", "recovery_key"];
+const lostServerKey =
+  "The server lost its vault key. Use a device that can still open this account to restore server access, or ask your administrator to restore the server key.";
 
 type State =
   | { kind: "open" }
   | { kind: "asking" }
   | { kind: "locked"; vault: Vault }
+  | { kind: "serverKeyLost"; vault: Vault }
   | { kind: "older"; vault: Vault }
   | { kind: "startedOver" }
   | { kind: "failed"; message: string };
@@ -39,6 +44,40 @@ type Props = {
   children: ReactNode;
 };
 
+async function recoverServerKey(): Promise<State> {
+  const { data: vault } = vaultResponseSchema.safeParse(await readVault());
+  if (
+    vault?.slots.some(({ kind }) => kind === "server") &&
+    vault.slots.some(
+      ({ kind, stale }) =>
+        !stale &&
+        (kind === "security_key" ? hasSecurityKeys() : typedKinds.some((way) => way === kind))
+    )
+  ) {
+    // The displayed slots are hints. Device.open must verify the live header with the secret.
+    return { kind: "serverKeyLost", vault };
+  }
+  return { kind: "failed", message: lostServerKey };
+}
+
+async function askLocked(account: Account, exportKey?: string): Promise<State> {
+  const vault = await readVault();
+  if (!vault) throw new Error("This account’s vault changed. Try again.");
+  if (exportKey && vault.slots.some(({ kind, stale }) => kind === "password" && !stale)) {
+    try {
+      await unlock(account, vault, { kind: "password", exportKey });
+      return { kind: "open" };
+    } catch (error) {
+      if (
+        !(error instanceof EncryptionError) ||
+        !["WRONG_SECRET", "STALE_PASSWORD"].includes(error.code)
+      )
+        throw error;
+    }
+  }
+  return { kind: "locked", vault };
+}
+
 async function ask(account: Account): Promise<State> {
   const exportKey = takeExportKey(account.username);
   try {
@@ -47,28 +86,20 @@ async function ask(account: Account): Promise<State> {
       return { kind: "open" };
     } catch (error) {
       if (!(error instanceof EncryptionError)) throw error;
-      if (error.code === "ENCRYPTION_ROLLBACK") {
-        const vault = await readVault();
-        if (vault && !vault.slots.some(({ kind }) => kind === "server"))
-          return { kind: "older", vault };
+      switch (error.code) {
+        case "SERVER_KEY_LOST":
+          return await recoverServerKey();
+        case "ENCRYPTION_LOCKED":
+          return await askLocked(account, exportKey);
+        case "ENCRYPTION_ROLLBACK": {
+          const vault = await readVault();
+          if (vault && !vault.slots.some(({ kind }) => kind === "server"))
+            return { kind: "older", vault };
+          break;
+        }
       }
-      if (error.code !== "ENCRYPTION_LOCKED") throw error;
+      throw error;
     }
-    const vault = await readVault();
-    if (!vault) throw new Error("This account’s vault changed. Try again.");
-    if (exportKey && vault.slots.some(({ kind, stale }) => kind === "password" && !stale)) {
-      try {
-        await unlock(account, vault, { kind: "password", exportKey });
-        return { kind: "open" };
-      } catch (error) {
-        if (
-          !(error instanceof EncryptionError) ||
-          !["WRONG_SECRET", "STALE_PASSWORD"].includes(error.code)
-        )
-          throw error;
-      }
-    }
-    return { kind: "locked", vault };
   } catch (error) {
     if (error instanceof EncryptionError && error.code === "ENCRYPTION_STARTED_OVER")
       return { kind: "startedOver" };
@@ -161,6 +192,21 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
             </p>
           </ConfirmStartOver>
         )}
+        {state.kind === "serverKeyLost" && (
+          <>
+            <PageTitle page="Unlock Your Data" />
+            <h1>Unlock Your Data</h1>
+            <p>
+              The server lost its vault key. Unlock with a saved method, then choose Restore Server
+              Access in Settings → Encryption.
+            </p>
+            <UnlockForm
+              account={account}
+              vault={state.vault}
+              opened={() => setState({ kind: "open" })}
+            />
+          </>
+        )}
         {state.kind === "older" && (
           <>
             <PageTitle page="Review Restored Data" />
@@ -230,8 +276,6 @@ function Saving() {
   );
 }
 
-const typedKinds: TypedKind[] = ["password", "passphrase", "recovery_key"];
-
 /** Asks for one of the vault's ways to unlock. */
 export function UnlockForm({
   account,
@@ -275,18 +319,23 @@ export function UnlockForm({
   return (
     <form method="post" onSubmit={submit}>
       <fieldset disabled={busy}>
-        <WayField kind={kind} autoFocus />
+        {typed.length > 0 && <WayField kind={kind} autoFocus />}
         {children}
         {error && <p role="alert">{error}</p>}
-        <button type="submit" className="primary">
-          {busy ? "Unlocking…" : "Unlock"}
-        </button>
+        {typed.length > 0 && (
+          <button type="submit" className="primary">
+            {busy ? "Unlocking…" : "Unlock"}
+          </button>
+        )}
         {usable("security_key") && hasSecurityKeys() && (
           <button
             type="button"
             className="control"
             onClick={({ currentTarget }) => {
-              if (!currentTarget.form?.reportValidity()) return;
+              const consent = currentTarget.form?.querySelector<HTMLInputElement>(
+                'input[type="checkbox"][required]'
+              );
+              if (reviewRestore && !consent?.reportValidity()) return;
               void open(async () => ({
                 kind: "security_key",
                 credential: await askSecurityKey(vault),
