@@ -76,7 +76,8 @@ impl<S: Server> Engine<S> {
     ) -> Result<Self, Fault> {
         let mut seen = seen.unwrap_or_default();
         let (header, retired) = vault::read(&Api(&server)).await?;
-        seen.memory = vault::ready(&keys, &seen.memory, header.as_ref(), &retired)?;
+        let memory = vault::ready(&keys, &seen.memory, header.as_ref(), &retired)?;
+        seen.checked_vault(memory, &keys);
         Self::start(server, me, keys, seen, retired, true).await
     }
 
@@ -90,12 +91,12 @@ impl<S: Server> Engine<S> {
         let mut seen = seen.unwrap_or_default();
         let (keys, memory, retired) =
             vault::connect(&Api(&server), me.id, keys, &seen.memory).await?;
-        seen.memory = memory;
+        seen.checked_vault(memory, &keys);
         Self::start(server, me, keys, seen, retired, true).await
     }
 
     /// Reopens an explicitly reviewed older private vault. This is separate from ordinary
-    /// unlock and never requests a server-held key. Keep the existing sharing checks and caches.
+    /// unlock and never requests a server-held key.
     pub async fn review_private_restore(
         server: S,
         me: Me,
@@ -105,7 +106,11 @@ impl<S: Server> Engine<S> {
     ) -> Result<Self, Fault> {
         let (header, retired) = vault::read(&Api(&server)).await?;
         seen.memory = vault::review_private_header(&keys, &seen.memory, reviewed, header.as_ref())?;
-        seen.restored_at = Some(format!("{}.{}", reviewed.kid, reviewed.epoch));
+        // The confirmed installation also restores its own sharing revision. Only
+        // this review may rebase it. Circle::open verifies the restored sharing
+        // state with the reviewed key and remembers its revision for later opens.
+        seen.sharing = None;
+        seen.restored_at = Some(milestones_core::clock::identifier().to_string());
         Self::start(server, me, keys, seen, retired, true)
             .await
             .map(Self::with_http)
@@ -526,8 +531,7 @@ impl<S: Server> Engine<S> {
             ))
             .chain(state.missing_files(&self.store))
             .chain(
-                state
-                    .went_back
+                (state.went_back || state.restored_at.is_some())
                     .then(|| Problem::went_back(state.private_fork().map(|_| self.account))),
             )
             .chain(state.closed.iter().cloned())

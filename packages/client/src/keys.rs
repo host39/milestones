@@ -52,11 +52,30 @@ impl KeyCheck {
 pub struct Seen {
     pub memory: Memory,
     pub sharing: Option<SeenSharing>,
-    /// Identifies the new local cache after the person explicitly accepts a rolled-back vault.
+    /// Identifies the new cache after a vault restore. The earlier cache stays untouched.
     pub restored_at: Option<String>,
     /// The key that all records of the account are sealed with. The ones it replaced then open
     /// nothing any more.
     pub settled: Option<String>,
+}
+
+impl Seen {
+    /// Called only after RSAuth has accepted the current header and key.
+    pub(crate) fn checked_vault(&mut self, memory: Memory, keys: &Keys) {
+        // A server-open account can return to an older key without a prompt. That
+        // key cannot open the later copy. Keep same-key forks available for export.
+        if self.memory.access() == Some(Access::Server)
+            && memory.access() == Some(Access::Server)
+            && memory.epoch() < self.memory.epoch()
+            && self
+                .sharing
+                .as_ref()
+                .is_some_and(|seen| seen.kid != keys.kid().to_string())
+        {
+            self.restored_at = Some(milestones_core::clock::identifier().to_string());
+        }
+        self.memory = memory;
+    }
 }
 
 /// The highest revision of the sharing state, and the vault key it was sealed with.
