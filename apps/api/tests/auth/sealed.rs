@@ -292,7 +292,7 @@ async fn download(client: &Client<'_>, path: &str) -> Vec<u8> {
     body.to_bytes().to_vec()
 }
 
-/// Sends the same planning requests to the tested HTTP transport or to an unlocked device.
+/// Sends planning requests to an unlocked device.
 pub trait Fixture {
     async fn get(&self, path: &str) -> Reply;
     async fn write_with(
@@ -309,33 +309,12 @@ pub trait Fixture {
     }
 }
 
-impl Fixture for Client<'_> {
-    async fn get(&self, path: &str) -> Reply {
-        Client::get(self, path).await
-    }
-
-    async fn write_with(
-        &self,
-        method: &str,
-        path: &str,
-        tag: Option<&str>,
-        headers: &[(&str, &str)],
-        body: Value,
-    ) -> Reply {
-        Client::write_with(self, method, path, tag, headers, body).await
-    }
-
-    async fn upload(&self, path: &str, name: &str, bytes: &[u8]) -> Reply {
-        crate::attachments::upload(self, path, name, bytes).await
-    }
-}
-
 pub struct DeviceFixture<'a> {
     pub device: &'a milestones_client::Engine<crate::encrypted::Line>,
     pub session: &'a Value,
 }
 
-fn response(reply: milestones_client::Reply) -> Reply {
+pub(super) fn response(reply: milestones_client::Reply) -> Reply {
     Reply {
         status: StatusCode::from_u16(reply.status).expect("status"),
         headers: reply
