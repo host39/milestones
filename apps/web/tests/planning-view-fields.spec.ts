@@ -32,6 +32,16 @@ function fieldCell(page: Page, taskId: string, fieldId: string) {
     .locator(`[data-view-field="${fieldId}"]`);
 }
 
+async function openProjection(page: Page, url: string, viewId: string) {
+  await Promise.all([
+    page.waitForRequest(
+      (request) => new URL(request.url()).pathname === `${viewsPath}/${viewId}/field-values`,
+      { timeout: 15000 }
+    ),
+    page.goto(url),
+  ]);
+}
+
 async function fixture(page: Page, layout: "table" | "board" = "table", custom = false) {
   await setup(page, layout);
   const path = `${viewsPath}/${viewIds[layout]}`;
@@ -234,15 +244,7 @@ test("deduplicates near-viewport tasks and bounds the projection by both tasks a
     order,
   }));
   state.view = { ...state.view, visibleFieldIds: state.fields.map(({ id }) => id) };
-  await Promise.all([
-    page.waitForResponse(
-      (response) =>
-        response.ok() &&
-        new URL(response.url()).pathname === `${viewsPath}/${state.view.id}/field-values`,
-      { timeout: 15000 }
-    ),
-    page.goto(url),
-  ]);
+  await openProjection(page, url, state.view.id);
   await expect(fieldCell(page, state.tasks[0].id, state.fields[0].id)).toBeVisible();
   await expect.poll(() => state.requests.length).toBeGreaterThan(1);
   const last = state.tasks.at(-1);
@@ -294,7 +296,7 @@ test("clears earlier values if a later batch changes field metadata", async ({ p
     if (read === 2) data.fields[0] = { ...data.fields[0], title: "Changed Field", revision: "2" };
   };
   state.beforeReply = () => (state.requests.length === 2 ? second.promise : Promise.resolve());
-  await page.goto(url);
+  await openProjection(page, url, state.view.id);
   await expect.poll(() => state.requests.length).toBe(2);
   await expect(page.getByText(state.value, { exact: true }).first()).toBeVisible();
   second.resolve();
@@ -309,7 +311,7 @@ test("rejects a stale task revision and reloads values on reconnect", async ({ p
   state.adjust = (data, _headers, read) => {
     if (read === 1) data.items[0].taskRevision = "1";
   };
-  await page.goto(url);
+  await openProjection(page, url, state.view.id);
   await expect(page.getByRole("alert")).toContainText("Couldn’t load visible fields.");
   await expect(page.getByText(state.value, { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh View" }).click();
@@ -329,7 +331,7 @@ test("clears the workspace after a projection from another account", async ({ pa
   state.adjust = (_data, headers) => {
     headers["X-Milestones-Owner"] = id(111);
   };
-  await page.goto(url);
+  await openProjection(page, url, state.view.id);
   await expect.poll(() => state.requests.length).toBe(1);
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
   reply.resolve();
@@ -363,7 +365,7 @@ test.describe("on a touch screen", () => {
       if (read === 1) data.boardFieldRevision = "1";
     };
     state.value = `${"a".repeat(159)}…`;
-    await page.goto(url);
+    await openProjection(page, url, state.view.id);
     await expect(page.getByRole("alert")).toContainText("Couldn’t load visible fields.");
     await page.getByRole("button", { name: "Refresh View" }).tap();
     const card = page
