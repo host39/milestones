@@ -1,6 +1,6 @@
 [package]
 name = "milestones-database"
-description = "PostgreSQL client, migrations, repositories, and seed support."
+description = "PostgreSQL client, migrations, and repositories."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
