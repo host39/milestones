@@ -42,6 +42,7 @@ enum Ask {
     OpenToServer,
     OnlyMyDevices {
         recovery_key: String,
+        passphrase: String,
     },
     RestoreServerKey,
     UpdatePasswordSlot {
@@ -189,7 +190,10 @@ impl<S: Server> Bridge<S> {
                 self.engine()?.open_to_server().await?;
                 Ok(Value::Null)
             }
-            Ask::OnlyMyDevices { recovery_key } => {
+            Ask::OnlyMyDevices {
+                recovery_key,
+                passphrase,
+            } => {
                 let engine = self.engine()?;
                 let keys = Keys::generate(&mut crate::random);
                 let recovery = RecoveryKey::parse(&recovery_key)?;
@@ -200,7 +204,12 @@ impl<S: Server> Bridge<S> {
                     &recovery,
                 )?;
                 keys.confirm(&slot, &Secret::RecoveryKey(&recovery))?;
-                engine.only_my_devices(keys, vec![slot]).await?;
+                let passphrase = Way::Passphrase {
+                    label: String::new(),
+                    passphrase,
+                }
+                .slot(&keys, None)?;
+                engine.only_my_devices(keys, vec![slot, passphrase]).await?;
                 Ok(json!(engine.keys().await.export()))
             }
             Ask::RestoreServerKey => {

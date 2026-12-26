@@ -37,16 +37,21 @@ export const messages = {
   keyFailed: "Couldn’t verify the security key. Please try again.",
   errors: {
     INVALID_CREDENTIALS:
-      "Check your username and password. If this is a new device and the password still fails, use a device you’ve signed in on, reset your password by mail, or ask your administrator.",
+      "Check your username and password. If this is a new device and the password still fails, use a device you’ve signed in on or ask your administrator.",
     INVALID_CODE: "That code didn’t work. Try again or restart sign-in.",
     VALIDATION_ERROR: "Check the information you entered and try again.",
     USERNAME_TAKEN: "This username is already in use.",
     REGISTRATION_CLOSED: "Registration is closed. Refresh to sign in.",
     SETUP_REQUIRED: "Check the server’s setup token and try again.",
     RATE_LIMITED: "Too many attempts.",
-    ACCOUNT_LOCKED: "Sign-in is temporarily locked.",
+    ACCOUNT_LOCKED:
+      "Sign-in is temporarily locked. Try a device you’ve signed in on or ask your administrator.",
     MFA_LOCKED: "Verification is temporarily locked.",
     FORBIDDEN: "Sign-in is unavailable for this account.",
   } satisfies Partial<Record<AuthErrorCode, string>>,
   retryIn: (seconds: number) => `Try again in ${seconds} seconds.`,
 };
+
+export function withPasswordRecovery(message: string, available: boolean) {
+  return available ? `${message} This server also offers password recovery by email.` : message;
+}

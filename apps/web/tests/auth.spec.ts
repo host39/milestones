@@ -337,6 +337,7 @@ test("first administrator setup, session restoration and logout stay on the cook
   await expect(page.getByRole("alert")).toContainText("Check your username and password", {
     timeout: 15000,
   });
+  await expect(page.getByRole("alert")).not.toContainText("password recovery by email");
   expect(calls).not.toContain("opaque/login/finish");
   await Promise.all([completed("opaque/login/finish", 200), completed("me", 200), signIn(page)]);
   await expect(account).toBeVisible();
@@ -357,6 +358,26 @@ test("first administrator setup, session restoration and logout stay on the cook
   const origin = new URL(page.url()).origin;
   expect([...origins]).toEqual([origin]);
   expect(workers).toEqual([origin, origin, origin, origin]);
+});
+
+test("a server advertising email recovery offers it after password lockout", async ({ page }) => {
+  await page.route("**/web/api/auth/**", (route) => {
+    switch (new URL(route.request().url()).pathname.split("/").at(-1)) {
+      case "me":
+        return route.fulfill({ status: 401 });
+      case "setup":
+        return route.fulfill({ json: { data: { ...setup, passwordRecovery: true } } });
+      case "start":
+        return route.fulfill({ status: 429, json: { error: "Locked", code: "ACCOUNT_LOCKED" } });
+      default:
+        throw new Error(route.request().url());
+    }
+  });
+  await page.goto("/");
+  await signIn(page);
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("ask your administrator");
+  await expect(alert).toContainText("password recovery by email");
 });
 
 for (const enrollment of [false, true]) {
