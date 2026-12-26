@@ -113,7 +113,8 @@ async fn five_hundred_tasks_with_four_labels_finish_within_the_http_deadline(
     };
     let archive = device.back_up(&choice, None).await?;
     let (_, plan) =
-        milestones_backup::merge::plan(Cursor::new(archive), device.account(), |_, _| Ok(None))?;
+        milestones_backup::merge::plan(Cursor::new(archive), device.account(), |_, _| Ok(None))
+            .expect("preview the copied project");
     let copied = plan.data();
     assert_eq!(
         (
