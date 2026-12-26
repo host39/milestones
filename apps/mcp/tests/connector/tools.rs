@@ -1,5 +1,6 @@
 //! Exercise the same calls over HTTP and through the local program's JSON-RPC bridge.
 
+use jiff::{Timestamp, ToSpan, tz::Offset};
 use milestones_tools::CallError;
 
 use super::*;
@@ -20,20 +21,74 @@ async fn connection(world: &World, name: &str, project: Option<&str>) -> Http {
 }
 
 impl Endpoint<'_> {
-    async fn tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
+    async fn request(&mut self, method: &str, params: Value) -> Value {
         match self {
-            Self::Local(bridge) => call(bridge, name, arguments).await,
+            Self::Local(bridge) => request(bridge, method, params).await,
             Self::Hosted(http) => {
-                let message = json!({
-                    "jsonrpc":"2.0", "id":7, "method":"tools/call",
-                    "params":{"name":name, "arguments":arguments},
-                });
+                let message = json!({"jsonrpc":"2.0", "id":7, "method":method, "params":params});
                 let answer = send(http, "POST", "/mcp", message).await;
                 assert_eq!(answer["id"], 7);
-                tool_result(&answer)
+                answer
             }
         }
     }
+
+    async fn tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
+        let params = json!({"name":name, "arguments":arguments});
+        tool_result(&self.request("tools/call", params).await)
+    }
+
+    async fn overviews(&mut self, overdue: &[&str], blocked: &[&str]) {
+        let answer = self.request("resources/list", json!({})).await;
+        let entries = answer["result"]["resources"].as_array().expect("resources");
+        for (name, titles) in [
+            ("this-week", &["Follow-up"][..]),
+            ("overdue", overdue),
+            ("blocked", blocked),
+        ] {
+            let uri = format!("milestones://{name}");
+            assert!(entries.iter().any(|entry| entry["uri"] == uri), "{uri}");
+            let answer = self.request("resources/read", json!({"uri":uri})).await;
+            let resource = &answer["result"]["contents"][0];
+            assert_eq!(resource["uri"], uri, "{answer}");
+            assert_eq!(resource["mimeType"], "application/json");
+            let text = resource["text"].as_str().expect("JSON text");
+            let page: Value = serde_json::from_str(text).expect("task page");
+            let found: Vec<_> = page["items"]
+                .as_array()
+                .expect("tasks")
+                .iter()
+                .map(|task| task["title"].as_str().expect("title"))
+                .collect();
+            assert_eq!(found, titles, "{uri}");
+            assert!(page["nextOffset"].is_null());
+        }
+    }
+}
+
+async fn link_projects(rpc: &mut Endpoint<'_>, project: &Value, blocker: &Value) {
+    // Stay away from midnight boundaries while the two connector runs are in flight.
+    let upcoming = Offset::UTC
+        .to_datetime(Timestamp::now())
+        .date()
+        .saturating_add(2.days());
+    let task = rpc
+        .tool(
+            "create_task",
+            json!({
+                "projectId":project["id"], "title":"Follow-up", "end":upcoming.to_string()
+            }),
+        )
+        .await
+        .expect("due this week");
+    rpc.tool(
+        "add_dependency",
+        json!({
+            "blocker":{"taskId":blocker["id"]}, "blocked":{"taskId":task["id"]}
+        }),
+    )
+    .await
+    .expect("cross-project dependency");
 }
 
 // MCP lists iterations but only the planning API creates them.
@@ -106,10 +161,12 @@ async fn check_tools(world: &World, device: &Engine<Http>, mut rpc: Endpoint<'_>
     let task = rpc
         .tool(
             "create_task",
-            json!({"projectId":project["id"],"title":"Ship"}),
+            json!({"projectId":project["id"],"title":"Ship","end":"2000-01-01"}),
         )
         .await
         .expect("task");
+    link_projects(&mut rpc, &allowed, &task).await;
+    rpc.overviews(&["Ship"], &["Follow-up"]).await;
     let mut link = json!({
         "taskId":task["id"],"revision":task["revision"],"app":"taskies",
         "server":"https://tasks.example.com","id":Uuid::now_v7(),
@@ -155,6 +212,8 @@ async fn check_tools(world: &World, device: &Engine<Http>, mut rpc: Endpoint<'_>
         .expect("scope");
     assert_eq!(visible["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(visible["items"][0]["id"], allowed);
+    // The follow-up stays visible, but its hidden predecessor must not be inferred.
+    scoped.overviews(&[], &[]).await;
     for (name, args, expected) in [
         ("list_iterations", iterations, CallError::OutOfReach),
         ("update_goal", edit, CallError::EveryProject),
