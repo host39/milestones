@@ -21,7 +21,7 @@ Removing a member closes their server access. The owner’s device updates the g
 
 Open **Settings → Download Backup** to export from your device. A whole-account backup can include attachments, and an export can be protected with a password. The device reports records or files it could not include. Keep a complete backup before replacing your account’s contents.
 
-**Settings → Import Backup** shows the archive before applying it. A merge stops if the IDs already belong to your destination account. A transfer to another account on the same server can reassign only IDs owned by other accounts after you confirm the conflict preview. The device preserves references inside the archive, including attachments and external Taskies IDs. A whole-account replacement removes outgoing shares and keeps incoming shares.
+**Settings → Import Backup** shows the archive before applying it. A merge stops if the IDs already belong to your destination account. A transfer to another account on the same server can reassign only IDs owned by other accounts after you confirm the conflict preview. The device preserves references inside the archive, including attachments and external Taskies IDs. Choose **Replace All Planning Data** only with a complete whole-account backup that includes attachments. When replacement commits, access to your shared goals and projects and any pending invitations you sent end, even if a restored record has the same ID. Incoming shares and invitations remain. Invite people again to share restored records.
 
 ### After an Installation Restore
 
