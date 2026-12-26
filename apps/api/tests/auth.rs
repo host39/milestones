@@ -76,11 +76,15 @@ use axum::routing::get;
 use axum::{Json, Router, middleware};
 use http_body_util::BodyExt;
 use milestones_api::{AppConfig, AppDependencies, LocalAttachments, create_app};
+use milestones_client::Engine;
 use milestones_database::{DbPool, Env, operations::migrate};
 use milestones_middleware::{Caller, REQUEST_ID_HEADER, request_id};
 use rsauth::opaque::{Login, Registration, generate_setup};
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FakeOpaque, Fakes};
+use rsauth::vault::{
+    Access, Header, Keys, OsRandom, RecoveryKey, Secret, VaultError, new_id, unlock,
+};
 use rsauth::{AuthConfig, BuildError, EncryptionConfig, RsAuth, base64url, bind_to_server};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -495,6 +499,14 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
 }
 
 async fn login(router: &Router, username: &str, password: &str) -> Value {
+    login_with_export_key(router, username, password).await.0
+}
+
+async fn login_with_export_key(
+    router: &Router,
+    username: &str,
+    password: &str,
+) -> (Value, zeroize::Zeroizing<Vec<u8>>) {
     let (login, login_request) = Login::start(password).expect("start login");
     let started = post(
         router,
@@ -506,7 +518,7 @@ async fn login(router: &Router, username: &str, password: &str) -> Value {
     let response =
         base64url::decode(data(&started, "credentialResponse")).expect("credential response");
     let proof = login.finish(password, &response).expect("finish login");
-    post(
+    let session = post(
         router,
         "/api/auth/opaque/login/finish",
         json!({
@@ -516,14 +528,37 @@ async fn login(router: &Router, username: &str, password: &str) -> Value {
         }),
         StatusCode::OK,
     )
-    .await
+    .await;
+    (session, proof.export_key)
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(pool: DbPool) {
-    let (router, user, admin) = resources::sessions(pool).await;
+    let (router, user, admin) = resources::raw_sessions(pool).await;
     let id = user["data"]["user"]["id"].as_str().expect("user id");
+    let (_, initial_export) = login_with_export_key(&router, "gardener", PASSWORD).await;
+    let (device, _) = encrypted::start(&encrypted::line(&router, &user, false), &user).await;
+    let keys = Keys::generate(&mut OsRandom);
+    let recovery = RecoveryKey::generate(&mut OsRandom);
+    let recovery_id = new_id(&mut OsRandom);
+    let password_id = new_id(&mut OsRandom);
+    let slots = vec![
+        keys.recovery(&mut OsRandom, &recovery_id, "", &recovery)
+            .expect("recovery slot"),
+        keys.password(&mut OsRandom, &password_id, "", &initial_export)
+            .expect("password slot"),
+    ];
+    let expected_key = keys.kid().to_string();
+    device
+        .only_my_devices(keys, slots)
+        .await
+        .expect("private vault");
+    let title = "Private plans survive account recovery";
+    let project = encrypted::create(&device, projects::COLLECTION, json!({"title":title})).await;
+    let project_path = format!("{}/{project}", projects::COLLECTION);
+    drop(device);
+
     let path = format!("/api/admin/users/{id}/enroll");
     let reset = |session| {
         let client = resources::Client {
@@ -538,6 +573,7 @@ async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(poo
     let response = reset(data(&admin, "token")).await;
     assert_eq!(response.status, StatusCode::OK);
     unauthorized(&read(&router, ME, Some(token)).await);
+    unauthorized(&read(&router, "/api/v1/sealed/spaces", Some(token)).await);
 
     let password = "another disposable password";
     let (registration, request) = Registration::start(password).expect("start enrollment");
@@ -563,7 +599,69 @@ async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(poo
         StatusCode::OK,
     )
     .await;
-    let signed_in = login(&router, "gardener", password).await;
-    let profile = read(&router, ME, Some(data(&signed_in, "token"))).await;
+    let (signed_in, export) = login_with_export_key(&router, "gardener", password).await;
+    let signed_token = data(&signed_in, "token");
+    let profile = read(&router, ME, Some(signed_token)).await;
     assert_eq!(profile.body["data"]["id"], id);
+
+    let line = encrypted::line(&router, &signed_in, false);
+    let me = encrypted::me(&signed_in);
+    let locked = Engine::connect(line.clone(), me.clone(), None, None).await;
+    assert_eq!(
+        locked.err().map(|error| error.code()).as_deref(),
+        Some("ENCRYPTION_LOCKED")
+    );
+    let fetched = read(&router, "/api/auth/vault", Some(signed_token)).await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    let vault: Header =
+        serde_json::from_value(fetched.body["data"].clone()).expect("private vault");
+    assert_eq!(vault.kid, expected_key);
+    assert_eq!(vault.access(), Access::OnlyMyDevices);
+    let stale = vault.password().expect("old password slot");
+    assert_eq!(stale.id, password_id);
+    assert!(stale.stale);
+    assert_eq!(
+        unlock(&vault, &password_id, &Secret::Password(&export), None).err(),
+        Some(VaultError::StalePassword)
+    );
+
+    let recovered = unlock(&vault, &recovery_id, &Secret::RecoveryKey(&recovery), None)
+        .expect("the existing recovery key still opens the vault");
+    let device = Engine::open(line, me, recovered, None)
+        .await
+        .expect("open the recovered planning data");
+    let opened = encrypted::ask(&device, "GET", &project_path, "", Value::Null).await;
+    assert_eq!(data(&opened, "title"), title);
+    let renewed = device
+        .change_vault(|change, keys| {
+            let slot = keys.password(&mut OsRandom, &password_id, &stale.label, &export)?;
+            Ok(change.replace(slot))
+        })
+        .await
+        .expect("renew the password slot from the recovered device");
+    assert_eq!(renewed.kid, expected_key);
+    assert_eq!(renewed.epoch, vault.epoch + 1);
+    assert_eq!(renewed.access(), Access::OnlyMyDevices);
+    let slot = renewed.password().expect("updated password slot");
+    assert_eq!(slot.id, password_id);
+    assert!(!slot.stale);
+
+    let (fresh, fresh_export) = login_with_export_key(&router, "gardener", password).await;
+    let reopened = unlock(
+        &renewed,
+        &password_id,
+        &Secret::Password(&fresh_export),
+        Some(renewed.epoch),
+    )
+    .expect("a fresh login opens the renewed slot");
+    let fresh_device = Engine::open(
+        encrypted::line(&router, &fresh, false),
+        encrypted::me(&fresh),
+        reopened,
+        None,
+    )
+    .await
+    .expect("reopen the same planning data after login");
+    let same_project = encrypted::ask(&fresh_device, "GET", &project_path, "", Value::Null).await;
+    assert_eq!(data(&same_project, "title"), title);
 }
