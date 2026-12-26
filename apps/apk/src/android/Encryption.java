@@ -64,11 +64,19 @@ final class Encryption {
                 .put("renewing", settings.getBoolean("renewing"));
     }
 
+    private JSObject startedOver(Session session) throws Exception {
+        lock();
+        keys.clear();
+        observedStartOver = context(session);
+        return state("started_over");
+    }
+
     JSObject state(Server server, Session session, JSONObject user) throws Exception {
         if (engine.serves(session)) {
             try {
                 return unlocked();
             } catch (Server.Failure failure) {
+                if ("ENCRYPTION_STARTED_OVER".equals(failure.code)) return startedOver(session);
                 if (!"LOCKED".equals(failure.code)) throw failure;
             }
         }
@@ -84,12 +92,10 @@ final class Encryption {
         }
         try {
             open(server, session, user, null, secret, false);
+            if (old != null && !old.equals(engine.keys())) stay(session, true);
+            return unlocked();
         } catch (Server.Failure failure) {
-            if ("ENCRYPTION_STARTED_OVER".equals(failure.code)) {
-                keys.clear();
-                observedStartOver = context(session);
-                return state("started_over");
-            }
+            if ("ENCRYPTION_STARTED_OVER".equals(failure.code)) return startedOver(session);
             if (!failure.code.matches("ENCRYPTION_LOCKED|ENCRYPTION_ROLLBACK|ONLY_MY_DEVICES|"
                     + "ENCRYPTION_UNPROVEN|SERVER_KEY_LOST|VAULT_CLOSED")) throw failure;
             if ("ENCRYPTION_UNPROVEN".equals(failure.code)) return state("unproven");
@@ -106,8 +112,6 @@ final class Encryption {
                     .put("keyLost", "SERVER_KEY_LOST".equals(failure.code))
                     .put("kid", vault.getString("kid")).put("epoch", vault.getLong("epoch"));
         }
-        if (old != null && !old.equals(engine.keys())) stay(session, true);
-        return unlocked();
     }
 
     private static JSONObject vault(Server server, Session session) throws Exception {

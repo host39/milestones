@@ -1070,29 +1070,48 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   expect(stay).toBe(false);
 });
 
-test("Android asks before accepting that an account started over", async ({ page }) => {
-  let confirmed = false;
-  const asked: string[] = [];
-  await bridge(page, (name) => {
-    asked.push(name);
-    switch (name) {
-      case "plugin:reader|restore":
-        return confirmed ? account : { ...account, encryption: { state: "started_over" } };
-      case "plugin:reader|acknowledge_start_over":
-        confirmed = true;
-        return account;
-      case "plugin:reader|projects":
-        return { items: [project], total: 1 };
-      default:
-        throw new Error(name);
+for (const open of [false, true]) {
+  test(`Android asks before accepting that an account started over ${open ? "in an open workspace" : "on launch"}`, async ({
+    page,
+  }) => {
+    let startedOver = !open;
+    let confirmed = false;
+    const asked: string[] = [];
+    await bridge(page, (name) => {
+      asked.push(name);
+      switch (name) {
+        case "plugin:reader|restore":
+          return startedOver && !confirmed
+            ? { ...account, encryption: { state: "started_over" } }
+            : account;
+        case "plugin:reader|acknowledge_start_over":
+          expect(startedOver).toBe(true);
+          confirmed = true;
+          return account;
+        case "plugin:reader|projects":
+          return startedOver
+            ? confirmed
+              ? { items: [], total: 0 }
+              : { code: "LOCKED" }
+            : { items: [project], total: 1 };
+        default:
+          throw new Error(name);
+      }
+    });
+    await page.goto("/");
+    if (open) {
+      await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+      startedOver = true;
+      await page.getByRole("button", { name: "Refresh" }).click();
     }
+    await expect(page.getByRole("heading", { name: "Account Started Over" })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Lisbon/ })).toHaveCount(0);
+    expect(asked).not.toContain("plugin:reader|acknowledge_start_over");
+    await page.getByRole("button", { name: "I Started Over" }).click();
+    await expect(accountMenu(page)).toBeVisible();
+    await expect(page.getByRole("link", { name: /Lisbon/ })).toHaveCount(0);
   });
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Account Started Over" })).toBeVisible();
-  expect(new Set(asked)).toEqual(new Set(["plugin:reader|restore"]));
-  await page.getByRole("button", { name: "I Started Over" }).click();
-  await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
-});
+}
 
 test("Android goes back to the unlock screen when the phone lost the key", async ({ page }) => {
   let locked = false;
