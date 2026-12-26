@@ -269,7 +269,7 @@ fn open_file(keys: &Keys, id: &str, sealed: &[u8]) -> Vec<u8> {
     opener.open(0, chunk).expect("chunk").to_vec()
 }
 
-async fn send_file(client: &Client<'_>, path: &str, bytes: &[u8]) -> Reply {
+pub(super) async fn send_file(client: &Client<'_>, path: &str, bytes: &[u8]) -> Reply {
     let request = request("POST", path)
         .header(AUTHORIZATION, format!("Bearer {}", client.token))
         .header(CONTENT_TYPE, "application/octet-stream")

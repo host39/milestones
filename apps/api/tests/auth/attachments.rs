@@ -12,8 +12,8 @@ use tokio::fs;
 use uuid::Uuid;
 
 use crate::encrypted::{ask, code, create, line, me, start};
-use crate::resources::{FIRST, raw_sessions_with_storage};
-use crate::sealed::{DeviceFixture, Fixture, response};
+use crate::resources::{Client, FIRST, raw_sessions_with_storage};
+use crate::sealed::{DeviceFixture, Fixture, response, seal_file, send_file};
 use crate::{Reply, data, read, request, send};
 
 const TASK: &str = "/api/v1/projects/{projectId}/tasks/{taskId}";
@@ -267,7 +267,7 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     let (root, storage) = crate::sealed::storage(&pool).await;
     let (router, user, admin) =
         raw_sessions_with_storage(pool.clone(), Some((storage.clone(), LIMIT as u64))).await;
-    let (device, _) = start(&line(&router, &user, false), &user).await;
+    let (device, keys) = start(&line(&router, &user, false), &user).await;
     let (other_device, _) = start(&line(&router, &admin, false), &admin).await;
     let owner = DeviceFixture {
         device: &device,
@@ -295,13 +295,39 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     lifecycle(&owner, &other, &parent, &child).await;
     lifecycle(&owner, &other, &child, &parent).await;
     // The grace period protects a file between its upload and the record write.
+    let account = me(&user).id;
+    let client = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let spaces = client.get("/api/v1/sealed/spaces").await;
+    assert_eq!(spaces.status, StatusCode::OK);
+    let history = spaces.body["data"]["spaces"]
+        .as_array()
+        .expect("account spaces")
+        .iter()
+        .find(|row| row["id"] == account.to_string())
+        .expect("private space")["history"]
+        .as_str()
+        .expect("account history");
+    let sealed = seal_file(&keys, &Uuid::now_v7().to_string(), b"unreferenced upload");
+    let uploaded = send_file(
+        &client,
+        &format!("/api/v1/sealed/spaces/{account}/files?accountHistory={history}"),
+        &sealed,
+    )
+    .await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{}", uploaded.body);
+    let staged = root.join(format!("{account}.{}", data(&uploaded.body, "id")));
     storage.reconcile().await.expect("preserve recent uploads");
-    assert_eq!(std::fs::read_dir(&root).expect("root").count(), 5);
+    assert_eq!(fs::read(&staged).await.expect("recent upload"), sealed);
+    assert_eq!(std::fs::read_dir(&root).expect("root").count(), 3);
     age_files(&pool).await;
     storage
         .reconcile()
         .await
         .expect("retire unreferenced uploads");
+    assert!(!fs::try_exists(staged).await.expect("staged upload"));
     assert_eq!(std::fs::read_dir(&root).expect("root").count(), 2);
     let first = owner.upload(&parent, "empty.txt", b"").await;
     let second = owner.upload(&child, "child.txt", b"child").await;
@@ -317,7 +343,6 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     let goal_file = format!("{goal_files}/{}", data(&plan.body, "id"));
     let task_file = format!("{parent}/{}", data(&first.body, "id"));
     let leaf_file = format!("{child}/{}", data(&second.body, "id"));
-    let account = me(&user).id;
     let file: Uuid = sqlx::query_scalar(
         "SELECT file_id FROM sealed_records
          WHERE space_id=$1 AND id=$2::uuid AND kind='attachment'",
