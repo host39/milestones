@@ -16,6 +16,21 @@ const GOALS: &str = "/api/v1/goals";
 const PREFLIGHT: &str = "/api/v1/sealed/backup-collisions";
 const RESTORE: &str = "/api/v1/sealed/restore";
 
+async fn collisions(transport: &impl Server, ids: &mut [Uuid]) -> Result<Value, BoxError> {
+    ids.sort_unstable();
+    let preflight = transport
+        .send(Call {
+            method: "POST".to_owned(),
+            path: PREFLIGHT.to_owned(),
+            headers: Vec::new(),
+            payload: Payload::Json(json!({"ids":ids}).to_string()),
+        })
+        .await
+        .expect("preflight response");
+    assert_eq!(preflight.status, StatusCode::OK.as_u16());
+    Ok(serde_json::from_slice(&preflight.body)?)
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn backup_transfer_reassigns_only_taken_ids_and_rechecks_at_commit(
@@ -61,19 +76,8 @@ async fn backup_transfer_reassigns_only_taken_ids_and_rechecks_at_commit(
     // Build an archive with a mix of IDs already used here and IDs still free here.
     release(free.parse()?).await?;
     let mut ids = [goal.parse::<Uuid>()?, free.parse()?, own.parse()?];
-    ids.sort_unstable();
-    let preflight = transport
-        .send(Call {
-            method: "POST".to_owned(),
-            path: PREFLIGHT.to_owned(),
-            headers: Vec::new(),
-            payload: Payload::Json(json!({"ids":ids}).to_string()),
-        })
-        .await
-        .expect("preflight response");
-    assert_eq!(preflight.status, StatusCode::OK.as_u16());
     assert_eq!(
-        serde_json::from_slice::<Value>(&preflight.body)?,
+        collisions(&transport, &mut ids).await?,
         json!({"data":[goal]})
     );
     transport.lie.borrow_mut().replace(Rc::new(|path, body| {
@@ -173,7 +177,8 @@ async fn a_former_viewer_can_transfer_a_supplied_protected_backup_without_claimi
 ) -> Result<(), BoxError> {
     let (router, user, admin) = raw_sessions_with_storage(pool, None).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
-    let (viewer, _) = start(&line(&router, &admin, false), &admin).await;
+    let transport = line(&router, &admin, false);
+    let (viewer, _) = start(&transport, &admin).await;
     let existing = create(&viewer, GOALS, json!({"title":"Personal"})).await;
     let project = create(&owner, PROJECTS, json!({"title":"Garden"})).await;
     let path = format!("{PROJECTS}/{project}");
@@ -241,9 +246,19 @@ async fn a_former_viewer_can_transfer_a_supplied_protected_backup_without_claimi
     let ordinary = viewer
         .restore_backup(archive.clone(), password.clone(), None)
         .await;
-    assert_eq!(code(ordinary), "RECORD_ID_RESERVED");
+    // The device still knows the IDs from the former share and refuses the merge locally.
+    assert_eq!(code(ordinary), "BACKUP_CONFLICT");
     assert_eq!(original_status().await, 404);
     assert!(titles(&viewer, PROJECTS).await.is_empty());
+
+    // The server still reserves the original project and task for their owner.
+    let mut foreign = [project.parse::<Uuid>()?, original.parse()?];
+    foreign.sort_unstable();
+    let mut ids = [foreign[0], foreign[1], existing.parse()?];
+    assert_eq!(
+        collisions(&transport, &mut ids).await?,
+        json!({"data":foreign})
+    );
 
     let review = viewer
         .preview_backup(archive.clone(), password.clone())
