@@ -3,7 +3,15 @@ use milestones_client::BackupChoice;
 use milestones_core::MAX_BACKUP_ROWS;
 use milestones_device::Store;
 
-use super::*;
+use std::io::{Cursor, Read};
+
+use milestones_core::BoxError;
+use milestones_database::DbPool;
+use serde_json::json;
+use uuid::Uuid;
+use zip::ZipArchive;
+
+use crate::backups::replace::rows;
 use crate::encrypted::{create, line, start};
 
 // The compact rows exceed 16 MiB. Fully indenting every activity flag would
@@ -27,7 +35,7 @@ async fn full_history_at_the_row_limit_restores_into_an_empty_store(
         )
         .await
         .expect("seed archive");
-    let sample = super::replace::rows(&sample)?;
+    let sample = rows(&sample)?;
     let mut record = sample["goals"][0].clone();
     let occurred = record["createdAt"].as_i64().expect("timestamp");
     let revisions = i64::try_from(MAX_BACKUP_ROWS - 1)?;
