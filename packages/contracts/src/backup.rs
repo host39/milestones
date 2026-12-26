@@ -27,35 +27,6 @@ pub struct BackupPasswordRequest {
     pub password: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub enum BackupStatusDto {
-    Queued,
-    Running,
-    Ready,
-    Failed,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BackupDto {
-    #[schema(format = "uuid")]
-    pub id: String,
-    pub status: BackupStatusDto,
-    #[schema(required, maximum = 1_073_741_824u32)]
-    pub size_bytes: Option<u32>,
-    #[schema(format = DateTime)]
-    pub requested_at: String,
-    #[schema(required, minimum = 1, maximum = 100)]
-    pub selected_projects: Option<i32>,
-    pub include_attachments: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub failure_reason: Option<String>,
-}
-
 /// Counts verified from the archive. Tasks exclude subtasks.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -84,14 +55,4 @@ pub struct BackupPreviewDto {
     #[cfg_attr(test, ts(optional))]
     #[schema(nullable = false, pattern = "^[a-f0-9]{64}$")]
     pub transfer_token: Option<String>,
-}
-
-/// A binary age file and the passphrase for this upload only.
-#[derive(ToSchema)]
-#[schema(max_properties = 2)]
-pub struct EncryptedBackupUpload {
-    #[schema(format = Binary)]
-    pub file: String,
-    #[schema(min_length = 1, max_length = 1024, format = "password", write_only)]
-    pub password: String,
 }

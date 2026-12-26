@@ -43,9 +43,7 @@ pub use crate::aggregates::{
 };
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
 pub use crate::audit::{AuditEntryDto, AuditEventDto, AuditOutcomeDto};
-pub use crate::backup::{
-    BackupDto, BackupPasswordRequest, BackupPreviewDto, BackupStatusDto, ExportRequest,
-};
+pub use crate::backup::{BackupPasswordRequest, BackupPreviewDto, ExportRequest};
 pub use crate::changes::ChangesDto;
 pub use crate::comment::{CreateTaskCommentRequest, TaskCommentDto};
 pub use crate::dependency::{
