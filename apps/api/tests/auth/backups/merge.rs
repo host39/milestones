@@ -900,7 +900,12 @@ async fn a_moved_and_assigned_task_is_restored_with_its_history(
     let photo = put_photo(&owner, &format!("{task}/attachments"), "bed.png", IMAGE).await;
     let people = json!({"accountIds":[user["data"]["user"]["id"]]});
     let reply = source
-        .write("PUT", &format!("{task}/assignees"), Some(FIRST), people)
+        .write(
+            "PUT",
+            &format!("{task}/assignees"),
+            Some(FIRST),
+            people.clone(),
+        )
         .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["data"]["assignees"], people["accountIds"]);
