@@ -2,9 +2,7 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, IF_MATCH};
 use milestones_client::{BackupChoice, Call, Engine, Payload};
 use milestones_core::BoxError;
 use milestones_database::DbPool;
@@ -18,37 +16,7 @@ use crate::encrypted::{Line, ask, code, create, line, me, start};
 use crate::resources::{Client, FIRST, raw_sessions_with_storage};
 use crate::sealed::{DeviceFixture, Fixture};
 use crate::tasks::SECOND;
-use crate::{Reply, app_with_storage, config, data, mcp, register, request, send};
-
-pub(super) async fn submit(
-    client: &Client<'_>,
-    action: &str,
-    bytes: &[u8],
-    token: Option<&str>,
-) -> Reply {
-    let mime = if action.ends_with("/encrypted") {
-        "multipart/form-data; boundary=preview"
-    } else {
-        "application/zip"
-    };
-    let mut upload = request("POST", &format!("/api/v1/backups/{action}"))
-        .header(AUTHORIZATION, format!("Bearer {}", client.token))
-        .header(CONTENT_TYPE, mime);
-    if let Some(token) = token {
-        upload = upload.header(IF_MATCH, format!("\"REPLACE-{token}\""));
-    }
-    send(
-        client.router,
-        upload.body(Body::from(bytes.to_vec())).unwrap(),
-    )
-    .await
-}
-
-pub(super) async fn preview(client: &Client<'_>, bytes: &[u8]) -> String {
-    let response = submit(client, "preview", bytes, None).await;
-    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    data(&response.body, "replacementToken").to_owned()
-}
+use crate::{app_with_storage, config, data, mcp, register};
 
 pub(super) fn rows(bytes: &[u8]) -> Result<Value, BoxError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
