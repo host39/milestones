@@ -5,7 +5,9 @@ use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::encrypted::{line, me, start};
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
+use crate::sealed::open;
 use crate::{data, goals, read, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects";
@@ -368,7 +370,7 @@ async fn clear(client: &Client<'_>, path: &str) {
     );
 }
 
-async fn cascade(pool: DbPool, client: &Client<'_>, owner: Uuid, path: &str) {
+async fn cascade(client: &Client<'_>, session: &Value, path: &str) {
     let task = client
         .write(
             "POST",
@@ -378,7 +380,7 @@ async fn cascade(pool: DbPool, client: &Client<'_>, owner: Uuid, path: &str) {
         )
         .await;
     assert_eq!(task.status, StatusCode::CREATED, "{}", task.body);
-    let task = data(&task.body, "id").parse::<Uuid>().expect("task");
+    let task = data(&task.body, "id");
     assert_eq!(client.get(path).await.headers[ETAG], "\"4\"");
     let deleted = client
         .write("DELETE", path, Some("\"4\""), Value::Null)
@@ -386,22 +388,34 @@ async fn cascade(pool: DbPool, client: &Client<'_>, owner: Uuid, path: &str) {
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     assert!(deleted.body.is_null());
     hidden(client, path).await;
-    let deleted_child: bool = sqlx::query_scalar(
-        "SELECT removed FROM sealed_records WHERE space_id=$1 AND id=$2 AND kind='work'",
-    )
-    .bind(owner)
-    .bind(task)
-    .fetch_one(&pool)
-    .await
-    .expect("task tombstone");
-    assert!(deleted_child);
+    let space = me(session).id.to_string();
+    let page = client
+        .get(&format!("/api/v1/sealed/spaces/{space}/records"))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let envelope = page.body["items"]
+        .as_array()
+        .expect("sealed records")
+        .iter()
+        .find(|row| row["id"] == task && row["kind"] == "work")
+        .expect("sealed child tombstone");
+    // The work tombstone stays in the account's history. `removed` means the envelope itself left
+    // the space, for example when it moved into a shared project.
+    assert_eq!(envelope["removed"], false);
+    let (_, keys) = start(&line(client.router, session, false), session).await;
+    let work = open(&keys, &space, envelope).expect("the owner's device opens the tombstone");
+    let record = &work["item"]["record"];
+    assert_eq!(record["id"], task);
+    assert_eq!(record["owner"], space);
+    assert_eq!(record["revision"], 2);
+    assert!(record["deleted_at"].is_string(), "{record}");
     assert_eq!(client.get(COLLECTION).await.body["total"], 1);
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn scopes_projects_and_links_to_real_sessions(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -433,12 +447,7 @@ async fn scopes_projects_and_links_to_real_sessions(pool: DbPool) {
     unavailable(&owner, &path, &removed).await;
     edits(&owner, &path, &link).await;
     clear(&owner, &path).await;
-    let id = user["data"]["user"]["id"]
-        .as_str()
-        .expect("owner")
-        .parse()
-        .expect("ID");
-    cascade(pool, &owner, id, &path).await;
+    cascade(&owner, &user, &path).await;
     let history = format!("{path}/activity");
     failure(
         &other.get(&history).await,
