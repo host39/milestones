@@ -30,6 +30,11 @@ allow = [
     "Zlib",
 ]
 
+# The first-party Copilot ABI crate uses the same license as Milestones.
+exceptions = [
+    { name = "copilot-plugin", allow = ["PolyForm-Noncommercial-1.0.0"] },
+]
+
 # The workspace crates are unpublished and carry the project's own license.
 [licenses.private]
 ignore = true
@@ -42,4 +47,4 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/atb00ker/rsauth"]
+allow-git = ["https://github.com/atb00ker/rsauth", "https://github.com/host39/copilot"]

@@ -5,12 +5,12 @@ use milestones_database::DbPool;
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use serde_json::{Value, json};
 
-use crate::attachments::upload;
-use crate::mcp::{call, connection, settings, tokens};
+use crate::encrypted::{line, start};
+use crate::mcp::{app_with_storage, call, connection, settings, tokens};
 use crate::resources::Client;
 use crate::sealed::storage;
 use crate::sharing::join;
-use crate::{app_with_storage, config, data, register};
+use crate::{config, data, register};
 
 async fn refused(app: &Router, token: &str, change: &Value, blocker: &str) {
     let error = call(
@@ -89,8 +89,11 @@ async fn creation_undo_names_new_content_and_allows_an_empty_subtask(
 
     let goal = new_goal("Goal with a file").await.unwrap();
     let file = format!("/api/v1/goals/{}/attachments", goal["id"].as_str().unwrap());
+    let wire = line(&app, &root, false);
+    let (device, _) = start(&wire, &root).await;
     assert_eq!(
-        upload(&owner, &file, "notes.txt", b"Goal notes")
+        device
+            .upload(&file, "notes.txt", "text/plain", b"Goal notes")
             .await
             .status,
         StatusCode::CREATED

@@ -1,11 +1,7 @@
-use std::sync::Arc;
-
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
-use jiff::Timestamp;
-use milestones_core::{Edit, WorkFields, WorkParent, WorkService};
-use milestones_database::{DbPool, repositories::PgWorkRepository};
+use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -373,30 +369,16 @@ async fn clear(client: &Client<'_>, path: &str) {
 }
 
 async fn cascade(pool: DbPool, client: &Client<'_>, owner: Uuid, path: &str) {
-    let id = data(&client.get(path).await.body, "id")
-        .parse()
-        .expect("project ID");
-    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
-    let parent = WorkParent::Project(id);
-    let edit = Edit {
-        owner,
-        actor: owner,
-        id,
-        expected_revision: 3,
-        at: Timestamp::now(),
-    };
-    let task = work
-        .create(
-            parent,
-            edit,
-            None,
-            WorkFields {
-                title: "Plant seeds".into(),
-                ..Default::default()
-            },
+    let task = client
+        .write(
+            "POST",
+            &format!("{path}/tasks"),
+            Some("\"3\""),
+            json!({"title":"Plant seeds"}),
         )
-        .await
-        .expect("task");
+        .await;
+    assert_eq!(task.status, StatusCode::CREATED, "{}", task.body);
+    let task = data(&task.body, "id").parse::<Uuid>().expect("task");
     assert_eq!(client.get(path).await.headers[ETAG], "\"4\"");
     let deleted = client
         .write("DELETE", path, Some("\"4\""), Value::Null)
@@ -405,10 +387,10 @@ async fn cascade(pool: DbPool, client: &Client<'_>, owner: Uuid, path: &str) {
     assert!(deleted.body.is_null());
     hidden(client, path).await;
     let deleted_child: bool = sqlx::query_scalar(
-        "SELECT deleted_at IS NOT NULL FROM records WHERE owner_id=$1 AND id=$2",
+        "SELECT removed FROM sealed_records WHERE space_id=$1 AND id=$2 AND kind='work'",
     )
     .bind(owner)
-    .bind(task.id())
+    .bind(task)
     .fetch_one(&pool)
     .await
     .expect("task tombstone");
