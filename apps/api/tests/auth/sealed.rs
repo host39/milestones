@@ -1386,7 +1386,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
             .write("POST", &members, None, body.clone())
             .await,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "MEMBER_NOT_ENCRYPTED",
+        "MEMBER_KEY_UNAVAILABLE",
     );
     let mut member = Device::new(&router, &root).await;
     done(&owner.client.write("POST", &members, None, body).await);
