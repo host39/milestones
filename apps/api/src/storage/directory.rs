@@ -88,23 +88,6 @@ pub fn remove(directory: &File, name: &str) -> io::Result<()> {
     }
 }
 
-pub fn link_pending(directory: &File, source: &str, name: &str) -> io::Result<()> {
-    match open(directory, name) {
-        Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
-        Err(error) if error.kind() == ErrorKind::NotFound => (),
-        Err(error) => return Err(error),
-    }
-    let pending = format!("{name}.pending");
-    linkat(
-        directory,
-        source,
-        directory,
-        pending.as_str(),
-        AtFlags::empty(),
-    )?;
-    Ok(())
-}
-
 pub fn publish(directory: &File, name: &str) -> io::Result<()> {
     let pending = format!("{name}.pending");
     let original = open(directory, &pending)?.metadata()?;
