@@ -889,18 +889,45 @@ async fn a_moved_and_assigned_task_is_restored_with_its_history(
     let first = crate::tasks::project(&source).await;
     let tasks = format!("{first}/tasks");
     let (task, _) = create_item(&source, &tasks, FIRST, json!({"title":"Plant"})).await;
-    put_photo(&owner, &format!("{task}/attachments"), "bed.png", IMAGE).await;
+    owner
+        .sync()
+        .await
+        .expect("the owner's device sees the new task");
+    let photo = put_photo(&owner, &format!("{task}/attachments"), "bed.png", IMAGE).await;
     let people = json!({"accountIds":[user["data"]["user"]["id"]]});
     let reply = source
         .write("PUT", &format!("{task}/assignees"), Some(FIRST), people)
         .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["data"]["assignees"], people["accountIds"]);
     let second = crate::tasks::project(&source).await;
     let target = json!({"projectId":project_id(&second)});
     let reply = source
         .write("POST", &format!("{task}/move"), Some(SECOND), target)
         .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["data"]["projectId"], project_id(&second));
+    assert_eq!(reply.body["data"]["assignees"], people["accountIds"]);
+
+    owner
+        .sync()
+        .await
+        .expect("the owner's device sees the move");
+    let (_, task_id) = task.rsplit_once('/').expect("task path");
+    let (_, photo_id) = photo.rsplit_once('/').expect("attachment path");
+    let source_path = format!("{second}/tasks/{task_id}");
+    let original = ask(
+        &owner,
+        "GET",
+        &format!("{source_path}/activity"),
+        "",
+        Value::Null,
+    )
+    .await;
+    let source_actor = me(&user).id.to_string();
+    for event in original["items"].as_array().expect("source task history") {
+        assert_eq!(event["actorUserId"], source_actor);
+    }
 
     let archive = owner
         .back_up(&FULL, None)
@@ -918,20 +945,38 @@ async fn a_moved_and_assigned_task_is_restored_with_its_history(
         moved["id"].as_str().unwrap()
     );
     let activity = ask(&other, "GET", &format!("{path}/activity"), "", Value::Null).await;
+    let restored_actor = me(&admin).id.to_string();
+    let events = activity["items"].as_array().expect("restored task history");
+    assert_eq!(
+        events.len(),
+        original["items"]
+            .as_array()
+            .expect("source task history")
+            .len()
+    );
+    for event in events {
+        assert_eq!(event["actorUserId"], restored_actor);
+    }
     let changed = |index: usize| &activity["items"][index]["changedFields"];
     assert_eq!(
         [changed(1), changed(2)],
         [&json!(["assignees"]), &json!(["projectId"])]
     );
-    let file = &rows["attachments"][0]["id"].as_str().unwrap();
+    let restored = ask(&other, "GET", &path, "", Value::Null).await;
+    assert_eq!(restored["data"]["assignees"], json!([]));
+    let file = rows["attachments"][0]["id"].as_str().unwrap();
+    let copied_file = format!("{path}/attachments/{file}");
     assert_eq!(
         other
-            .download(&format!("{path}/attachments/{file}"))
+            .download(&copied_file)
             .await
             .expect("moved file")
             .bytes,
         IMAGE
     );
+    assert_eq!(code(owner.download(&copied_file).await), "ENTITY_NOT_FOUND");
+    let source_file = format!("{source_path}/attachments/{photo_id}");
+    assert_eq!(code(other.download(&source_file).await), "ENTITY_NOT_FOUND");
     Ok(())
 }
 
