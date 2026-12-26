@@ -104,6 +104,11 @@ function validate({ title, estimate, start, end }: Draft, description?: string) 
 }
 
 function saveFailure(error: unknown) {
+  if (error instanceof ApiError && error.status === 413)
+    return {
+      state: "ready",
+      message: "The update is too large. Shorten the text and try again.",
+    } as const;
   if (error instanceof ApiError && [400, 422].includes(error.status))
     return { state: "ready", message: "Check the task details and try again." } as const;
   const message =
