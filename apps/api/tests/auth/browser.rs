@@ -16,7 +16,7 @@ use milestones_api::{AppDependencies, create_app};
 use milestones_database::{DbPool, operations::migrate, repositories::KeyWrites};
 use milestones_middleware::REQUEST_ID_HEADER;
 use rsauth::opaque::{Login, Registration};
-use rsauth::ports::{RandomTokens, TokenIssuer};
+use rsauth::ports::{RandomTokens, ShaDigest, TokenIssuer};
 use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
 use rsauth::vault::{Identity, OsRandom};
 use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url, bind_to_server};
@@ -88,7 +88,8 @@ async fn browser_with(db: DbPool, settings: AuthConfig, fakes: &Fakes) -> Router
     config
         .cors_allowed_origins
         .push(SITE.parse().expect("CORS rule"));
-    let mut ports = fakes.ports();
+    // vault_body uses the real RSAuth client, so verify its proof with the matching adapter.
+    let mut ports = fakes.ports().digest(Arc::new(ShaDigest));
     ports.tokens = Arc::new(RandomTokens);
     let auth = RsAuth::builder()
         .ports(ports)
@@ -606,21 +607,29 @@ async fn denied_sync_requests_do_not_identify_an_owner(pool: DbPool) {
     let token = data(&user, "token");
     let cookie = format!("__Host-milestones={token}");
     let web = format!("/web{SPACES}");
+    let owner = user["data"]["user"]["id"].as_str().expect("owner");
     for url in [SPACES, web.as_str()] {
         let anonymous = read(&router, url, None).await;
         unauthorized(&anonymous);
         assert!(!anonymous.headers.contains_key(OWNER));
+        assert!(!anonymous.body.to_string().contains(owner));
         assert_eq!(anonymous.headers[CACHE_CONTROL], "private, no-store");
     }
-    let missing_vault = read(&router, SPACES, Some(token)).await;
-    assert_eq!(
-        missing_vault.status,
-        StatusCode::CONFLICT,
-        "{}",
-        missing_vault.body
-    );
-    assert_eq!(missing_vault.body["code"], "VAULT_MISSING");
-    assert!(!missing_vault.headers.contains_key(OWNER));
+    for missing_vault in [
+        read(&router, SPACES, Some(token)).await,
+        empty(&router, request("GET", &web).header(COOKIE, &cookie)).await,
+    ] {
+        assert_eq!(
+            missing_vault.status,
+            StatusCode::CONFLICT,
+            "{}",
+            missing_vault.body
+        );
+        assert_eq!(missing_vault.body["code"], "VAULT_MISSING");
+        assert!(!missing_vault.headers.contains_key(OWNER));
+        assert!(!missing_vault.body.to_string().contains(owner));
+        assert_eq!(missing_vault.headers[CACHE_CONTROL], "private, no-store");
+    }
     let denied = empty(
         &router,
         request("GET", &web)
@@ -630,6 +639,7 @@ async fn denied_sync_requests_do_not_identify_an_owner(pool: DbPool) {
     .await;
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
     assert!(!denied.headers.contains_key(OWNER));
+    assert!(!denied.body.to_string().contains(owner));
     assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
 }
 
