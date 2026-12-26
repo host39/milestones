@@ -247,9 +247,10 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
         let open = get(&friend, "/api/v1/invitations").await;
         assert_eq!(open["total"], 1);
         let pending = &open["items"][0];
-        assert_eq!(pending["id"], space.to_string());
+        assert_eq!(pending["title"], "Beds");
+        assert_eq!(pending["kind"], "project");
         assert_eq!(pending["role"], "viewer");
-        let accept = format!("/api/v1/invitations/{space}/accept");
+        let accept = format!("/api/v1/invitations/{}/accept", data(pending, "id"));
         ask(&friend, "POST", &accept, "", Value::Null).await;
         // Joining the project and taking its RSAuth seat are separate operations.
         second
