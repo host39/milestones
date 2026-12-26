@@ -113,6 +113,9 @@ impl AttachmentRepository for Store {
             data.require_target(edit.owner, scope)?;
             let row = data.attachments.edit(edit.id).ok_or_else(stale)?;
             require_current(row.record(), edit, item.record())?;
+            if row.item.file_id() != item.file_id() {
+                return Err(stale());
+            }
             row.item = item.clone();
             Ok(())
         })
