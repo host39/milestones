@@ -142,7 +142,14 @@ async function fixture(page: Page, layout: "table" | "board", custom = false) {
     state.values.delete(field.id);
     return route.fulfill({ status: 204, headers });
   });
-  await page.goto(`${projectUrl}/${viewIds[layout]}`);
+  const taskPage = `${viewsPath}/${viewIds[layout]}/${custom ? "board-tasks" : "tasks"}`;
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && new URL(response.url()).pathname === taskPage,
+      { timeout: 15000 }
+    ),
+    page.goto(`${projectUrl}/${viewIds[layout]}`),
+  ]);
   return { state, server, rows };
 }
 
