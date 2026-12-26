@@ -4,7 +4,6 @@ mod aggregates;
 mod associations;
 #[path = "view_order/columns.rs"]
 mod columns;
-mod common;
 #[path = "view_order/dates.rs"]
 mod dates;
 #[path = "view_order/filters.rs"]
@@ -25,22 +24,17 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
     ChangeRepository, DomainResult, Edit, FieldService, GoalService, LabelService,
-    PaginationOptions, ProjectFields, ProjectPatch, ProjectService, ProjectStatus, TaskMove,
-    TaskStatus, ViewFilter, ViewService, WorkFields, WorkParent, WorkScope, WorkService,
+    PaginationOptions, ProjectFields, ProjectPatch, ProjectService, ProjectStatus, Record,
+    TaskMove, TaskStatus, ViewFilter, ViewService, WorkFields, WorkParent, WorkScope, WorkService,
 };
-use milestones_database::repositories::{
-    PgChangeRepository, PgFieldRepository, PgGoalRepository, PgLabelRepository,
-    PgProjectRepository, PgViewRepository, PgWorkRepository,
-};
-use sqlx::{PgPool, query, query_scalar};
+use milestones_device::Store as Device;
+use milestones_device::rows::{FieldRow, ProjectRow, WorkRow};
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 struct Store {
     goals: Arc<GoalService>,
     fields: FieldService,
-    changes: Arc<dyn ChangeRepository>,
+    changes: Device,
     labels: LabelService,
     projects: ProjectService,
     views: ViewService,
@@ -503,41 +497,46 @@ impl Store {
     }
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_task_order(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
-    query("ALTER TABLE record_activity ADD CONSTRAINT fail_dates CHECK (occurred_at <> 99)")
-        .execute(&pool)
-        .await?;
-    let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-        pool.clone(),
-    ))));
+#[tokio::test]
+async fn task_order() -> DomainResult<()> {
+    let device = Device::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
+    let goals = Arc::new(GoalService::new(Arc::new(device.clone())));
     let store = Store {
-        projects: ProjectService::new(
-            Arc::new(PgProjectRepository::new(pool.clone())),
-            Arc::clone(&goals),
-        ),
+        projects: ProjectService::new(Arc::new(device.clone()), Arc::clone(&goals)),
         goals,
-        fields: FieldService::new(Arc::new(PgFieldRepository::new(pool.clone()))),
-        changes: Arc::new(PgChangeRepository::new(pool.clone())),
-        labels: LabelService::new(Arc::new(PgLabelRepository::new(pool.clone()))),
-        work: WorkService::new(Arc::new(PgWorkRepository::new(pool.clone()))),
-        views: ViewService::new(Arc::new(PgViewRepository::new(pool.clone()))),
+        fields: FieldService::new(Arc::new(device.clone())),
+        changes: device.clone(),
+        labels: LabelService::new(Arc::new(device.clone())),
+        work: WorkService::new(Arc::new(device.clone())),
+        views: ViewService::new(Arc::new(device.clone())),
         owner,
         other,
     };
     let plan = store.plan().await?;
     store.table(plan).await?;
-    query("UPDATE view_task_order SET rank = CASE task_id WHEN $1 THEN 10 WHEN $2 THEN 11 ELSE 12 END WHERE view_id = $3")
-        .bind(plan.a).bind(plan.c).bind(plan.table).execute(&pool).await?;
+    for (id, rank) in [(plan.a, 10), (plan.c, 11), (plan.b, 12)] {
+        let changes = device.content("work", id)?.expect("seeded work");
+        let mut row: WorkRow = serde_json::from_slice(&changes.bytes).expect("fixture work");
+        row.ranks.insert(plan.table, rank);
+        let bytes = serde_json::to_vec(&row).expect("fixture work");
+        device.load([("work", id, Some(bytes.as_slice()))])?;
+    }
     store.exhausted_gap(plan).await?;
     store.board().await?;
     store.column_moves().await?;
     let (board, field, retired) = store.board_read().await?;
     // Retire the option while preserving its historical assignment.
-    query("UPDATE project_field_options SET sort_order = NULL WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4")
-        .bind(store.owner).bind(board.project).bind(field).bind(retired).execute(&pool).await?;
+    let record = device.content("field", field)?.expect("seeded field");
+    let mut row: FieldRow = serde_json::from_slice(&record.bytes).expect("fixture field");
+    let index = row
+        .options
+        .iter()
+        .position(|option| option.id == retired)
+        .expect("option");
+    row.retired.push(row.options.remove(index));
+    let bytes = serde_json::to_vec(&row).expect("fixture field");
+    device.load([("field", field, Some(bytes.as_slice()))])?;
     store.board_retired_option(board, retired).await?;
     store.display_values().await?;
     store.visibility_race().await?;
@@ -557,16 +556,27 @@ async fn postgres_task_order(pool: PgPool) -> TestResult {
     store.saved_filter().await?;
     store.sorts().await?;
     let failed = store.plan().await?;
-    query("UPDATE records SET revision = $1 WHERE id = $2")
-        .bind(i64::MAX)
-        .bind(failed.project)
-        .execute(&pool)
-        .await?;
+    let record = device
+        .content("project", failed.project)?
+        .expect("seeded project");
+    let mut row: ProjectRow = serde_json::from_slice(&record.bytes).expect("fixture project");
+    let old = row.header.record();
+    let exhausted = Record::restore(
+        old.owner(),
+        old.id(),
+        old.created_at(),
+        old.updated_at(),
+        i64::MAX,
+        None,
+    )?;
+    row.header = row.header.with_record(exhausted);
+    let bytes = serde_json::to_vec(&row).expect("fixture project");
+    device.load([("project", failed.project, Some(bytes.as_slice()))])?;
     store.rollback(failed).await?;
-    let ranks = query_scalar::<_, i64>("SELECT COUNT(*) FROM view_task_order WHERE view_id = $1")
-        .bind(failed.board)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(ranks, 0);
+    for id in [failed.a, failed.b, failed.c] {
+        let record = device.content("work", id)?.expect("seeded work");
+        let row: WorkRow = serde_json::from_slice(&record.bytes).expect("fixture work");
+        assert!(!row.ranks.contains_key(&failed.board));
+    }
     Ok(())
 }
