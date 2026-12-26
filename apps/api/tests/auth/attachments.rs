@@ -1,4 +1,5 @@
 //! Uploads and downloads run on a device. Only sealed files reach the server.
+#[path = "attachments/quota.rs"]
 mod quota;
 
 use axum::body::Body;
@@ -11,7 +12,7 @@ use tokio::fs;
 use uuid::Uuid;
 
 use crate::encrypted::{ask, code, create, line, me, start};
-use crate::resources::{FIRST, sessions_with_storage};
+use crate::resources::{FIRST, raw_sessions_with_storage};
 use crate::sealed::{DeviceFixture, Fixture, response};
 use crate::{Reply, data, read, request, send};
 
@@ -23,7 +24,7 @@ const LIMIT: usize = 75_000;
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn multipart_chunks_and_thumbnail_routes_are_retired(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
     let token = data(&user, "token");
     let openapi = read(&router, "/doc", None).await.body;
     for parent in [
@@ -265,7 +266,7 @@ async fn interrupted_promotion(
 async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     let (root, storage) = crate::sealed::storage(&pool).await;
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), LIMIT as u64))).await;
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), LIMIT as u64))).await;
     let (device, _) = start(&line(&router, &user, false), &user).await;
     let (other_device, _) = start(&line(&router, &admin, false), &admin).await;
     let owner = DeviceFixture {

@@ -1,5 +1,5 @@
 //! What the server's own tests cannot reach: daily upkeep, uploads that fail, and speed.
-//! `scripts/test-device.sh` runs the API's planning tests against the same store.
+//! The API integration tests also exercise this store through the encrypted device engine.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
