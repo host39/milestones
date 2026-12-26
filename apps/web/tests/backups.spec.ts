@@ -436,7 +436,9 @@ test("a failed device file write never reports a completed download", async ({ p
   });
   await prepare(page);
   await button(page, "Download ZIP").click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn’t complete the backup request" })
+  ).toBeVisible();
   await expect(page.locator("body")).not.toHaveAttribute("data-file", "saved");
   await expect(page.getByText("Backup sent to your browser.")).toHaveCount(0);
 });
