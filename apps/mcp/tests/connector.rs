@@ -524,7 +524,7 @@ async fn a_server_that_goes_back_needs_the_word_of_the_person(pool: DbPool) {
     let list = async || call(&mut world.bridge(), "list_projects", json!({})).await;
     list().await.expect("read");
     let profile = world.location().load().expect("profile").expect("profile");
-    let seen = profile.seen.expect("seen");
+    let seen = profile.seen.as_ref().expect("seen");
     assert_eq!(seen.memory.epoch(), newer.epoch);
     assert!(seen.sharing.is_some() && seen.settled.is_some());
 
@@ -558,7 +558,7 @@ async fn a_server_that_goes_back_needs_the_word_of_the_person(pool: DbPool) {
     world.run(restored, &answers).await.expect("unlocks");
     list().await.expect("read");
     let profile = world.location().load().unwrap().unwrap();
-    let reviewed = profile.seen.unwrap();
+    let reviewed = profile.seen.as_ref().unwrap();
     assert_eq!(reviewed.memory.epoch(), older.epoch);
     assert_eq!(reviewed.sharing, seen.sharing);
     assert!(reviewed.restored_at.is_some());
