@@ -23,9 +23,9 @@ pub enum TaskiesChange {
     Push(Vec<ReferencePush>, Option<Uuid>),
 }
 
-fn clock() -> DomainResult<Timestamp> {
-    Timestamp::from_microsecond(Timestamp::now().as_microsecond())
-        .map_err(|error| DomainError::internal("device.taskies.clock", error))
+fn now() -> Timestamp {
+    let now = milestones_core::clock::now();
+    Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now)
 }
 
 fn edit(record: &Record, at: Timestamp) -> Edit {
@@ -188,7 +188,7 @@ impl Data {
                 "PAIRED_CREATE_CONFLICT",
             ));
         }
-        let edit = edit(self.parent(owner, parent)?, clock()?);
+        let edit = edit(self.parent(owner, parent)?, now());
         let record = Record::new(owner, Some(input.id), edit.at)?;
         let item = WorkHeader::new(
             record,
@@ -216,7 +216,7 @@ impl Data {
             .filter(|row| is_live(row.record(), owner))
             .ok_or_else(stale)?;
         self.active_project(owner, row.parent.project_id())?;
-        let at = clock()?.max(self.parent(owner, row.parent)?.updated_at());
+        let at = now().max(self.parent(owner, row.parent)?.updated_at());
         Ok((row.parent, edit(row.record(), at)))
     }
 
@@ -358,7 +358,7 @@ impl Data {
                 self.assign_label(owner, &LabelAssignment::new(record, scope, input.label))?;
             }
         } else if input.linked != present {
-            let edit = edit(label.record(), clock()?);
+            let edit = edit(label.record(), now());
             let change = if input.linked {
                 LinkChange::Add(input.label_reference.clone())
             } else {
