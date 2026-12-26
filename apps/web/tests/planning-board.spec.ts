@@ -185,13 +185,20 @@ test.describe("phone Board", () => {
     });
     await expect(progress.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
     const destination = progress.locator(`[data-board-card="${companion.id}"]`);
-    const target = await destination.boundingBox();
-    if (!target) throw new Error("Missing destination card");
-    await session.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 4 }],
-    });
-    await expect(destination).toHaveAttribute("data-before", "true");
+    await expect(destination).toBeInViewport({ ratio: 0.9 });
+    await expect
+      .poll(async () => {
+        // The Board can still scroll while the finger stays near the edge. Aim at
+        // the current card position during the same gesture.
+        const target = await destination.boundingBox();
+        if (!target) throw new Error("Missing destination card");
+        await session.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 4 }],
+        });
+        return destination.getAttribute("data-before");
+      })
+      .toBe("true");
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(progress.getByRole("button", { name: task.title, exact: true })).toBeInViewport();
     await expect(dialog).toHaveCount(0);
