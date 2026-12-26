@@ -179,7 +179,14 @@ async fn delete_field(
 ) -> DomainResult<ProjectHeader> {
     let current = projects.get(owner, id).await?;
     assert_eq!(current.record().revision(), 3);
-    assert!(projects.delete(edit(current.record(), 2)).await.is_err());
+    let stale = Edit {
+        expected_revision: 2,
+        ..edit(current.record(), 2)
+    };
+    assert_eq!(
+        projects.delete(stale).await.unwrap_err().code(),
+        "STALE_REVISION"
+    );
     assert_eq!(fields.get(owner, id, date.id()).await?, *date);
     fields
         .change(
