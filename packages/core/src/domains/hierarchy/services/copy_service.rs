@@ -7,9 +7,6 @@ use crate::{
     DomainError, DomainResult, ProjectFields, ProjectHeader, ProjectService, Record, Schedule,
 };
 
-/// The hosted planner can copy this many tasks and subtasks in one transaction.
-pub const MAX_COPIED_TASKS: u64 = 500;
-
 pub struct ProjectCopy {
     pub source: Uuid,
     pub title: String,
