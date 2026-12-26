@@ -402,7 +402,8 @@ impl Store {
             )
             .await?;
         assert_eq!(moved.record().revision(), 3);
-        assert_eq!(self.changes.cursor(self.owner).await?, cursor + 2);
+        // The task value and the view position commit together in one device transaction.
+        assert_eq!(self.changes.cursor(self.owner).await?, cursor + 1);
         assert_eq!(
             self.fields
                 .value(self.owner, plan.project, plan.a, destination.field_id)
@@ -438,14 +439,14 @@ impl Store {
             self.ordered(plan.project, plan.board, 4).await?,
             [plan.b, plan.a, plan.c]
         );
-        assert_eq!(self.changes.cursor(self.owner).await?, cursor + 3);
+        assert_eq!(self.changes.cursor(self.owner).await?, cursor + 2);
         assert_eq!(
             self.views
                 .move_column(plan.project, self.edit(plan.board, 4), after, destination)
                 .await?,
             reordered
         );
-        assert_eq!(self.changes.cursor(self.owner).await?, cursor + 3);
+        assert_eq!(self.changes.cursor(self.owner).await?, cursor + 2);
         self.clear_column(plan, destination).await
     }
 
