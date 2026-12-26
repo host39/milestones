@@ -287,6 +287,11 @@ async fn plans_a_goal_from_project_to_subtask(fixture: &mut Fixture) -> TestResu
     );
     assert_eq!(counts["description"], "**Why**");
 
+    complete_task_with_subtask(fixture, project).await?;
+    find_and_delete_goal(fixture, goal).await
+}
+
+async fn complete_task_with_subtask(fixture: &Fixture, project: Uuid) -> TestResult {
     let task = fixture
         .call(
             "create_task",
@@ -348,6 +353,10 @@ async fn plans_a_goal_from_project_to_subtask(fixture: &mut Fixture) -> TestResu
         )
         .await?;
     assert_eq!(titles(&subtasks), ["Draft"]);
+    Ok(())
+}
+
+async fn find_and_delete_goal(fixture: &Fixture, goal: Value) -> TestResult {
     let found = fixture.call("search", json!({"text": "rel"})).await?;
     assert_eq!(titles(&found), ["Release"]);
     assert_eq!(found["items"][0]["kind"], "goal");
@@ -478,6 +487,14 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(
         .call("create_task", task("Second", "2027-01-05", "2027-01-20"))
         .await?;
 
+    assign_and_remove_label(fixture, project, &first).await?;
+    check_schedule_warning(fixture, project, &first, &second).await?;
+    set_budget_field(fixture, project, &second).await?;
+    run_filtered_view(fixture, project).await?;
+    comment_and_complete_tasks(fixture, project, first, second).await
+}
+
+async fn assign_and_remove_label(fixture: &Fixture, project: Uuid, first: &Value) -> TestResult {
     let label = fixture
         .call(
             "create_label",
@@ -519,7 +536,15 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(
             json!({"labelId": label["id"], "revision": label["revision"]}),
         )
         .await?;
+    Ok(())
+}
 
+async fn check_schedule_warning(
+    fixture: &Fixture,
+    project: Uuid,
+    first: &Value,
+    second: &Value,
+) -> TestResult {
     let dependency = fixture
         .call(
             "add_dependency",
@@ -542,7 +567,10 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(
             json!({"dependencyId": dependency["id"], "revision": dependency["revision"]}),
         )
         .await?;
+    Ok(())
+}
 
+async fn set_budget_field(fixture: &Fixture, project: Uuid, second: &Value) -> TestResult {
     let current = fixture
         .services
         .projects
@@ -592,7 +620,10 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(
     fixture.call("set_field_value", change).await?;
     let after = fixture.call("get_field_value", reference).await?;
     assert_eq!(after["value"], 12.5);
+    Ok(())
+}
 
+async fn run_filtered_view(fixture: &Fixture, project: Uuid) -> TestResult {
     let view = fixture
         .call(
             "create_view",
@@ -623,7 +654,15 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(
             json!({"projectId": project, "viewId": view["id"], "revision": view["revision"]}),
         )
         .await?;
+    Ok(())
+}
 
+async fn comment_and_complete_tasks(
+    fixture: &Fixture,
+    project: Uuid,
+    first: Value,
+    second: Value,
+) -> TestResult {
     fixture
         .call(
             "add_comment",
@@ -766,6 +805,15 @@ async fn a_connection_stays_inside_its_grant(fixture: &mut Fixture) -> TestResul
         .await;
     assert!(smuggled.is_err());
 
+    check_whole_account_restrictions(fixture, inside, &shared).await?;
+    check_scoped_results(fixture, inside).await
+}
+
+async fn check_whole_account_restrictions(
+    fixture: &Fixture,
+    inside: Uuid,
+    shared: &Value,
+) -> TestResult {
     let project = fixture
         .call("get_project", json!({"projectId": inside}))
         .await?;
@@ -790,7 +838,10 @@ async fn a_connection_stays_inside_its_grant(fixture: &mut Fixture) -> TestResul
             "{name}: {result:?}"
         );
     }
+    Ok(())
+}
 
+async fn check_scoped_results(fixture: &Fixture, inside: Uuid) -> TestResult {
     for (name, arguments, expected) in [
         ("list_projects", json!({}), vec!["Launch inside"]),
         ("list_open_tasks", json!({}), vec!["Launch shown"]),
@@ -969,6 +1020,11 @@ async fn takes_changes_back_while_nothing_else_changed(fixture: &mut Fixture) ->
             json!({"projectId": home, "title": "Paint", "estimate": 3}),
         )
         .await?;
+    undo_task_changes(fixture, home, away, task).await?;
+    undo_project_creation(fixture, home).await
+}
+
+async fn undo_task_changes(fixture: &Fixture, home: Uuid, away: Uuid, task: Value) -> TestResult {
     let id = task["id"].clone();
     let read = || fixture.call("get_task", json!({"taskId": id}));
 
@@ -1025,7 +1081,10 @@ async fn takes_changes_back_while_nothing_else_changed(fixture: &mut Fixture) ->
         .await?;
     fixture.undo(&first).await.expect_err("changed since");
     assert_eq!(read().await?["title"], "Second");
+    Ok(())
+}
 
+async fn undo_project_creation(fixture: &mut Fixture, home: Uuid) -> TestResult {
     let copy = |title: &str| json!({"projectId": home, "title": title, "includeTasks": true});
     let copied = fixture.call("copy_project", copy("Copy")).await?;
     fixture.grant.projects.push(id_of(&copied));
@@ -1070,6 +1129,12 @@ async fn reads_and_adds_files_and_links(fixture: &mut Fixture) -> TestResult {
         )
         .await?;
     let id = &task["id"];
+    check_task_attachments(fixture, id).await?;
+    let link = link_task_and_undo(fixture, project, id).await?;
+    unlink_with_project_access(fixture, project, id, link).await
+}
+
+async fn check_task_attachments(fixture: &Fixture, id: &Value) -> TestResult {
     let add = |name: &str, key: &str, content: &str| {
         let mut input = json!({"taskId": id, "fileName": name});
         input[key] = json!(content);
@@ -1099,7 +1164,14 @@ async fn reads_and_adds_files_and_links(fixture: &mut Fixture) -> TestResult {
         matches!(&files[1], FileContent::Image { media_type, .. } if media_type == "image/png")
     );
     assert!(matches!(&files[2], FileContent::Other { bytes, .. } if bytes == &[0xFF, 0]));
+    Ok(())
+}
 
+async fn link_task_and_undo(
+    fixture: &Fixture,
+    project: Uuid,
+    id: &Value,
+) -> Result<Value, CallError> {
     let task = fixture.call("get_task", json!({"taskId": id})).await?;
     let link = json!({
         "taskId": id, "revision": task["revision"], "app": "taskies",
@@ -1117,7 +1189,15 @@ async fn reads_and_adds_files_and_links(fixture: &mut Fixture) -> TestResult {
         .call("list_taskies_links", json!({"projectId": project}))
         .await?;
     assert_eq!(listed["items"], json!([]));
+    Ok(link)
+}
 
+async fn unlink_with_project_access(
+    fixture: &mut Fixture,
+    project: Uuid,
+    id: &Value,
+    link: Value,
+) -> TestResult {
     let mut unlink = link;
     let task = fixture.call("get_task", json!({"taskId":id})).await?;
     unlink["revision"] = task["revision"].clone();
