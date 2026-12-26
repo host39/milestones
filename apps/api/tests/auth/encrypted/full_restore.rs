@@ -111,6 +111,17 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         let current = DbPool::connect_with(options.clone()).await?;
         let live = server(current.clone(), settings.clone()).await;
 
+        // A second device goes offline before the key change. Its copy is readable
+        // with the restored key, while the later device must retain its sealed copy.
+        let offline = line(&live, &owner, false);
+        let laptop = Engine::open(offline.clone(), me(&owner), old_keys.clone(), None)
+            .await.expect("opens before rotation");
+        let later_title = "Later private edit";
+        rename(&laptop, garden, later_title).await;
+        laptop.sync().await.expect("private edit cached");
+        let laptop_seen = laptop.seen().await;
+        drop(laptop);
+
         let owner_line = resume(&copies[0], &live, &owner);
         let member_line = resume(&copies[1], &live, &member);
         let latest_owner = Engine::open(owner_line.clone(), me(&owner), old_keys.clone(), None)
@@ -123,8 +134,7 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
             let contact = engine.key_of(peer).await.expect("lookup").expect("contact");
             engine.accept_key(peer, &contact.code, true).await.expect("verified contact");
         }
-        let later_title = "Later private edit";
-        rename(&latest_owner, garden, later_title).await;
+        rename(&latest_owner, garden, "Edited after rotation").await;
         lies::share(&latest_owner, other, "root", &later_member).await;
         latest_owner.sync().await.expect("share sent");
         later_member.sync().await.expect("new share received");
@@ -163,7 +173,7 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         let reopened = Engine::connect(wire.clone(), me(&owner), Some(new_keys), Some(next_seen.clone())).await;
         let reopened = if private {
             assert!(matches!(reopened, Err(Fault::Vault(VaultError::Rollback))));
-            Engine::review_private_restore(wire, me(&owner), old_keys, next_seen, &old_vault)
+            Engine::review_private_restore(wire.clone(), me(&owner), old_keys.clone(), next_seen, &old_vault)
                 .await.expect("owner confirmed the older private vault")
         } else {
             reopened.expect("default access opens again without a key prompt")
@@ -176,8 +186,18 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         assert_eq!(titles(&reopened, &tasks).await, titles(&active, &tasks).await);
         assert_eq!(titles(&active, &tasks).await, ["Before backup", "New task after restore"]);
         assert_eq!(owner_line.kept(me(&owner).id).await, owner_private);
-        assert!(reopened.problems().await.iter().any(|issue| issue.code == "WENT_BACK"));
-        let (earlier, _) = reopened.previous_backup().await.expect("older private copy remains");
+        assert_ne!(*wire.identity.borrow(), *owner_line.identity.borrow());
+        assert!(reopened.problems().await.iter().any(|issue| issue.code == "WENT_BACK" && issue.account.is_none()));
+        assert!(reopened.previous_backup().await.is_err());
+        let again = Engine::connect(resume(&copies[0], &restored, &owner), me(&owner), Some(old_keys.clone()), Some(reopened.seen().await))
+            .await.expect("the confirmed history reopens without another prompt");
+        assert!(again.problems().await.iter().any(|issue| issue.code == "WENT_BACK"));
+        assert_eq!(owner_line.kept(me(&owner).id).await, owner_private);
+
+        let laptop = Engine::open(resume(&offline.copies, &restored, &owner), me(&owner), old_keys, Some(laptop_seen))
+            .await.expect("same-key device recognizes the divergent history");
+        assert_eq!(data(&get(&laptop, &format!("{PROJECTS}/{garden}")).await, "title"), "Current server version");
+        let (earlier, _) = laptop.previous_backup().await.expect("older private copy remains");
         assert!(earlier.windows(later_title.len()).any(|part| part == later_title.as_bytes()));
 
         assert_eq!(try_ask(&viewer, "GET", &shared_tasks, "", Value::Null).await.status, 404);

@@ -65,7 +65,7 @@ const SECRET: &str = "Rhubarb";
 type Lie = Rc<dyn Fn(&str, &mut Value)>;
 /// Answers a request in place of the server.
 type Impostor = Rc<dyn Fn(&Call) -> Option<Reply>>;
-type Copies = BTreeMap<uuid::Uuid, BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
+type Copies = BTreeMap<(String, uuid::Uuid), BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
 
 /// A connection that can break: after `left` requests the server either gets nothing or its answer
 /// is lost. The server can also lie.
@@ -79,8 +79,16 @@ pub struct Line {
     unavailable_once: Rc<RefCell<Option<(String, u16)>>>,
     sharing_write_error: Rc<Cell<Option<u16>>>,
     lose_group_answer: Rc<Cell<bool>>,
+    /// Each reopened session binds to its own vault history, like the browser.
+    identity: Rc<RefCell<String>>,
     /// What the device keeps for its next start.
     copies: Rc<RefCell<Copies>>,
+}
+
+impl Line {
+    fn cache_key(&self, space: uuid::Uuid) -> (String, uuid::Uuid) {
+        (self.identity.borrow().clone(), space)
+    }
 }
 
 #[async_trait(?Send)]
@@ -140,9 +148,16 @@ impl Server for Line {
         Some(reply)
     }
 
+    fn bind_cache(&self, identity: &str) {
+        self.identity.replace(identity.to_owned());
+    }
+
     async fn kept(&self, space: uuid::Uuid) -> Vec<SealedRecordDto> {
         let copies = self.copies.borrow();
-        let records = copies.get(&space).into_iter().flat_map(BTreeMap::values);
+        let records = copies
+            .get(&self.cache_key(space))
+            .into_iter()
+            .flat_map(BTreeMap::values);
         let mut records: Vec<_> = records.cloned().collect();
         records.sort_by_key(|record| record.seq);
         records
@@ -150,21 +165,24 @@ impl Server for Line {
 
     async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) {
         let mut copies = self.copies.borrow_mut();
-        let copy = copies.entry(space).or_default();
+        let copy = copies.entry(self.cache_key(space)).or_default();
         for record in records {
             copy.insert((record.kind.clone(), record.id), record.clone());
         }
     }
 
     async fn drop_kept(&self, space: uuid::Uuid) {
-        self.copies.borrow_mut().remove(&space);
+        self.copies.borrow_mut().remove(&self.cache_key(space));
     }
 
     async fn forget_reviewed(&self, space: uuid::Uuid, expected: &[SealedRecordDto]) -> bool {
         if self.kept(space).await != expected {
             return false;
         }
-        self.copies.borrow_mut().remove(&space).is_some()
+        self.copies
+            .borrow_mut()
+            .remove(&self.cache_key(space))
+            .is_some()
     }
 }
 
@@ -182,6 +200,7 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         unavailable_once: Rc::default(),
         sharing_write_error: Rc::default(),
         lose_group_answer: Rc::default(),
+        identity: Rc::default(),
         copies: Rc::default(),
     }
 }
