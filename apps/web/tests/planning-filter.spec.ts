@@ -167,6 +167,18 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const aggregatePath = `${projectPath}/views/${viewIds.table}/aggregates?*`;
 const twoEstimates = { taskCount: 2, valueCount: 2, sum: 12, average: 6, min: 4, max: 8 };
 
+async function openView(page: Page, layout: "table" | "board", filter?: string, status = 200) {
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.status() === status &&
+        new URL(response.url()).pathname === `${projectPath}/views/${viewIds[layout]}/tasks`,
+      { timeout: 15000 }
+    ),
+    page.goto(url(layout, filter)),
+  ]);
+}
+
 test("Table slices the saved filter with keyboard controls and reversible URL state", async ({
   page,
 }) => {
@@ -199,7 +211,7 @@ test("Table slices the saved filter with keyboard controls and reversible URL st
   });
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url("table"));
+  await openView(page, "table");
   await expect(button(page, task.title)).toBeVisible();
   await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("estimate");
@@ -289,7 +301,7 @@ test("iteration progress applies the Table filter to both counts and shows defin
       },
     });
   });
-  await page.goto(url("table", query));
+  await openView(page, "table", query);
   await expect(button(page, task.title)).toBeVisible();
   expect(filters).toEqual([]);
   await page.getByText("Iteration Progress", { exact: true }).click();
@@ -322,7 +334,7 @@ test("project history shows only recorded observations despite the active view f
     requests.push(new URL(request.url()).search);
     return route.fulfill({ json: { data } });
   });
-  await page.goto(url("table", query));
+  await openView(page, "table", query);
   await expect(button(page, task.title)).toBeVisible();
   expect(requests).toEqual([]);
   const disclosure = page.getByText("Project Progress History", { exact: true });
@@ -380,7 +392,7 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
       json: { data: { overall, groups: search.has("groupBy") ? [group] : [] } },
     });
   });
-  await page.goto(url("table"));
+  await openView(page, "table");
   await expect(button(page, "Find a guide")).toBeVisible();
   await expect(button(page, task.title)).toBeVisible();
   expect(server.pages).toEqual([
@@ -513,7 +525,7 @@ test("Table summary discards a superseded request and clears private data on den
     });
   });
 
-  await page.goto(url("table", query));
+  await openView(page, "table", query);
   await expect(button(page, task.title)).toBeVisible();
   const summary = page.getByRole("table", { name: "Estimate summary" });
   const overall = summary.getByRole("row", { name: /^Overall/ });
@@ -588,7 +600,7 @@ test("Table summary discovers live Number fields on demand and checks the view r
       json: { data: { overall: twoEstimates, groups: [] } },
     });
   });
-  await page.goto(url("table", query));
+  await openView(page, "table", query);
   await expect(button(page, task.title)).toBeVisible();
   expect(pages).toEqual([]);
   expect(reads).toEqual([]);
@@ -630,7 +642,7 @@ test("applies on Enter, requests each filtered page, and keeps the query in the 
   page,
 }) => {
   const server = await serve(page);
-  await page.goto(url("table"));
+  await openView(page, "table");
   await expect(button(page, "Move Check baggage")).toBeVisible();
   await input(page).pressSequentially(query);
   expect(server.pages).toEqual([{ filter: null, offset: 0 }]);
@@ -681,7 +693,7 @@ test("shows the server message and selects its Unicode span in a shared invalid 
   page,
 }) => {
   await serve(page);
-  await page.goto(url("table", invalid));
+  await openView(page, "table", invalid, 400);
   await expect(page.getByRole("alert")).toHaveText(message);
   await expect(input(page)).toHaveAttribute("aria-invalid", "true");
   await expect(input(page)).toHaveValue(invalid);
@@ -699,7 +711,7 @@ test("shows the server message and selects its Unicode span in a shared invalid 
 
 test("keeps filtered Board cards editable and archives readable", async ({ page }) => {
   const server = await serve(page);
-  await page.goto(url("board", query));
+  await openView(page, "board", query);
   const card = page.getByRole("button", { name: /^Book train/ });
   await expect(card).toBeVisible();
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
