@@ -170,23 +170,9 @@ pub(crate) async fn guard_provider_writes(
         .get::<OriginalUri>()
         .map_or_else(|| request.uri().path(), |uri| uri.0.path());
     let path = path.strip_prefix("/web").unwrap_or(path);
-    let Some(path) = path.strip_prefix("/api/auth/") else {
+    let Some(target) = provider_write(path, request.method()) else {
         return Ok(next.run(request).await);
     };
-    let method = request.method();
-    let group = path
-        .strip_prefix("sharing/groups/")
-        .and_then(|path| path.split('/').next())
-        .and_then(|id| id.parse().ok());
-    if method == Method::GET
-        || method == Method::HEAD
-        || !(group.is_some()
-            || path == "sharing"
-            || path == "vault"
-            || path.starts_with("vault/") && path != "vault/open")
-    {
-        return Ok(next.run(request).await);
-    }
 
     let credential = request
         .headers()
@@ -195,7 +181,34 @@ pub(crate) async fn guard_provider_writes(
         .and_then(bearer)
         .ok_or(AuthError::Unauthorized)?;
     let principal = auth.verify(credential).await?;
-    let ids = std::iter::once(principal.user_id.as_uuid()).chain(group);
+    let ids = std::iter::once(principal.user_id.as_uuid()).chain(target);
     let _guard = encryption.gate.lock(ids, true).await?;
     Ok(next.run(request).await)
+}
+
+/// Match routes whose commits can invalidate keys, group access or an AI connection.
+fn provider_write(path: &str, method: &Method) -> Option<Option<Uuid>> {
+    if method.is_safe() {
+        return None;
+    }
+    if path == "/api/v1/account/password/finish" {
+        return Some(None);
+    }
+    if let Some(target) = path.strip_prefix("/api/admin/users/") {
+        return target.parse().ok().map(Some);
+    }
+    let path = path.strip_prefix("/api/auth/")?;
+    if let Some(group) = path.strip_prefix("sharing/groups/") {
+        return group.split('/').next()?.parse().ok().map(Some);
+    }
+    match path {
+        "sharing"
+        | "vault"
+        | "vault/rotate"
+        | "vault/server"
+        | "vault/start-over"
+        | "opaque/password/finish" => Some(None),
+        token if *method == Method::DELETE && token.starts_with("tokens/") => Some(None),
+        _ => None,
+    }
 }
