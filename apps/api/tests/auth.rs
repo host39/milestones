@@ -314,6 +314,7 @@ async fn guarded_routes(router: &Router, openapi: &Value) {
     jobs::anonymous(router, openapi).await;
     providers::anonymous(router, openapi).await;
     sealed::anonymous(router, openapi).await;
+    sealed_file_contracts(openapi);
     stream::anonymous(router, openapi).await;
 }
 
@@ -350,22 +351,34 @@ async fn file_contracts(router: &Router, openapi: &Value) {
             .replace("{taskId}", ID)
             .replace("{projectId}", ID)
             .replace("{subtaskId}", ID);
-        resources::guarded(router, openapi, &path, &format!("{path}/{ID}"), &item).await;
-        let post = &openapi["paths"][&collection]["post"];
-        assert!(post["requestBody"]["content"]["multipart/form-data"].is_object());
-        assert!(post["responses"]["201"]["headers"]["Location"].is_object());
-        assert!(post["responses"]["413"].is_object());
-        assert!(openapi["paths"][&item]["get"]["responses"]["200"]["content"]["application/octet-stream"].is_object());
+        resources::guarded_methods(router, openapi, &path, &collection, &["get"]).await;
+        resources::guarded_methods(
+            router,
+            openapi,
+            &format!("{path}/{ID}"),
+            &item,
+            &["patch", "delete"],
+        )
+        .await;
+        assert!(openapi["paths"][&collection].get("post").is_none());
+        assert!(openapi["paths"][&item].get("get").is_none());
     }
     let schemas = &openapi["components"]["schemas"];
-    assert_eq!(
-        schemas["UploadAttachment"]["properties"]["file"]["format"],
-        "binary"
-    );
+    assert!(schemas.get("UploadAttachment").is_none());
     assert_eq!(
         schemas["PatchAttachmentRequest"]["additionalProperties"],
         false
     );
+}
+
+fn sealed_file_contracts(openapi: &Value) {
+    let paths = &openapi["paths"];
+    let upload = &paths["/api/v1/sealed/spaces/{spaceId}/files"]["post"];
+    assert!(upload["requestBody"]["content"]["application/octet-stream"].is_object());
+    assert!(upload["responses"]["201"].is_object());
+    assert!(upload["responses"]["413"].is_object());
+    let download = &paths["/api/v1/sealed/files/{fileId}"]["get"];
+    assert!(download["responses"]["200"]["content"]["application/octet-stream"].is_object());
 }
 
 async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value {

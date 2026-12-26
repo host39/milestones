@@ -27,18 +27,29 @@ pub async fn guarded(
         (collection, collection_template, &["get", "post"][..]),
         (item, item_template, &["get", "patch", "delete"][..]),
     ] {
-        for method in methods {
-            assert_eq!(
-                openapi["paths"][template][method]["security"],
-                json!([{"bearerAuth":[]}])
-            );
-            let req = request(&method.to_uppercase(), path)
-                .body(Body::empty())
-                .expect("request");
-            let reply = send(router, req).await;
-            unauthorized(&reply);
-            assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
-        }
+        guarded_methods(router, openapi, path, template, methods).await;
+    }
+}
+
+pub async fn guarded_methods(
+    router: &Router,
+    openapi: &Value,
+    path: &str,
+    template: &str,
+    methods: &[&str],
+) {
+    for method in methods {
+        assert_eq!(
+            openapi["paths"][template][method]["security"],
+            json!([{"bearerAuth":[]}]),
+            "{method} {template}"
+        );
+        let req = request(&method.to_uppercase(), path)
+            .body(Body::empty())
+            .expect("request");
+        let reply = send(router, req).await;
+        unauthorized(&reply);
+        assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
     }
 }
 
