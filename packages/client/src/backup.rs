@@ -66,6 +66,24 @@ fn too_large() -> Fault {
     )
 }
 
+fn export_limit(code: &str, message: &str) -> Fault {
+    Fault::Refused(Reply::error(413, message.to_owned(), code))
+}
+
+fn invalid_export(error: PreviewError) -> Fault {
+    if error == PreviewError::Limit {
+        let (_, _, message) = error
+            .explain()
+            .expect("an archive limit has an explanation");
+        return export_limit("BACKUP_FORMAT_LIMIT", message);
+    }
+    tracing::error!(?error, "client.backup.incomplete");
+    Fault::rule(
+        "Some of your data cannot be read, so a backup would be incomplete.",
+        "BACKUP_INCOMPLETE",
+    )
+}
+
 // Check the selected rows before fetching or decrypting a single attachment.
 fn export_size(
     rows: usize,
@@ -78,15 +96,15 @@ fn export_size(
             "BACKUP_INCOMPLETE",
         ));
     }
-    let limit =
-        |message: &str| Fault::Refused(Reply::error(413, message.to_owned(), "PAYLOAD_TOO_LARGE"));
     if rows > MAX_BACKUP_ROWS {
-        return Err(limit(
+        return Err(export_limit(
+            "BACKUP_ROW_LIMIT",
             "This backup includes more than 100,000 records. Select fewer projects.",
         ));
     }
     if attachments > MAX_BACKUP_ATTACHMENTS {
-        return Err(limit(
+        return Err(export_limit(
+            "BACKUP_ATTACHMENT_LIMIT",
             "This backup includes more than 256 attachments. Export without attachments or select fewer projects.",
         ));
     }
@@ -245,17 +263,8 @@ impl<S: Server> Engine<S> {
         if archive.len() as u64 > MAX_BYTES {
             return Err(too_large());
         }
-        match merge::plan(Cursor::new(&archive[..]), self.account(), |_, _| Ok(None)) {
-            Ok(_) => {}
-            Err(error @ PreviewError::Limit) => return Err(error.into()),
-            Err(error) => {
-                tracing::error!(?error, "client.backup.incomplete");
-                return Err(Fault::rule(
-                    "Some of your data cannot be read, so a backup would be incomplete.",
-                    "BACKUP_INCOMPLETE",
-                ));
-            }
-        }
+        merge::plan(Cursor::new(&archive[..]), self.account(), |_, _| Ok(None))
+            .map_err(invalid_export)?;
         match password {
             Some(password) => protect(&archive, password),
             None => Ok(archive),
@@ -470,7 +479,11 @@ impl<S: Server> Engine<S> {
 mod tests {
     use std::iter::repeat_n;
 
-    use crate::backup::{MAX_BYTES, MAX_INPUT_BYTES, check_backup_size, export_size};
+    use milestones_backup::PreviewError;
+
+    use crate::backup::{
+        MAX_BYTES, MAX_INPUT_BYTES, check_backup_size, export_size, invalid_export,
+    };
     use crate::fault::Fault;
 
     #[test]
@@ -483,9 +496,9 @@ mod tests {
     #[test]
     fn export_checks_selected_rows_and_file_counts_before_reading_the_files() {
         assert_eq!(export_size(100_000, 256, repeat_n(1, 256)).unwrap(), 256);
-        for (rows, files, hint) in [
-            (100_001, 0, "100,000 records"),
-            (257, 257, "256 attachments"),
+        for (rows, files, code, hint) in [
+            (100_001, 0, "BACKUP_ROW_LIMIT", "100,000 records"),
+            (257, 257, "BACKUP_ATTACHMENT_LIMIT", "256 attachments"),
         ] {
             let sizes =
                 (0..files).map(|_| -> u64 { panic!("over-limit selection read file sizes") });
@@ -493,11 +506,33 @@ mod tests {
                 panic!("expected an actionable limit error");
             };
             assert_eq!(reply.status, 413);
+            assert_eq!(reply.code(), Some(code));
             assert!(String::from_utf8(reply.body).unwrap().contains(hint));
         }
         let missing = export_size(1, 1, std::iter::empty()).unwrap_err();
         assert_eq!(missing.code(), "BACKUP_INCOMPLETE");
         let too_large = export_size(2, 2, [u64::MAX, MAX_BYTES].into_iter()).unwrap_err();
         assert_eq!(too_large.code(), "BACKUP_TOO_LARGE");
+    }
+
+    #[test]
+    fn generated_archive_limits_have_a_distinct_code_and_keep_the_existing_message() {
+        let Fault::Refused(export) = invalid_export(PreviewError::Limit) else {
+            panic!("expected a generated archive limit");
+        };
+        let Fault::Refused(import) = Fault::from(PreviewError::Limit) else {
+            panic!("expected an imported archive limit");
+        };
+        assert_eq!(export.status, import.status);
+        assert_eq!(export.status, 413);
+        assert_eq!(export.code(), Some("BACKUP_FORMAT_LIMIT"));
+        assert_eq!(import.code(), Some("PAYLOAD_TOO_LARGE"));
+        let export: serde_json::Value = serde_json::from_slice(&export.body).unwrap();
+        let import: serde_json::Value = serde_json::from_slice(&import.body).unwrap();
+        assert_eq!(export["error"], import["error"]);
+        assert_eq!(
+            invalid_export(PreviewError::Data).code(),
+            "BACKUP_INCOMPLETE"
+        );
     }
 }
