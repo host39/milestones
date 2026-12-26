@@ -1,19 +1,14 @@
-//! SQLx creates a disposable database for each test on the PostgreSQL test service.
-
-mod common;
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    ActivityAction, Edit, Goal, GoalPatch, GoalRepository, GoalService, PaginationOptions,
-    Presentation, ProjectRepository,
+    ActivityAction, DomainError, DomainResult, Edit, Goal, GoalPatch, GoalRepository, GoalService,
+    PaginationOptions, Presentation, ProjectFields, ProjectHeader, ProjectRepository,
+    ProjectStatus, Record,
 };
-use milestones_database::repositories::{PgGoalRepository, PgProjectRepository};
-use sqlx::{PgPool, query, query_as};
+use milestones_device::Store;
+use milestones_device::rows::ProjectRow;
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 fn at(microseconds: i64) -> Timestamp {
     Timestamp::from_microsecond(microseconds).expect("valid fixture timestamp")
@@ -29,11 +24,11 @@ fn edit(goal: &Goal, microseconds: i64) -> Edit {
     }
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> TestResult {
-    let (owner, other_owner) = owners(&pool).await?;
-    let service = GoalService::new(Arc::new(PgGoalRepository::new(pool)));
+#[tokio::test]
+async fn round_trips_complete_goals_and_scopes_pages_by_owner() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, other_owner) = (Uuid::now_v7(), Uuid::now_v7());
+    let service = GoalService::new(Arc::new(device.clone()));
     let fields = Presentation {
         description: "Keep the whole text\nincluding line breaks.".into(),
         icon: "🌱".into(),
@@ -125,11 +120,11 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn concurrent_writers_cannot_overwrite_the_winner(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let repo = Arc::new(PgGoalRepository::new(pool));
+#[tokio::test]
+async fn concurrent_writers_cannot_overwrite_the_winner() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, _) = (Uuid::now_v7(), Uuid::now_v7());
+    let repo = Arc::new(device.clone());
     let service = GoalService::new(repo.clone());
     let goal = service
         .create(owner, None, at(0), "Start", Presentation::default(), 0)
@@ -161,67 +156,74 @@ async fn concurrent_writers_cannot_overwrite_the_winner(pool: PgPool) -> TestRes
     Ok(())
 }
 
-async fn project(
-    pool: &PgPool,
+fn project(
+    device: &Store,
     goal: &Goal,
+    id: Uuid,
     updated: i64,
+    revision: i64,
     archived: bool,
     deleted: bool,
-) -> sqlx::Result<Uuid> {
-    let id = Uuid::now_v7();
-    query(
-        "WITH new_record AS (
-           INSERT INTO records (id, owner_id, kind, created_at, updated_at, deleted_at)
-           VALUES ($1, $2, 'project', 0, $3, $4) RETURNING id, owner_id
-         )
-         INSERT INTO projects (id, owner_id, goal_id, title, archived)
-         SELECT id, owner_id, $5, 'Project', $6 FROM new_record",
-    )
-    .bind(id)
-    .bind(goal.record().owner())
-    .bind(updated)
-    .bind(deleted.then_some(updated))
-    .bind(goal.id())
-    .bind(archived)
-    .execute(pool)
-    .await?;
-    Ok(id)
+) -> DomainResult<()> {
+    let record = Record::restore(
+        goal.record().owner(),
+        id,
+        at(0),
+        at(updated),
+        revision,
+        deleted.then(|| at(updated)),
+    )?;
+    let fields = ProjectFields {
+        title: "Project".into(),
+        archived,
+        ..Default::default()
+    };
+    let row = ProjectRow {
+        header: ProjectHeader::restore(record, Some(goal.id()), fields, ProjectStatus::Open)?,
+        assistant_excluded: false,
+        samples: Default::default(),
+    };
+    let bytes = serde_json::to_vec(&row)
+        .map_err(|error| DomainError::internal("test.project.encode", error))?;
+    device.load([("project", id, Some(bytes.as_slice()))])
 }
 
-async fn link(pool: &PgPool, id: Uuid) -> sqlx::Result<(Option<Uuid>, i64, i64)> {
-    query_as(
-        "SELECT p.goal_id, r.revision, r.updated_at
-              FROM projects p JOIN records r USING (owner_id, id, kind) WHERE r.id = $1",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await
+fn link(device: &Store, id: Uuid) -> DomainResult<(Option<Uuid>, i64, i64)> {
+    let content = device.content("project", id)?.expect("seeded project");
+    let row: ProjectRow = serde_json::from_slice(&content.bytes)
+        .map_err(|error| DomainError::internal("test.project.decode", error))?;
+    Ok((
+        row.header.goal_id(),
+        row.header.record().revision(),
+        row.header.record().updated_at().as_microsecond(),
+    ))
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> TestResult {
-    let (owner, other_owner) = owners(&pool).await?;
-    let service = GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())));
+#[tokio::test]
+async fn deletion_and_detachment_commit_or_roll_back_together() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, other_owner) = (Uuid::now_v7(), Uuid::now_v7());
+    let service = GoalService::new(Arc::new(device.clone()));
     let goal = service
         .create(owner, None, at(0), "Goal", Presentation::default(), 0)
         .await?;
     let other = service
         .create(owner, None, at(0), "Other", Presentation::default(), 0)
         .await?;
-    let active = project(&pool, &goal, 1, false, false).await?;
-    let archived = project(&pool, &goal, 3, true, false).await?;
-    let deleted = project(&pool, &goal, 1, false, true).await?;
-    let unrelated = project(&pool, &other, 1, false, false).await?;
+    let [active, archived, deleted, unrelated] = std::array::from_fn(|_| Uuid::now_v7());
+    project(&device, &goal, active, 1, 1, false, false)?;
+    project(&device, &goal, archived, 3, i64::MAX, true, false)?;
+    project(&device, &goal, deleted, 1, 1, false, true)?;
+    project(&device, &other, unrelated, 1, 1, false, false)?;
 
-    // The archived project's clock is ahead. Even the eligible link must be restored.
+    // An exhausted descendant revision must restore any links already detached.
     assert_eq!(
         service.delete(edit(&goal, 2)).await.unwrap_err().code(),
         "STALE_REVISION"
     );
     assert_eq!(service.get(owner, goal.id()).await?, goal);
-    assert_eq!(link(&pool, active).await?, (Some(goal.id()), 1, 1));
-    assert_eq!(link(&pool, archived).await?, (Some(goal.id()), 1, 3));
+    assert_eq!(link(&device, active)?, (Some(goal.id()), 1, 1));
+    assert_eq!(link(&device, archived)?, (Some(goal.id()), i64::MAX, 3));
 
     assert_eq!(
         service
@@ -230,8 +232,9 @@ async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> T
             .total,
         1
     );
+    project(&device, &goal, archived, 3, 1, true, false)?;
     service.delete(edit(&goal, 4)).await?;
-    let projects = PgProjectRepository::new(pool.clone());
+    let projects = device.clone();
     for id in [active, archived] {
         let history = projects
             .activity(owner, id, PaginationOptions::default())
@@ -258,32 +261,20 @@ async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> T
     assert_eq!(history.items[0].action, ActivityAction::Created);
     assert_eq!(history.items[1].action, ActivityAction::Deleted);
     assert_eq!(history.items[1].occurred_at, at(4));
-    assert!(
-        query("UPDATE record_activity SET occurred_at = 5")
-            .execute(&pool)
-            .await
-            .is_err()
-    );
-    assert!(
-        query("DELETE FROM record_activity")
-            .execute(&pool)
-            .await
-            .is_err()
-    );
     assert_eq!(
         service.get(owner, goal.id()).await.unwrap_err().code(),
         "ENTITY_NOT_FOUND"
     );
-    let tombstone: (i64, i64, i64) =
-        query_as("SELECT revision, updated_at, deleted_at FROM records WHERE id = $1")
-            .bind(goal.id())
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(tombstone, (2, 4, 4));
-    assert_eq!(link(&pool, active).await?, (None, 2, 4));
-    assert_eq!(link(&pool, archived).await?, (None, 2, 4));
-    assert_eq!(link(&pool, deleted).await?, (Some(goal.id()), 1, 1));
-    assert_eq!(link(&pool, unrelated).await?, (Some(other.id()), 1, 1));
+    let content = device.content("goal", goal.id())?.expect("tombstone");
+    let tombstone: Goal = serde_json::from_slice(&content.bytes)
+        .map_err(|error| DomainError::internal("test.goal.decode", error))?;
+    assert_eq!(tombstone.record().revision(), 2);
+    assert_eq!(tombstone.record().updated_at(), at(4));
+    assert_eq!(tombstone.record().deleted_at(), Some(at(4)));
+    assert_eq!(link(&device, active)?, (None, 2, 4));
+    assert_eq!(link(&device, archived)?, (None, 2, 4));
+    assert_eq!(link(&device, deleted)?, (Some(goal.id()), 1, 1));
+    assert_eq!(link(&device, unrelated)?, (Some(other.id()), 1, 1));
 
     for taken in [goal.id(), active] {
         let collision = service
@@ -301,11 +292,11 @@ async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> T
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn record_activity_survives_deletion_and_rejects_rewrites(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
-    let service = GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())));
+#[tokio::test]
+async fn record_activity_survives_deletion_and_rejects_rewrites() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
+    let service = GoalService::new(Arc::new(device.clone()));
     let goal = service
         .create(owner, None, at(1), "Plant", Presentation::default(), 0)
         .await?;
@@ -352,23 +343,19 @@ async fn record_activity_survives_deletion_and_rejects_rewrites(pool: PgPool) ->
         assert_eq!(result.total, 3);
         assert_eq!(result.items.first(), items.get(offset as usize));
     }
-    assert!(
-        query("UPDATE record_activity SET occurred_at = 5")
-            .execute(&pool)
+    assert_eq!(
+        service
+            .update(
+                edit(&goal, 3),
+                GoalPatch {
+                    title: Some("Attempted rewrite".into()),
+                    ..Default::default()
+                },
+            )
             .await
-            .is_err()
-    );
-    assert!(
-        query("DELETE FROM record_activity")
-            .execute(&pool)
-            .await
-            .is_err()
-    );
-    assert!(
-        query("TRUNCATE record_activity")
-            .execute(&pool)
-            .await
-            .is_err()
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
     );
     assert_eq!(service.activity(owner, id, page).await?.items, items);
     Ok(())
