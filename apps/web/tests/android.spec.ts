@@ -710,6 +710,7 @@ test("Android signs into an OIDC-only server through the native sign-in command"
 test("Android signs in with the password worker and reads projects and tasks only over IPC", async ({
   page,
 }) => {
+  test.setTimeout(60000);
   await ready;
   const serverSetup = server.createSetup();
   const registration = client.startRegistration({ password });
@@ -728,6 +729,7 @@ test("Android signs in with the password worker and reads projects and tasks onl
   });
   let serverLoginState = "";
   let signedIn = false;
+  let finished = 0;
   let guest: { origin?: string } = {};
   let mfa = true;
   let known: string | undefined;
@@ -771,6 +773,7 @@ test("Android signs in with the password worker and reads projects and tasks onl
           server.finishLogin({ serverLoginState, finishLoginRequest: args.credentialFinalization })
             .sessionKey
         ).toBeTruthy();
+        finished++;
         if (mfa) return { code: "MFA", message: "private details" };
         signedIn = true;
         return { ...account, device: "known-device" };
@@ -796,9 +799,11 @@ test("Android signs in with the password worker and reads projects and tasks onl
   await page.getByLabel("Server URL").fill(origin);
   await connect.click();
   const login = async () => {
+    const next = finished + 1;
     await page.getByLabel("Username").fill(username);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign In" }).click();
+    await expect.poll(() => finished, { timeout: 15000 }).toBe(next);
   };
   await login();
   await expect(page.getByRole("alert")).toContainText("second step");
