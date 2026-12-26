@@ -1,7 +1,10 @@
 //! A whole edit crosses the network once, including every task and its history.
 
+use std::rc::Rc;
+
 use jiff::Timestamp;
-use milestones_client::{BackupChoice, Engine};
+use milestones_client::{BackupChoice, Engine, Payload, Reply};
+use milestones_contracts::sealed::SaveSealedRequest;
 use milestones_core::{Edit, WorkFields, WorkParent};
 use milestones_database::DbPool;
 use serde_json::{Value, json};
@@ -58,6 +61,38 @@ async fn backup(engine: &Engine<Line>) -> (u32, u32) {
     (preview.projects, preview.tasks)
 }
 
+// Allow the current-key check before the edit. Lose only the request carrying
+// the entire edit, or its answer, according to how this device's line was set up.
+async fn interrupt_write(wire: &Line, tasks: usize, edit: impl Future<Output = Reply>) {
+    let left = Rc::clone(&wire.left);
+    wire.impostor.replace(Some(Rc::new(move |call| {
+        if matches!(
+            call.path.as_str(),
+            "/api/v1/sealed/changes" | "/api/v1/sealed/restore"
+        ) {
+            assert_eq!(call.method, "POST");
+            assert_eq!(call.path, "/api/v1/sealed/restore");
+            let Payload::Json(body) = &call.payload else {
+                panic!("expected an encrypted batch");
+            };
+            let batch: SaveSealedRequest = serde_json::from_str(body).expect("sealed edit");
+            let work = batch.changes.iter().filter(|row| row.kind == "work");
+            assert_eq!(work.count(), tasks);
+            assert_eq!(left.replace(Some(0)), None, "more than one write");
+        }
+        None
+    })));
+    let lost = edit.await;
+    wire.impostor.take();
+    assert_eq!(
+        wire.left.take(),
+        Some(0),
+        "edit never sent: {:?}",
+        lost.code()
+    );
+    assert_eq!(lost.code(), Some("OFFLINE"));
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_lost_request_or_answer_never_leaves_a_partial_copy_or_deletion(pool: DbPool) {
@@ -75,15 +110,34 @@ async fn a_lost_request_or_answer_never_leaves_a_partial_copy_or_deletion(pool: 
         .await
         .expect("opens");
     first.sync().await.expect("same snapshot");
+    let reopened = async || {
+        let fresh = Engine::connect(line(&router, &user, false), me(&user), None, None)
+            .await
+            .expect("reopen without a cached snapshot");
+        let page = get(&fresh, PROJECTS).await;
+        let mut names = Vec::new();
+        for row in page["items"].as_array().expect("projects") {
+            let id = row["id"].as_str().expect("project ID");
+            let tasks = format!("{PROJECTS}/{id}/tasks");
+            assert_eq!(get(&fresh, &tasks).await["total"], 1_200);
+            names.push(row["title"].as_str().expect("title").to_owned());
+        }
+        assert_eq!(fresh.problems().await, []);
+        names.sort_unstable();
+        names
+    };
     let copy = format!("{path}/copy");
     let body = json!({"title":"Copy","includeTasks":true});
     for (device, wire, expected) in [(&first, &before, (1, 1_200)), (&second, &after, (2, 2_400))] {
-        wire.left.set(Some(0));
-        let lost = try_ask(device, "POST", &copy, "", body.clone()).await;
-        wire.left.set(None);
-        assert_eq!(lost.code(), Some("OFFLINE"));
+        interrupt_write(
+            wire,
+            1_200,
+            try_ask(device, "POST", &copy, "", body.clone()),
+        )
+        .await;
         assert_eq!(backup(&first).await, expected);
     }
+    assert_eq!(reopened().await, ["Copy", "Plants"]);
     add_tasks(&first, owner, id, 1).await;
     let refused = try_ask(&first, "POST", &copy, "", body).await;
     assert_eq!(refused.code(), Some("COPY_LIMIT"));
@@ -91,12 +145,15 @@ async fn a_lost_request_or_answer_never_leaves_a_partial_copy_or_deletion(pool: 
     second.sync().await.expect("same snapshot");
     let tag = data(&get(&first, &path).await, "revision").to_owned();
     for (device, wire, expected) in [(&first, &before, (2, 2_401)), (&second, &after, (1, 1_200))] {
-        wire.left.set(Some(0));
-        let lost = try_ask(device, "DELETE", &path, &tag, Value::Null).await;
-        wire.left.set(None);
-        assert_eq!(lost.code(), Some("OFFLINE"));
+        interrupt_write(
+            wire,
+            1_201,
+            try_ask(device, "DELETE", &path, &tag, Value::Null),
+        )
+        .await;
         assert_eq!(backup(&first).await, expected);
     }
+    assert_eq!(reopened().await, ["Copy"]);
 }
 
 #[sqlx::test(migrations = false)]
