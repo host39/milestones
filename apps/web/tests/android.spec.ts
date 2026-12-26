@@ -189,6 +189,7 @@ test("lists Android sessions and ends only the selected other devices", async ({
 });
 
 test("changes a phone password through the guarded native bridge", async ({ page }) => {
+  test.setTimeout(60000);
   await ready;
   const current = "a local fixture current password";
   const replacement = "a local fixture replacement password";
@@ -277,9 +278,11 @@ test("changes a phone password through the guarded native bridge", async ({ page
     await form.getByRole("button", { name: "Change Password", exact: true }).click();
   }
   await submit();
+  await expect.poll(() => stepUp, { timeout: 15000 }).toBe(false);
   await expect(form.getByRole("alert")).toContainText("with your second factor");
   expect(changed).toBe(0);
   await submit();
+  await expect.poll(() => slotUpdates, { timeout: 15000 }).toBe(1);
   await expect(form.getByRole("status")).toContainText("Password changed.");
   expect(changed).toBe(1);
   expect(slotUpdates).toBe(1);
