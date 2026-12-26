@@ -214,15 +214,15 @@ impl<S: Server> Engine<S> {
     pub(crate) async fn start_up(&self) -> Result<(), Fault> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
-        state.reseal(&self.api(), &self.store).await?;
-        let upkeep = self.upkeep(&mut state).await;
-        match upkeep {
+        match self.upkeep(&mut state).await {
             Err(fault) if fault.is_refusal() => {
                 tracing::warn!(code = fault.code(), "client.upkeep.refused");
-                self.update(&mut state).await
+                self.update(&mut state).await?;
             }
-            result => result.map(drop),
+            result => result?,
         }
+        state.reseal(&self.api(), &self.store).await?;
+        self.server.remember(&state.seen()).await
     }
 
     /// Runs scheduled iterations and progress sampling through the same encrypted write path.

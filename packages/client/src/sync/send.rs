@@ -2,10 +2,10 @@
 
 use std::collections::HashSet;
 
-use milestones_contracts::RoleDto;
 use milestones_contracts::sealed::{
     ArchiveOperationDto, BackupTransferDto, EnvelopeDto, SaveSealedRequest, SealedChangeDto,
 };
+use milestones_contracts::{ErrorResponse, RoleDto};
 use milestones_core::DomainResult;
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
 use milestones_device::Store;
@@ -66,6 +66,19 @@ pub(super) struct Outgoing {
     pub(super) space: Uuid,
     pub(super) key: RecordKey,
     pub(super) keep: bool,
+}
+
+fn blocked_reseal(fault: &Fault) -> bool {
+    let Fault::Refused(reply) = fault else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<ErrorResponse>(&reply.body) else {
+        return false;
+    };
+    matches!(
+        (reply.status, body.code.as_deref(), body.field.as_deref()),
+        (422, Some("FILE_MISSING"), _) | (400, Some("VALIDATION_ERROR"), Some("sealed"))
+    )
 }
 
 impl State {
@@ -472,11 +485,48 @@ impl State {
                     }),
             );
         }
-        self.send_all(api, store, &old, Upload::Maintenance).await?;
+        if let Err(fault) = self.send_all(api, store, &old, Upload::Maintenance).await {
+            if !blocked_reseal(&fault) {
+                return Err(fault);
+            }
+            // Records and older keys stay available for repair. Pull acknowledged batches again
+            // on the next sync rather than treating a partial rotation as complete.
+            self.distrust(&fault);
+            self.note_unfinished();
+            tracing::warn!(code = fault.code(), "client.key.renewal_pending");
+            return Ok(());
+        }
         if self.spaces.contains_key(&self.account) && !self.has_unreadable() {
             self.ring.retire();
             self.settled = Some(current);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::Reply;
+
+    #[test]
+    fn reseal_defers_only_definitive_record_refusals() {
+        for (status, code, field, deferred) in [
+            (422, "FILE_MISSING", None, true),
+            (400, "VALIDATION_ERROR", Some("sealed"), true),
+            (400, "VALIDATION_ERROR", Some("kid"), false),
+            (401, "UNAUTHORIZED", None, false),
+            (403, "FORBIDDEN", None, false),
+            (409, "SEALED_HISTORY_CHANGED", None, false),
+            (409, "ENCRYPTION_ROLLBACK", None, false),
+            (503, "TEMPORARILY_UNAVAILABLE", None, false),
+        ] {
+            let reply = Reply::json(
+                status,
+                &serde_json::json!({"error":"test refusal", "code":code, "field":field}),
+            );
+            assert_eq!(blocked_reseal(&Fault::Refused(reply)), deferred, "{code}");
+        }
+        assert!(!blocked_reseal(&Fault::Offline));
     }
 }
