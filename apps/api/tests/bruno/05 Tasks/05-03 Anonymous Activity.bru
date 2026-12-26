@@ -15,15 +15,13 @@ headers {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.headers["cache-control"]: eq private, no-store
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-anonymous-task-activity
 }
 
 docs {
   **Endpoint:** GET /api/v1/projects/{projectId}/tasks/{taskId}/activity
 
-  **This test verifies:** Reading task history requires authentication.
+  **This test verifies:** The API does not expose this retired route.
 }
