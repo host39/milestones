@@ -676,7 +676,20 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             routes += 1;
         }
     }
-    assert_eq!(routes, 19);
+    assert_eq!(routes, 18);
+    for (method, path) in [
+        ("GET", SEALED),
+        ("GET", "/api/v1/sealed/plain"),
+        ("POST", "/api/v1/sealed/enable"),
+        ("POST", "/api/v1/sealed/disable"),
+    ] {
+        assert!(
+            !paths.contains_key(path),
+            "retired route is documented: {path}"
+        );
+        let request = request(method, path).body(Body::empty()).unwrap();
+        assert_eq!(send(router, request).await.status, StatusCode::NOT_FOUND);
+    }
 }
 
 #[sqlx::test(migrations = false)]
