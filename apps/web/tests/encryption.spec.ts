@@ -220,6 +220,81 @@ async function closeSettings(page: Page) {
   await page.getByRole("button", { name: "Close Settings" }).click();
 }
 
+for (const hasSavedMethod of [false, true]) {
+  test(`a browser handles a lost server key ${hasSavedMethod ? "with a saved passphrase" : "without another method"}`, async ({
+    page,
+    browser,
+  }) => {
+    const server = await encryption(page);
+    await page.goto("/");
+    await expect(menu(page)).toBeVisible({ timeout: 15000 });
+    if (hasSavedMethod) {
+      const { dialog } = await makePrivate(page);
+      await dialog.getByLabel("The server can open my data").click();
+      await expect(dialog.getByLabel("The server can open my data")).toBeChecked();
+      expect(server.vault?.slots.map(({ kind }) => kind).sort()).toEqual([
+        "passphrase",
+        "recovery_key",
+        "server",
+      ]);
+    }
+    const second = await browser.newContext({ serviceWorkers: "block" });
+    try {
+      const other = await second.newPage();
+      await encryption(other, server);
+      const at = "2026-03-25T00:00:00.000Z";
+      await other.route("**/web/api/auth/vault", (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const header = server.vault;
+        expect(header).toBeDefined();
+        return route.fulfill({
+          json: {
+            data: {
+              ...header,
+              createdAt: at,
+              updatedAt: at,
+              slots: header?.slots.map((slot) => ({
+                ...slot,
+                stale: slot.kind === "server",
+                createdAt: at,
+                updatedAt: at,
+              })),
+            },
+          },
+        });
+      });
+      await other.route("**/web/api/auth/vault/open", (route) =>
+        route.fulfill({
+          status: 409,
+          json: { error: "The server lost its vault key.", code: "SERVER_KEY_LOST" },
+        })
+      );
+      const denied = other.waitForResponse(
+        (response) =>
+          response.url().endsWith("/web/api/auth/vault/open") && response.status() === 409
+      );
+      await other.goto("/");
+      await denied;
+      await expect(other.getByText(/The server lost its vault key/)).toBeVisible();
+      await expect(menu(other)).toHaveCount(0);
+      if (!hasSavedMethod) {
+        await expect(other.getByRole("alert")).toContainText("ask your administrator");
+        await expect(other.getByRole("button", { name: "Unlock", exact: true })).toHaveCount(0);
+        return;
+      }
+      await other.getByLabel("Passphrase", { exact: true }).fill(passphrase);
+      await Promise.all([
+        sealedSpaces(other),
+        other.getByRole("button", { name: "Unlock", exact: true }).click(),
+      ]);
+      await expect(menu(other)).toBeVisible({ timeout: 15000 });
+      expect(server.sent.some((body) => body.includes(passphrase))).toBe(false);
+    } finally {
+      await second.close();
+    }
+  });
+}
+
 test("a private account shows nothing on another browser until unlocked", async ({
   page,
   browser,
