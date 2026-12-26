@@ -13,6 +13,7 @@ const record = {
   createdAt: "2026-03-25T00:00:00Z",
   updatedAt: "2026-03-25T00:00:00Z",
 };
+export const signedInOwner = "01994860-38b2-7123-8316-78234be12230";
 export const project: ProjectDto = {
   ...record,
   id: "01994860-38b2-7123-8316-78234be12232",
@@ -105,7 +106,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
       json: {
         data: {
           ...record,
-          id: "01994860-38b2-7123-8316-78234be12230",
+          id: signedInOwner,
           username: "casey",
           displayName: "Casey Chen",
           role: "administrator",
