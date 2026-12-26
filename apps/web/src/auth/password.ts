@@ -51,7 +51,7 @@ export function openWorker() {
           ({ exportKey, sessionKey } = data);
           resolve(data.value);
         } else if (data.kind === "invalid")
-          reject(new AuthError(401, messages.errors.INVALID_CREDENTIALS));
+          reject(new AuthError(401, messages.errors.INVALID_CREDENTIALS, "INVALID_CREDENTIALS"));
         else reject(new Error());
       };
       worker.postMessage(command);
