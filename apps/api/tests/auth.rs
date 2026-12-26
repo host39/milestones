@@ -138,7 +138,7 @@ fn app_with_storage(
     .merge(probe)
 }
 
-struct Reply {
+pub(crate) struct Reply {
     status: StatusCode,
     headers: HeaderMap,
     body: Value,
