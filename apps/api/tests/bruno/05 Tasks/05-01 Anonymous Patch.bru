@@ -19,14 +19,13 @@ body:json {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-anonymous-task-patch
 }
 
 docs {
   **Endpoint:** PATCH /api/v1/projects/{projectId}/tasks/{taskId}
 
-  **This test verifies:** Authentication runs before revision and body validation.
+  **This test verifies:** The API does not expose this retired route.
 }

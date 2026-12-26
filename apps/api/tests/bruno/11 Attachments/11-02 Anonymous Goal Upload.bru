@@ -15,15 +15,13 @@ headers {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.headers["cache-control"]: eq private, no-store
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-anonymous-goal-upload
 }
 
 docs {
   **Endpoint:** POST /api/v1/goals/{goalId}/attachments
 
-  **This test verifies:** Authentication runs before multipart parsing and storage access.
+  **This test verifies:** The API does not expose this retired route.
 }
