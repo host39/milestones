@@ -23,7 +23,7 @@ The debug APK for arm64 devices is under `apps/apk/gen/android/app/build/outputs
 
 ## Verify on a Physical Android Phone
 
-This checklist is for a manual run. The Android workflow builds the debug APK and runs the Java reader tests. Physical phone verification is still pending.
+This checklist is for a manual run. The Android workflow builds the debug APK. Physical phone verification is still pending.
 
 1. Follow the [deployment steps](../../docs/deployment-container.md#first-start) with disposable PostgreSQL and attachment volumes. Use a test server with an HTTPS certificate the phone trusts. Create the first administrator in the browser, then prepare a test account that signs in with a password.
 2. Connect an arm64 phone and run `adb install -r <path-to-debug.apk>`. Open Milestones, enter the server’s HTTPS origin, and sign in to the test account. The default opens the account without an encryption prompt. Use **New** to create a goal, a project, and a task. Open the same account in the browser and confirm all three appear.
