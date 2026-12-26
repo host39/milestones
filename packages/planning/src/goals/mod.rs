@@ -10,18 +10,22 @@ use milestones_core::{DomainError, Goal, GoalFilter, GoalPatch, Presentation};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::Deserialize;
 use utoipa::IntoParams;
-use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
 
 use crate::OWNER_HEADER;
-use crate::Planning;
 use crate::access::CanView;
 use crate::input::{IfMatch, Page, ResourceId};
+use crate::{Planning, text_body_limit};
 
 pub fn router() -> OpenApiRouter<Planning> {
+    // Both description and icon have the common planning text limit.
+    let limit = text_body_limit(2);
     OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(list))
+        .routes(routes!(create).map(|method| method.route_layer(limit)))
+        .routes(routes!(get, delete))
+        .routes(routes!(patch).map(|method| method.route_layer(limit)))
 }
 
 pub(super) fn dto(goal: &Goal) -> GoalDto {
