@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 use milestones_core::domains::taskies::{
     Accepted, Fields, Kind, MAX_PULL, PullPage, PullRecord, Rejected, SyncPage, TaskiesFeed, cursor,
 };
-use milestones_core::{
-    AppLink, DomainError, DomainResult, LabelScope, LinkApp, Record, TaskStatus, stale,
-};
+use milestones_core::{AppLink, DomainResult, LabelScope, LinkApp, Record, TaskStatus, stale};
 use uuid::Uuid;
 
 use crate::store::{Data, Store, is_live};

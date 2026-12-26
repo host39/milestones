@@ -61,6 +61,76 @@ fn changes(old: &WorkHeader, new: &WorkHeader) -> Vec<&'static str> {
 }
 
 impl Data {
+    pub(crate) fn create_work(
+        &mut self,
+        parent: WorkParent,
+        parent_edit: Edit,
+        item: &WorkHeader,
+        links: Option<AppLinks>,
+    ) -> DomainResult<()> {
+        validate_create(parent_edit.owner, item.record(), "work item")?;
+        if parent_edit.id != parent.id() {
+            return Err(stale());
+        }
+        if item.record().created_at() != parent_edit.at {
+            return Err(DomainError::validation(
+                "New work must start at the parent edit time.",
+            ));
+        }
+        if matches!(parent, WorkParent::Task { .. }) && item.status() != TaskStatus::Todo {
+            return Err(DomainError::validation("New subtasks must start in Todo."));
+        }
+        parent.advance(*self.parent(parent_edit.owner, parent)?, parent_edit)?;
+        self.require_new_id(item.id())?;
+        self.work.set(item.id(), WorkRow::new(parent, item.clone()));
+        let project = parent.project_id();
+        let concerned = Concerned {
+            mentioned: self.mentioned(parent_edit.owner, project, description(item), ""),
+            ..Concerned::default()
+        };
+        let mut fields = vec![
+            "title",
+            "description",
+            "status",
+            "priority",
+            "estimate",
+            "trackedMinutes",
+            "order",
+            "start",
+            "end",
+        ];
+        if let Some(links) = links {
+            self.replace_links(item.id(), links);
+            fields.push("links");
+        }
+        self.log_concerning(item.record(), parent_edit.actor, &fields, concerned);
+        self.advance_parent(parent, parent_edit)
+    }
+
+    pub(crate) fn change_link(
+        &mut self,
+        parent: WorkParent,
+        edit: Edit,
+        change: LinkChange,
+    ) -> DomainResult<i64> {
+        self.parent(edit.owner, parent)?;
+        let row = self
+            .work_in(edit.owner, parent, edit.id)
+            .ok_or_else(|| not_found(edit.id))?;
+        let current = *row.record();
+        let (record, links) = self.links_of(row).clone().apply(current, edit, change)?;
+        if record.revision() == current.revision() {
+            return Ok(record.revision());
+        }
+        if let Some(row) = self.work.edit(edit.id) {
+            row.item = with_record(&row.item, record)?;
+            row.links = AppLinks::default();
+        }
+        self.replace_links(edit.id, links);
+        self.log(&record, edit.actor, &["links"]);
+        Ok(record.revision())
+    }
+
     pub fn links_of<'a>(&'a self, row: &'a WorkRow) -> &'a AppLinks {
         self.work_links
             .get(row.id())
@@ -402,45 +472,7 @@ impl WorkRepository for Store {
         parent_edit: Edit,
         item: &WorkHeader,
     ) -> DomainResult<()> {
-        validate_create(parent_edit.owner, item.record(), "work item")?;
-        if parent_edit.id != parent.id() {
-            return Err(stale());
-        }
-        if item.record().created_at() != parent_edit.at {
-            return Err(DomainError::validation(
-                "New work must start at the parent edit time.",
-            ));
-        }
-        if matches!(parent, WorkParent::Task { .. }) && item.status() != TaskStatus::Todo {
-            return Err(DomainError::validation("New subtasks must start in Todo."));
-        }
-        self.write(|data| {
-            parent.advance(*data.parent(parent_edit.owner, parent)?, parent_edit)?;
-            data.require_new_id(item.id())?;
-            data.work.set(item.id(), WorkRow::new(parent, item.clone()));
-            let project = parent.project_id();
-            let concerned = Concerned {
-                mentioned: data.mentioned(parent_edit.owner, project, description(item), ""),
-                ..Concerned::default()
-            };
-            data.log_concerning(
-                item.record(),
-                parent_edit.actor,
-                &[
-                    "title",
-                    "description",
-                    "status",
-                    "priority",
-                    "estimate",
-                    "trackedMinutes",
-                    "order",
-                    "start",
-                    "end",
-                ],
-                concerned,
-            );
-            data.advance_parent(parent, parent_edit)
-        })
+        self.write(|data| data.create_work(parent, parent_edit, item, None))
     }
 
     async fn get(
@@ -485,24 +517,7 @@ impl WorkRepository for Store {
         edit: Edit,
         change: LinkChange,
     ) -> DomainResult<i64> {
-        self.write(|data| {
-            data.parent(edit.owner, parent)?;
-            let row = data
-                .work_in(edit.owner, parent, edit.id)
-                .ok_or_else(|| not_found(edit.id))?;
-            let current = *row.record();
-            let (record, links) = data.links_of(row).clone().apply(current, edit, change)?;
-            if record.revision() == current.revision() {
-                return Ok(record.revision());
-            }
-            if let Some(row) = data.work.edit(edit.id) {
-                row.item = with_record(&row.item, record)?;
-                row.links = AppLinks::default();
-            }
-            data.replace_links(edit.id, links);
-            data.log(&record, edit.actor, &["links"]);
-            Ok(record.revision())
-        })
+        self.write(|data| data.change_link(parent, edit, change))
     }
 
     async fn activity(
