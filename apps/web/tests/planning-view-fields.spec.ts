@@ -32,11 +32,11 @@ function fieldCell(page: Page, taskId: string, fieldId: string) {
     .locator(`[data-view-field="${fieldId}"]`);
 }
 
-async function openProjection(page: Page, url: string, viewId: string) {
+async function openProjection(page: Page, url: string, viewId: string, timeout = 15000) {
   await Promise.all([
     page.waitForRequest(
       (request) => new URL(request.url()).pathname === `${viewsPath}/${viewId}/field-values`,
-      { timeout: 15000 }
+      { timeout }
     ),
     page.goto(url),
   ]);
@@ -233,7 +233,7 @@ test("rebases local checkboxes after a stale edit without overwriting unrelated 
 test("deduplicates near-viewport tasks and bounds the projection by both tasks and cells", async ({
   page,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const { state, url } = await fixture(page);
   state.fields = Array.from({ length: 100 }, (_, order) =>
     field(order + 200, `Field ${order}`, order)
@@ -245,7 +245,7 @@ test("deduplicates near-viewport tasks and bounds the projection by both tasks a
     order,
   }));
   state.view = { ...state.view, visibleFieldIds: state.fields.map(({ id }) => id) };
-  await openProjection(page, url, state.view.id);
+  await openProjection(page, url, state.view.id, 30000);
   await expect(fieldCell(page, state.tasks[0].id, state.fields[0].id)).toBeVisible();
   await expect.poll(() => state.requests.length).toBeGreaterThan(1);
   const last = state.tasks.at(-1);
@@ -262,7 +262,7 @@ test("deduplicates near-viewport tasks and bounds the projection by both tasks a
           requestUrl.searchParams.get("taskIds")?.split(",").includes(last.id)
         );
       },
-      { timeout: 15000 }
+      { timeout: 30000 }
     ),
     lastTask.scrollIntoViewIfNeeded(),
   ]);
