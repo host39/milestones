@@ -161,8 +161,8 @@ final class Encryption {
         return engine.newRecoveryKey();
     }
 
-    void onlyMyDevices(Session session, String key) throws Exception {
-        unlocked(session).onlyMyDevices(key);
+    void onlyMyDevices(Session session, String key, String passphrase) throws Exception {
+        unlocked(session).onlyMyDevices(key, passphrase);
         stay(session, true);
     }
 

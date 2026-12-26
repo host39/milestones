@@ -50,7 +50,7 @@ import {
 } from "@web/assistant/api";
 import { AuthError } from "@web/auth/api";
 import { deviceToken, keepDevice } from "@web/auth/device";
-import { messages } from "@web/auth/messages";
+import { messages, withPasswordRecovery } from "@web/auth/messages";
 import { openWorker, type PasswordTransport } from "@web/auth/password";
 import type { KeyAccess } from "@web/encryption/people";
 import { explanationOf, type TypedKind } from "@web/encryption/ways";
@@ -138,6 +138,7 @@ const guest = z.strictObject({
   origin: z.string().optional(),
   localOnly: z.boolean().optional(),
   password: z.boolean().optional(),
+  passwordRecovery: z.boolean().optional(),
   oidc: z.string().optional(),
   loginUnavailable: z.boolean().optional(),
 });
@@ -407,10 +408,9 @@ export async function recoveryKey({ origin, owner }: Account) {
 
 export async function changeAccess(
   { origin, owner }: Account,
-  access: "server" | "only_my_devices",
-  key?: string
+  change: { access: "server" } | { access: "only_my_devices"; key: string; passphrase: string }
 ) {
-  return account.parse(await invoke("plugin:reader|vault_access", { origin, owner, access, key }));
+  return account.parse(await invoke("plugin:reader|vault_access", { origin, owner, ...change }));
 }
 
 export async function repairServerKey({ origin, owner }: Account) {
@@ -1095,8 +1095,12 @@ export function needsSession(error: unknown) {
   return ["DENIED", "LOCKED", "STALE", "STORAGE"].includes(code(error) ?? "");
 }
 
-export function message(error: unknown) {
-  if (error instanceof AuthError) return error.message;
+export function message(error: unknown, passwordRecovery = false) {
+  if (error instanceof AuthError)
+    return withPasswordRecovery(
+      error.message,
+      error.code === "INVALID_CREDENTIALS" && passwordRecovery
+    );
   switch (code(error)) {
     case "ORIGIN":
       return "Use an HTTPS server address without a path, query or sign-in details.";
@@ -1113,11 +1117,11 @@ export function message(error: unknown) {
     case "MFA":
       return "This account needs a second step. Sign in on the web.";
     case "CREDENTIALS":
-      return messages.errors.INVALID_CREDENTIALS;
+      return withPasswordRecovery(messages.errors.INVALID_CREDENTIALS, passwordRecovery);
     case "RATE":
       return messages.errors.RATE_LIMITED;
     case "ACCOUNT_LOCKED":
-      return "Sign in on a known device, reset your password, or ask your administrator.";
+      return withPasswordRecovery(messages.errors.ACCOUNT_LOCKED, passwordRecovery);
     case "DENIED":
       return "Your session ended. Sign in again.";
     default:

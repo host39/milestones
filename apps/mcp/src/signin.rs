@@ -30,12 +30,10 @@ pub async fn sign_in(
     password: &str,
     device: Option<&str>,
 ) -> Result<SignedIn> {
-    let wrong = |_| {
-        Error::refused(
-            "Check the username and password. If this is a new device, try a device you have signed in on, reset your password by mail, or ask your administrator.",
-        )
+    let (login, request) = match Login::start(password) {
+        Ok(draft) => draft,
+        Err(_) => return Err(password_failure(http).await),
     };
-    let (login, request) = Login::start(password).map_err(wrong)?;
     let body = json!({
         "username": username,
         "credentialRequest": encode(&request),
@@ -46,7 +44,10 @@ pub async fn sign_in(
         .await?;
     let started = &started["data"];
     let response = decode(text(&started["credentialResponse"])?).ok_or(Error::Answer)?;
-    let finished = login.finish(password, &response).map_err(wrong)?;
+    let finished = match login.finish(password, &response) {
+        Ok(finished) => finished,
+        Err(_) => return Err(password_failure(http).await),
+    };
     let body = json!({
         "login": text(&started["login"])?,
         "credentialFinalization": encode(&finished.finalization),
@@ -73,6 +74,20 @@ pub async fn sign_in(
         export_key: finished.export_key,
         device: session["device"].as_str().map(str::to_owned),
     })
+}
+
+async fn password_failure(http: &Http) -> Error {
+    let mut message = String::from(
+        "Check the username and password. If this is a new device, try a device you have signed in on or ask your administrator.",
+    );
+    if http
+        .json("GET", "/api/auth/setup", &Value::Null)
+        .await
+        .is_ok_and(|(_, response)| response["data"]["passwordRecovery"].as_bool() == Some(true))
+    {
+        message.push_str(" This server also offers password recovery by email.");
+    }
+    Error::refused(message)
 }
 
 /// The vault of the signed-in account.

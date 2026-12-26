@@ -4,9 +4,9 @@ import {
   opaqueRegisterStartRequestSchema,
   type SetupStatusResponse,
 } from "@rsauth/contracts";
-import { explain } from "@web/auth/api";
+import { AuthError, explain } from "@web/auth/api";
 import { ForwardSignIn } from "@web/auth/forward-sign-in";
-import { messages } from "@web/auth/messages";
+import { messages, withPasswordRecovery } from "@web/auth/messages";
 import { oidcStart } from "@web/auth/oidc-paths";
 import { authenticate, type Challenge } from "@web/auth/password";
 import { Verification } from "@web/auth/verification";
@@ -114,7 +114,12 @@ function PasswordSignIn({ setup, onSignedIn, alternative }: Props & { alternativ
       else if (mounted.current) setChallenge(pending);
       else pending.close();
     } catch (caught) {
-      setError(explain(caught));
+      const error = explain(caught);
+      const passwordDenied =
+        !register &&
+        caught instanceof AuthError &&
+        (caught.code === "INVALID_CREDENTIALS" || caught.code === "ACCOUNT_LOCKED");
+      setError(withPasswordRecovery(error, passwordDenied && setup.passwordRecovery));
     } finally {
       setBusy(false);
     }

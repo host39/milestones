@@ -27,7 +27,8 @@ export const sessionBody = detailsResponseSchema(
 export class AuthError extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    readonly code?: string
   ) {
     super(message);
   }
@@ -50,7 +51,11 @@ async function checked(response: Response) {
         ? messages.errors[code as keyof typeof messages.errors]
         : messages.failure;
     const wait = data && retryAfterSecs(data);
-    throw new AuthError(response.status, wait ? `${message} ${messages.retryIn(wait)}` : message);
+    throw new AuthError(
+      response.status,
+      wait ? `${message} ${messages.retryIn(wait)}` : message,
+      code
+    );
   }
   return response;
 }

@@ -40,6 +40,7 @@ import {
   type ComponentProps,
   type ReactElement,
   type ReactNode,
+  type SubmitEvent,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -482,6 +483,30 @@ function VaultAccess({ account }: { account: Account }) {
     }
   }
 
+  function makePrivate(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!newKey || !saved) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const passphrase = String(fields.get("passphrase"));
+    if (passphrase !== fields.get("confirmPassphrase")) {
+      setNotice("The passphrases don’t match.");
+      return;
+    }
+    if ([...passphrase.normalize("NFC")].length < 12 || passphrase.trim() === newKey) {
+      setNotice("Use a different passphrase of at least 12 characters.");
+      return;
+    }
+    form.reset();
+    setSaved(false);
+    void run(async () => {
+      setCurrent(
+        await changeAccess(current, { access: "only_my_devices", key: newKey, passphrase })
+      );
+      setNewKey(undefined);
+    });
+  }
+
   return (
     <fieldset disabled={busy}>
       <legend>Who Can Open My Data</legend>
@@ -524,9 +549,9 @@ function VaultAccess({ account }: { account: Account }) {
         </>
       )}
       {newKey && (
-        <>
+        <form method="post" onSubmit={makePrivate}>
           <p>
-            Save this recovery key before changing access. You will need it on your other devices.
+            Keep the recovery key and passphrase separately. You can use either to unlock your data.
           </p>
           <output>{newKey}</output>
           <label className="check-row">
@@ -537,23 +562,33 @@ function VaultAccess({ account }: { account: Account }) {
             />
             I saved my recovery key
           </label>
+          <label>
+            Passphrase
+            <input
+              name="passphrase"
+              type="password"
+              autoComplete="new-password"
+              maxLength={1024}
+              required
+            />
+          </label>
+          <label>
+            Confirm Passphrase
+            <input
+              name="confirmPassphrase"
+              type="password"
+              autoComplete="new-password"
+              maxLength={1024}
+              required
+            />
+          </label>
           <button type="button" className="control" onClick={() => setNewKey(undefined)}>
             Cancel
           </button>
-          <button
-            type="button"
-            className="control"
-            disabled={!saved}
-            onClick={() =>
-              void run(async () => {
-                setCurrent(await changeAccess(current, "only_my_devices", newKey));
-                setNewKey(undefined);
-              })
-            }
-          >
+          <button type="submit" className="control" disabled={!saved}>
             Allow Only My Devices
           </button>
-        </>
+        </form>
       )}
       {encryption.access === "only_my_devices" && !reopen && (
         <button type="button" className="control" onClick={() => setReopen(true)}>
@@ -571,7 +606,7 @@ function VaultAccess({ account }: { account: Account }) {
             className="control"
             onClick={() =>
               void run(async () => {
-                setCurrent(await changeAccess(current, "server"));
+                setCurrent(await changeAccess(current, { access: "server" }));
                 setReopen(false);
               })
             }
