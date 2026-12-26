@@ -150,3 +150,48 @@ fn memory() -> Option<(u64, u64)> {
     };
     Some((read("VmRSS:")?, read("VmHWM:")?))
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn provider_key_changes_and_record_writes_exclude_each_other(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    use milestones_database::repositories::KeyWrites;
+
+    migrate::prepare(&pool, true).await?;
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), false).await;
+    let app = app(pool.clone(), &auth);
+    let account = register(&app, "root", Some(setup.expose())).await;
+    let device = Engine::connect(line(&app, &account, false), me(&account), None, None).await?;
+    let client = Client {
+        router: &app,
+        token: data(&account, "token"),
+    };
+    let gate = KeyWrites::new(&pool);
+    let writing = gate.lock([device.account()], false).await?;
+    let held = client
+        .write("POST", "/api/auth/vault/start-over", None, json!({}))
+        .await;
+    assert_eq!(held.body["code"], "ENCRYPTION_BUSY");
+    drop(writing);
+    let invalid = client
+        .write("POST", "/api/auth/vault/start-over", None, json!({}))
+        .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST, "{}", invalid.body);
+
+    let changing = gate.lock([device.account()], true).await?;
+    let refused = projects(&device, 0, 1)
+        .await
+        .expect_err("vault change excludes record writes");
+    assert_eq!(
+        refused
+            .downcast_ref::<milestones_client::Fault>()
+            .expect("write failure")
+            .code(),
+        "ENCRYPTION_BUSY"
+    );
+    drop(changing);
+    projects(&device, 0, 1).await?;
+    Ok(())
+}
