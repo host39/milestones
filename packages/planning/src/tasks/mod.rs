@@ -14,20 +14,23 @@ use milestones_core::{
     Access, DomainError, Estimate, Priority, Role, TaskStatus, WorkHeader, WorkParent,
 };
 use milestones_middleware::{Caller, HttpError, JsonBody};
-use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use crate::Planning;
 use crate::access::{CanEdit, CanView};
 use crate::input::{Filters, IfMatch, Page, ProjectId, ResourceId, TaskIds};
 pub(crate) use crate::tasks::input::status;
 use crate::tasks::input::{changes, fields};
+use crate::{Planning, text_body_limit};
 
 pub fn router() -> OpenApiRouter<Planning> {
+    let limit = text_body_limit(1);
     OpenApiRouter::new()
-        .routes(routes!(list, create, patch_tasks))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(list, patch_tasks))
+        .routes(routes!(create).map(|method| method.route_layer(limit)))
+        .routes(routes!(get, delete))
+        .routes(routes!(patch).map(|method| method.route_layer(limit)))
         .routes(routes!(lookup))
         .routes(routes!(relocate))
         .merge(subtasks::router())
