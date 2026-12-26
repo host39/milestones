@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::data;
-use crate::encrypted::{ask, code, create, line, me, start, titles};
+use crate::encrypted::{PROJECTS, ask, code, create, get, line, me, start, titles, try_ask};
 use crate::resources::raw_sessions_with_storage;
 
 const GOALS: &str = "/api/v1/goals";
@@ -163,5 +163,123 @@ async fn backup_transfer_reassigns_only_taken_ids_and_rechecks_at_commit(
             .transfer_token
             .is_none()
     );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_former_viewer_can_transfer_a_supplied_protected_backup_without_claiming_the_original(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    let (router, user, admin) = raw_sessions_with_storage(pool, None).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (viewer, _) = start(&line(&router, &admin, false), &admin).await;
+    let existing = create(&viewer, GOALS, json!({"title":"Personal"})).await;
+    let project = create(&owner, PROJECTS, json!({"title":"Garden"})).await;
+    let path = format!("{PROJECTS}/{project}");
+    let tasks = format!("{path}/tasks");
+    let task = ask(&owner, "POST", &tasks, "1", json!({"title":"Plant"})).await;
+    let original = data(&task, "id");
+    let work = format!("{tasks}/{original}");
+    // An external ID can look exactly like a colliding local ID.
+    let link = json!({"app":"taskies","server":"https://taskies.example","id":original});
+    ask(&owner, "POST", &format!("{work}/links"), "1", link.clone()).await;
+
+    let share = async || {
+        ask(
+            &owner,
+            "POST",
+            &format!("{path}/members"),
+            "",
+            json!({"account":"root","role":"viewer"}),
+        )
+        .await;
+        viewer.sync().await.expect("invitation");
+        let offers = get(&viewer, "/api/v1/invitations").await;
+        let offer = offers["items"][0]["id"].as_str().expect("invitation ID");
+        ask(
+            &viewer,
+            "POST",
+            &format!("/api/v1/invitations/{offer}/accept"),
+            "",
+            Value::Null,
+        )
+        .await;
+        owner.sync().await.expect("owner sees viewer");
+        viewer.sync().await.expect("shared records");
+        let people = get(&viewer, &format!("{path}/members")).await;
+        assert!(
+            people["items"]
+                .as_array()
+                .expect("members")
+                .iter()
+                .any(|person| {
+                    person["you"] == true && person["joined"] == true && person["role"] == "viewer"
+                })
+        );
+    };
+    share().await;
+    assert_eq!(titles(&viewer, &tasks).await, ["Plant"]);
+    let grant = format!("{path}/members/{}", me(&admin).id);
+    ask(&owner, "DELETE", &grant, "", Value::Null).await;
+    viewer.sync().await?;
+    let original_status = async || try_ask(&viewer, "GET", &work, "", Value::Null).await.status;
+    assert_eq!(original_status().await, 404);
+
+    // The owner supplies a separate export and its password after ending the share.
+    let password = Some("fixture garden archive".to_owned());
+    let archive = owner
+        .back_up(
+            &BackupChoice {
+                projects: None,
+                include_attachments: false,
+            },
+            password.clone(),
+        )
+        .await?;
+    assert!(archive.starts_with(b"age-encryption.org/v1"));
+    let ordinary = viewer
+        .restore_backup(archive.clone(), password.clone(), None)
+        .await;
+    assert_eq!(code(ordinary), "RECORD_ID_RESERVED");
+    assert_eq!(original_status().await, 404);
+    assert!(titles(&viewer, PROJECTS).await.is_empty());
+
+    let review = viewer
+        .preview_backup(archive.clone(), password.clone())
+        .await?;
+    assert_eq!((review.projects, review.tasks), (1, 1));
+    let token = review.transfer_token.expect("occupied identities");
+    viewer.transfer_backup(archive, password, token).await?;
+    let projects = get(&viewer, PROJECTS).await;
+    let copy = projects["items"][0]["id"].as_str().expect("copied project");
+    assert_ne!(copy, project);
+    let copied_tasks = format!("{PROJECTS}/{copy}/tasks");
+    let copied = get(&viewer, &copied_tasks).await;
+    let copied_id = copied["items"][0]["id"].as_str().expect("copied task");
+    assert_ne!(copied_id, original);
+    let links = get(&viewer, &format!("{copied_tasks}/{copied_id}/links")).await;
+    assert_eq!(links["items"], json!([link]));
+    assert_eq!(get(&viewer, GOALS).await["items"][0]["id"], existing);
+    assert_eq!(original_status().await, 404);
+    assert_eq!(
+        get(&owner, &format!("{work}/links")).await["items"],
+        json!([link])
+    );
+
+    // A later invitation still opens the original, including edits made after export.
+    let current = get(&owner, &path).await;
+    ask(
+        &owner,
+        "POST",
+        &tasks,
+        data(&current, "revision"),
+        json!({"title":"Water"}),
+    )
+    .await;
+    share().await;
+    assert_eq!(original_status().await, 200);
+    assert_eq!(titles(&viewer, &tasks).await, ["Plant", "Water"]);
+    assert_eq!(titles(&viewer, &copied_tasks).await, ["Plant"]);
     Ok(())
 }
