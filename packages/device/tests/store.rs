@@ -876,6 +876,53 @@ async fn a_valid_backup_from_a_fast_device_can_be_restored_and_edited() {
 }
 
 #[tokio::test]
+async fn selected_projects_can_be_backed_up_while_another_parent_is_pending() {
+    let source = Device::new();
+    let other = Device::new();
+    let project = source
+        .add(None, "/api/v1/projects", json!({"title":"Orchard"}))
+        .await;
+    let path = format!("/api/v1/projects/{}", project.id());
+    source
+        .add(
+            Some(&path),
+            &format!("{path}/tasks"),
+            json!({"title":"Prune"}),
+        )
+        .await;
+    source.sync_to(&other);
+    let selected = [project.id().parse::<Uuid>().expect("project")].into();
+    let backup = |device: &Device| {
+        device
+            .store
+            .back_up(OWNER, Some(&selected), true)
+            .expect("selected backup")
+    };
+    let expected = backup(&source);
+    assert_eq!(expected.rows["tasks"].len(), 1);
+
+    let garden = source.project().await;
+    let tasks = format!("{garden}/tasks");
+    let task = source
+        .add(Some(&garden), &tasks, json!({"title":"Plant"}))
+        .await;
+    let changes = source.store.pending().expect("changes");
+    let (parent, rest): (Vec<_>, Vec<_>) = changes
+        .iter()
+        .map(|row| (row.kind, row.id, row.content.as_deref()))
+        .partition(|row| row.0 == "project");
+    other.store.load(rest).expect("load the task first");
+    assert_eq!(other.store.orphaned_tasks(OWNER), 1);
+    assert_eq!(backup(&other).rows, expected.rows);
+    assert!(other.store.pending().expect("changes").is_empty());
+
+    other.store.load(parent).expect("load its project");
+    assert_eq!(other.store.orphaned_tasks(OWNER), 0);
+    let path = format!("{tasks}/{}", task.id());
+    assert_eq!(other.get(&path).await.body, source.get(&path).await.body);
+}
+
+#[tokio::test]
 async fn work_changes_only_the_progress_of_its_project() {
     let device = Device::new();
     let project = device.project().await;

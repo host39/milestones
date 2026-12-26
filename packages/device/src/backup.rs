@@ -8,7 +8,7 @@ use milestones_core::{
     Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupTombstone, DependencyId,
     DomainError, DomainResult, FieldType, FieldValue, Goal, IterationSchedule, MergePlan,
     Presentation, ProjectFields, ProjectHeader, ProjectStatus, Record, Schedule, TaskDetails,
-    TaskSort, TaskStatus, WipLimit, WorkFields, WorkHeader, WorkParent,
+    TaskSort, TaskStatus, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -410,6 +410,18 @@ impl<'a> Reader<'a> {
                 self.push("viewVisibleFields", &row);
             }
             for limit in limits {
+                // A fresh device may see the missing option before it can confirm retirement.
+                // Omit the limit from the archive and leave it intact on the device.
+                if let WipLane::SingleSelect(option) = limit.lane
+                    && let Some(field) = view.board_column_field_id()
+                    && let Some(row) = self.data.live_field(self.owner, project, field)
+                    && row.field.id() == field
+                    && row.field.field_type() == FieldType::SingleSelect
+                    && !row.has_option(option)
+                {
+                    self.omissions.insert((RecordKind::View, id));
+                    continue;
+                }
                 let (kind, lane) = limit.lane.key();
                 let row = json!({
                     "projectId": project,

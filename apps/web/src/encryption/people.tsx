@@ -186,7 +186,7 @@ function describe({ account, code, count, name, target, title }: Problem) {
     case "MEMBER_NEW":
       return `Check whether ${name} should have direct access to ${named}. If they shouldn’t, remove them there`;
     case "TASKS_ORPHANED":
-      return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Check them on another device before making a full backup`;
+      return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Check another device before making a full backup. To back up projects that still open, choose Selected Projects in Download Backup`;
     case "ASSIGNMENTS_PENDING":
       return `Couldn’t remove former members from ${count === 1 ? "1 task" : `${count} tasks`} in ${named}. Assignments do not grant access`;
     case "WENT_BACK":
