@@ -6,7 +6,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use milestones_core::ChangeRepository;
-use milestones_core::domains::sealed::{RecordKind, Sealed, SealedChange, SealedRepository, Space};
+use milestones_core::domains::sealed::{
+    BackupAudit, RecordKind, Sealed, SealedChange, SealedRepository, Space,
+};
 use milestones_database::repositories::{PgChangeRepository, PgSealedRepository};
 use sqlx::PgPool;
 use tokio::time::{sleep, timeout};
@@ -47,11 +49,11 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
     let ids = (0..300).map(|_| Uuid::now_v7()).collect::<Vec<_>>();
     let last = *ids.last().unwrap();
     assert!(
-        repo.push(other, &[foreign], &batch(foreign, &[last]), None)
+        repo.push(other, &[foreign], &batch(foreign, &[last]), None, None)
             .await?
     );
     assert_eq!(
-        repo.push(owner, &[account], &batch(account, &ids), None)
+        repo.push(owner, &[account], &batch(account, &ids), None, None)
             .await
             .unwrap_err()
             .code(),
@@ -59,7 +61,7 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
     );
     assert!(
         !repo
-            .push(other, &[foreign], &batch(foreign, &ids), None)
+            .push(other, &[foreign], &batch(foreign, &ids), None, None)
             .await?
     );
     assert_eq!(changes.cursor(owner).await?, 0);
@@ -67,16 +69,22 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
     assert!(repo.records(owner, 0, 1000).await?.is_empty());
     assert_eq!(repo.records(other, 0, 1000).await?.len(), 1);
     assert!(
-        repo.push(owner, &[account], &batch(account, &ids[..299]), None)
+        repo.push(owner, &[account], &batch(account, &ids[..299]), None, None)
             .await?
     );
     assert_eq!(changes.cursor(owner).await?, 1);
     assert!(
-        repo.push(other, &[foreign], &[change(foreign, last, 2, true)], None)
-            .await?
+        repo.push(
+            other,
+            &[foreign],
+            &[change(foreign, last, 2, true)],
+            None,
+            None
+        )
+        .await?
     );
     assert_eq!(
-        repo.push(owner, &[account], &batch(account, &[last]), None)
+        repo.push(owner, &[account], &batch(account, &[last]), None, None)
             .await
             .unwrap_err()
             .code(),
@@ -104,7 +112,7 @@ async fn cursor_failure_rolls_back_merged_envelopes_and_public_reservations(
         .execute(&pool)
         .await?;
     assert!(
-        repo.push(owner, &[account], &batch(account, &ids), None)
+        repo.push(owner, &[account], &batch(account, &ids), None, None)
             .await
             .is_err()
     );
@@ -126,8 +134,8 @@ async fn restored_tombstone_gets_one_local_position_without_live_content(
     let account = repo.spaces(owner).await?[0];
     let id = Uuid::now_v7();
     let tombstone = [change(account, id, 1, true)];
-    assert!(repo.push(owner, &[account], &tombstone, None).await?);
-    assert!(!repo.push(owner, &[account], &tombstone, None).await?);
+    assert!(repo.push(owner, &[account], &tombstone, None, None).await?);
+    assert!(!repo.push(owner, &[account], &tombstone, None, None).await?);
     let page = repo.records(owner, 0, 1).await?;
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].seq, 1);
@@ -187,7 +195,7 @@ async fn owner_barrier_blocks_replacement_and_regular_writes(pool: PgPool) -> Te
         behind_barrier(
             &pool,
             owner,
-            repo.push(owner, &[account], &batch(account, &[id]), None)
+            repo.push(owner, &[account], &batch(account, &[id]), None, None)
         )
         .await?
     );
@@ -195,7 +203,12 @@ async fn owner_barrier_blocks_replacement_and_regular_writes(pool: PgPool) -> Te
     behind_barrier(
         &pool,
         owner,
-        repo.replace_backup(owner, &position, &[change(account, id, 2, true)]),
+        repo.replace_backup(
+            owner,
+            &position,
+            &[change(account, id, 2, true)],
+            BackupAudit { peer: None },
+        ),
     )
     .await?;
     Ok(())
@@ -220,14 +233,14 @@ async fn owner_lock_keeps_other_accounts_independent_and_releases_after_rollback
     assert!(
         timeout(
             Duration::from_secs(5),
-            repo.push(other, &[foreign], &unrelated, None)
+            repo.push(other, &[foreign], &unrelated, None, None)
         )
         .await??
     );
     lock.rollback().await?;
     timeout(
         Duration::from_secs(5),
-        repo.replace_backup(owner, &preview, &[]),
+        repo.replace_backup(owner, &preview, &[], BackupAudit { peer: None }),
     )
     .await??;
     Ok(())
@@ -246,12 +259,12 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
     let foreign = repo.spaces(other).await?[0];
     let id = Uuid::now_v7();
     let original = [change(account, id, 1, false)];
-    assert!(repo.push(owner, &[account], &original, None).await?);
+    assert!(repo.push(owner, &[account], &original, None, None).await?);
     let position = repo.backup_position(owner).await?;
     let tombstones = [change(account, id, 2, true)];
     let (first, second) = tokio::join!(
-        repo.replace_backup(owner, &position, &tombstones),
-        repo.replace_backup(owner, &position, &tombstones),
+        repo.replace_backup(owner, &position, &tombstones, BackupAudit { peer: None }),
+        repo.replace_backup(owner, &position, &tombstones, BackupAudit { peer: None }),
     );
     assert_ne!(first.is_ok(), second.is_ok());
     let page = repo.records(owner, 1, 5).await?;
@@ -259,18 +272,76 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
     assert_eq!(page[0].id, id);
     assert!(page[0].removed);
     assert_eq!(page[0].version, 2);
-    assert!(repo.push(owner, &[account], &original, None).await.is_err());
+    assert!(
+        repo.push(owner, &[account], &original, None, None)
+            .await
+            .is_err()
+    );
     assert_eq!(
-        repo.push(other, &[foreign], &batch(foreign, &[id]), None)
+        repo.push(other, &[foreign], &batch(foreign, &[id]), None, None)
             .await
             .unwrap_err()
             .code(),
         "RECORD_ID_RESERVED"
     );
     let current = repo.backup_position(owner).await?;
-    repo.replace_backup(owner, &current, &[]).await?;
-    assert!(repo.replace_backup(owner, &current, &[]).await.is_err());
+    repo.replace_backup(owner, &current, &[], BackupAudit { peer: None })
+        .await?;
+    assert!(
+        repo.replace_backup(owner, &current, &[], BackupAudit { peer: None })
+            .await
+            .is_err()
+    );
     assert!(changes.cursor(owner).await? > current.owned_revision);
     assert_eq!(changes.cursor(other).await?, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn restore_requires_a_successful_audit_write(pool: PgPool) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    vaults(&pool, owner, other).await?;
+    let repo = PgSealedRepository::new(pool.clone(), None, 100_000);
+    let cursor = PgChangeRepository::new(pool.clone());
+    let space = repo.spaces(owner).await?[0];
+    let id = Uuid::now_v7();
+    let changes = [change(space, id, 1, false)];
+    let audit = BackupAudit {
+        peer: Some("192.0.2.123".parse()?),
+    };
+    sqlx::query("ALTER TABLE security_audit ADD CONSTRAINT reject_restore CHECK (false) NOT VALID")
+        .execute(&pool)
+        .await?;
+    assert!(
+        repo.push(owner, &[space], &changes, None, Some(audit))
+            .await
+            .is_err()
+    );
+    assert_eq!(cursor.cursor(owner).await?, 0);
+    assert!(repo.records(owner, 0, 100).await?.is_empty());
+    assert!(repo.backup_collisions(other, &[id]).await?.is_empty());
+    sqlx::query("ALTER TABLE security_audit DROP CONSTRAINT reject_restore")
+        .execute(&pool)
+        .await?;
+    assert!(
+        repo.push(owner, &[space], &changes, None, Some(audit))
+            .await?
+    );
+    assert_eq!(cursor.cursor(owner).await?, 1);
+    let events: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT actor_id, host(peer_address), event_type, outcome FROM security_audit ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        events,
+        vec![(
+            owner,
+            "192.0.2.123".into(),
+            "backup.restore".into(),
+            "succeeded".into()
+        )]
+    );
     Ok(())
 }
