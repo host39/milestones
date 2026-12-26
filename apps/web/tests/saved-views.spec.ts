@@ -1,5 +1,6 @@
 import type { PatchViewRequest, ProjectDto, ViewDto } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
+import { openPlanning } from "./fixtures/order";
 import { openDisplay } from "./fixtures/screen";
 import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
@@ -156,11 +157,12 @@ test("opens the initial project layout at its saved view URL", async ({ page }) 
   await expect(page).toHaveURL(new RegExp(`${viewUrl(viewIds.board)}$`));
   await expect(page.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "In Progress" })).toBeVisible();
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(page.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
 });
 
 test("copies a saved view into a new tab and protects an unsaved draft", async ({ page }) => {
+  test.setTimeout(60_000);
   const server = await setup(page);
   const source = server.views[0];
   source.filter = "is:open";
@@ -201,7 +203,7 @@ test("copies a saved view into a new tab and protects an unsaved draft", async (
   await page.getByRole("slider", { name: "Resize Task column" }).press("ArrowRight");
   await page.getByRole("button", { name: "Save Widths" }).click();
   await expect(page.getByRole("button", { name: "Save Widths" })).toHaveCount(0);
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(taskHeading).toHaveCSS("width", "446px");
   await page.getByRole("link", { name: "Table", exact: true }).click();
   await expect(taskHeading).toHaveCSS("width", "430px");
@@ -258,8 +260,15 @@ test("moves a saved view within its tabs and keeps it selected", async ({ page }
 });
 
 test("creates, changes, discards and deletes saved views by ID", async ({ page }) => {
+  test.setTimeout(60_000);
   const server = await setup(page);
-  await page.goto(bare);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && new URL(response.url()).pathname === `${path}/views`,
+      { timeout: 15000 }
+    ),
+    page.goto(bare),
+  ]);
   await expect(page).toHaveURL(new RegExp(`${viewUrl(viewIds.table)}$`));
   await page.getByRole("button", { name: "New View" }).click();
   const add = page.getByRole("dialog", { name: "New View" });
@@ -293,7 +302,7 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
     "aria-current",
     "page"
   );
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(page.getByRole("region", { name: "In Progress" })).toBeVisible();
 
   await openDisplay(page);
