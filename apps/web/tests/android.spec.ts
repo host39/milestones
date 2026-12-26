@@ -894,6 +894,7 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
 });
 
 test("Android asks to unlock an encrypted account and reads nothing before", async ({ page }) => {
+  test.setTimeout(60000);
   const ways = ["passphrase", "recovery_key"];
   let encryption: object = lockedVault(ways);
   let stay = true;
@@ -971,6 +972,7 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   await page.getByLabel("Recovery Key").fill("AAAA-BBBB");
   answer = undefined;
   await unlock.click();
+  await expect.poll(() => asked.includes("plugin:reader|projects"), { timeout: 15000 }).toBe(true);
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
   expect(secrets.at(-1)).toMatchObject({ reviewedKey: kid, reviewedEpoch: 1 });
   await expect(

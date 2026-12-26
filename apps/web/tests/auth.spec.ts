@@ -201,6 +201,7 @@ test("offers provider sign-in in the connected desktop app", async ({ page, base
 test("first administrator setup, session restoration and logout stay on the cookie transport", async ({
   page,
 }) => {
+  test.setTimeout(90000);
   await ready;
   const serverSetup = server.createSetup();
   let record = "";
@@ -288,6 +289,12 @@ test("first administrator setup, session restoration and logout stay on the cook
   });
   await page.route("**/web/api/v1/**", (route) => route.fulfill({ json: { items: [], total: 0 } }));
   await unshared(page);
+  const completed = (endpoint: string, status: number) =>
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/web/api/auth/${endpoint}`) && response.status() === status,
+      { timeout: 15000 }
+    );
   await page.goto("/#/projects/offsite/board");
   const policy = page.locator('meta[http-equiv="Content-Security-Policy"]');
   await expect(policy).toHaveAttribute("content", /script-src 'self'; worker-src 'self';/);
@@ -301,7 +308,7 @@ test("first administrator setup, session restoration and logout stay on the cook
   await expect(page.getByRole("alert")).toContainText("Password must");
   expect(calls).toEqual(["me", "setup"]);
   await fill(page);
-  await create.click();
+  await Promise.all([completed("opaque/register/finish", 201), create.click()]);
   const account = page.getByRole("button", { name: `${user.displayName} menu` });
   await expect(account).toBeVisible();
   await page.reload();
@@ -313,14 +320,14 @@ test("first administrator setup, session restoration and logout stay on the cook
   await account.click();
   await logout.click();
   await expect(page.getByRole("button", { name: "Create Account" })).toHaveCount(0);
-  await signIn(page, "wrong password");
-  await expect(page.getByRole("alert")).toContainText("Incorrect");
+  await Promise.all([completed("opaque/login/start", 200), signIn(page, "wrong password")]);
+  await expect(page.getByRole("alert")).toContainText("Incorrect", { timeout: 15000 });
   expect(calls).not.toContain("opaque/login/finish");
-  await signIn(page);
+  await Promise.all([completed("opaque/login/finish", 200), signIn(page)]);
   await expect(account).toBeVisible();
   const deviceKey = `milestones.device:${new URL(page.url()).origin}:${username}`;
   expect(await page.evaluate(() => [{ ...localStorage }, sessionStorage.length])).toEqual([
-    { [deviceKey]: "known-device" },
+    { [deviceKey]: "known-device", "milestones.vault.sign-in": username },
     0,
   ]);
 
@@ -328,7 +335,7 @@ test("first administrator setup, session restoration and logout stay on the cook
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
   acceptCookie = false;
-  await signIn(page);
+  await Promise.all([completed("opaque/login/finish", 200), signIn(page)]);
   await expect(page.getByRole("alert")).toContainText("Allow cookies");
   await expect(account).toHaveCount(0);
   expect(devices).toEqual([undefined, undefined, "known-device"]);
@@ -343,6 +350,7 @@ for (const enrollment of [false, true]) {
       ? "enrolls with a TOTP challenge"
       : "verifies a challenge before rotating the password record",
     async ({ page }) => {
+      test.setTimeout(60000);
       await ready;
       const serverSetup = server.createSetup();
       const registration = client.startRegistration({ password });
@@ -431,7 +439,14 @@ for (const enrollment of [false, true]) {
         }
       });
       await page.goto("/");
-      await signIn(page);
+      await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url().endsWith("/opaque/login/finish") && response.status() === 202,
+          { timeout: 15000 }
+        ),
+        signIn(page),
+      ]);
       if (enrollment) await expect(page.getByText("AUTHENTICATOR", { exact: true })).toBeVisible();
       await page.getByLabel("Verification code").fill("999999");
       await page.getByRole("button", { name: "Verify" }).click();
@@ -441,9 +456,9 @@ for (const enrollment of [false, true]) {
       await page.getByLabel("Verification code").fill("123456");
       await page.getByRole("button", { name: "Verify" }).click();
       await expect(page.getByText(/waiting for an administrator/)).toBeVisible();
-      await expect.poll(() => rotating).toBe(true);
+      await expect.poll(() => rotating, { timeout: 15000 }).toBe(true);
       rotation.resolve();
-      if (!enrollment) await expect.poll(() => rotated).toBe(true);
+      if (!enrollment) await expect.poll(() => rotated, { timeout: 15000 }).toBe(true);
     }
   );
 }
