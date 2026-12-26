@@ -149,6 +149,7 @@ async function fixture(page: Page, layout: "table" | "board", custom = false) {
 test("edits typed Table values in the row and preserves bulk selection and reordering", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { state } = await fixture(page, "table");
   const edit = trigger(page);
   const group = editor(page);

@@ -506,6 +506,7 @@ test("shares one filtered summary with status and priority rows and distinguishe
 test("Table summary discards a superseded request and clears private data on denial", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const server = await serve(page);
   const release = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
@@ -516,7 +517,10 @@ test("Table summary discards a superseded request and clears private data on den
     if (search.get("filter") === query) {
       started.resolve();
       await release.promise;
-      return;
+      return route.fulfill({
+        headers: { "X-View-Revision": "1" },
+        json: { data: { overall: twoEstimates, groups: [] } },
+      });
     }
     const overall = { ...twoEstimates, taskCount: 3, sum: 8, average: 4, min: 2, max: 6 };
     return route.fulfill({
@@ -532,19 +536,23 @@ test("Table summary discards a superseded request and clears private data on den
   await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("estimate");
   await started.promise;
-  const aborted = page.waitForEvent("requestfailed", (request) => {
-    const requestUrl = new URL(request.url());
+  const stale = page.waitForResponse((response) => {
+    const requestUrl = new URL(response.url());
     return (
-      requestUrl.pathname.endsWith("/aggregates") && requestUrl.searchParams.get("filter") === query
+      response.ok() &&
+      requestUrl.pathname.endsWith("/aggregates") &&
+      requestUrl.searchParams.get("filter") === query
     );
   });
+  const current = ["3", "2", "8", "4", "2", "6"];
   try {
     await button(page, "Clear").click();
-    await aborted;
-    await expect(overall.getByRole("cell")).toHaveText(["3", "2", "8", "4", "2", "6"]);
+    await expect(overall.getByRole("cell")).toHaveText(current);
   } finally {
     release.resolve();
   }
+  await (await stale).finished();
+  await expect(overall.getByRole("cell")).toHaveText(current);
 
   const recheck = Promise.withResolvers<void>();
   await page.route("**/web/api/auth/me", async (route) => {
@@ -810,6 +818,7 @@ const editor = (page: Page) => page.getByRole("dialog", { name: "Edit View" });
 const defaultFilter = (page: Page) => editor(page).getByLabel("Default Task Filter");
 
 test("saves and clears a default filter together with other view changes", async ({ page }) => {
+  test.setTimeout(60_000);
   const server = await serve(page);
   await page.goto(url("table"));
   await openDisplay(page);

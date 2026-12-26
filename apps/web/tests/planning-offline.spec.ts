@@ -1,5 +1,12 @@
 import { expect, type Page } from "@playwright/test";
-import { initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import {
+  initialRevision,
+  openPlanning,
+  projectUrl,
+  setup,
+  task,
+  viewsPath,
+} from "./fixtures/order";
 import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
@@ -84,7 +91,7 @@ test("keeps the snapshot after a failed reconnect and clears it at an authoritat
   page,
 }) => {
   await setup(page, "table");
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   await expect(button(page, task.title)).toBeVisible();
   await button(page, "New Task").click();
   const dialog = page.getByRole("dialog", { name: "New Task", exact: true });
