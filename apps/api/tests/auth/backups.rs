@@ -688,6 +688,43 @@ async fn put_photo(device: &Engine<Line>, path: &str, name: &str, bytes: &[u8]) 
     format!("{path}/{}", data(&saved, "id"))
 }
 
+/// Seed the deterministic project paths used by the malformed-request cases through an actual
+/// device archive, so each path goes through authorization with a real encrypted record.
+pub async fn seed_validation_projects(router: &Router, source: &Value, destination: &Value) {
+    let (owner, _) = start(&line(router, source, false), source).await;
+    let (target, _) = start(&line(router, destination, false), destination).await;
+    for _ in 0..3 {
+        create(&owner, "/api/v1/projects", json!({"title":"Beds"})).await;
+    }
+    let archive = owner.back_up(&FULL, None).await.expect("seed archive");
+    let (archive, _) = merge::independent(&archive, |rows| {
+        let ids = rows["projects"]
+            .as_array()
+            .expect("projects")
+            .iter()
+            .map(|row| row["id"].as_str().expect("project ID").to_owned())
+            .collect::<Vec<_>>();
+        let object = rows.as_object_mut().expect("archive rows");
+        for (index, id) in ids.into_iter().enumerate() {
+            let seeded = json!(format!("018d0000-0000-7000-8000-00000000000{}", index + 1));
+            for collection in object.values_mut() {
+                for row in collection.as_array_mut().expect("rows") {
+                    for value in row.as_object_mut().expect("row").values_mut() {
+                        if value.as_str() == Some(id.as_str()) {
+                            *value = seeded.clone();
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .expect("fixed fixture archive");
+    target
+        .restore_backup(archive, None, None)
+        .await
+        .expect("seed projects");
+}
+
 pub async fn disabled(router: &Router, token: &str) {
     let path = format!("{PATH}/{}/download", Uuid::now_v7());
     let client = Client { router, token };
