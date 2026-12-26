@@ -6,10 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use milestones_api::LocalAttachments;
 use milestones_api::helpers::serve::{Limits, serve};
 use milestones_core::BoxError;
-use milestones_database::{DbPool, operations::migrate};
+use milestones_database::DbPool;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -17,13 +16,11 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::backups::merge::export;
-use crate::backups::replace::preview;
-use crate::resources::{Client, FIRST, sessions, sessions_with_storage};
-use crate::sealed::{Device, files as stored, seal, storage};
-use crate::sharing::{account, join};
-use crate::tasks::{create_item, project};
-use crate::{PASSWORD, data, login, projects, unauthorized};
+use crate::encrypted::{ask, create, line, me, titles};
+use crate::resources::{Client, sessions, sessions_with_storage};
+use crate::sealed::{Device, files as stored, open, seal, seal_file, storage};
+use crate::sharing::account;
+use crate::{PASSWORD, data, login, unauthorized};
 
 struct Held {
     stream: BufReader<TcpStream>,
@@ -78,68 +75,77 @@ impl Held {
 async fn hold_edits(
     address: SocketAddr,
     client: &Client<'_>,
-    task: &str,
+    file_path: &str,
+    update_body: &[u8],
 ) -> Result<[Held; 2], BoxError> {
     let update = Held::start(
         address,
         client,
-        "PATCH",
-        task,
+        "POST",
+        "/api/v1/sealed/changes",
         "application/json",
-        Some(FIRST),
-        br#"{"title":"Late edit"}"#,
+        None,
+        update_body,
     )
     .await?;
+    let key = rsauth::vault::Keys::generate(&mut rsauth::vault::OsRandom);
+    let sealed = seal_file(&key, &Uuid::now_v7().to_string(), b"private attachment");
     let upload = Held::start(
-        address, client, "POST", &format!("{task}/attachments"),
-        "multipart/form-data; boundary=file", None,
-        b"--file\r\nContent-Disposition: form-data; name=\"file\"; filename=\"late.txt\"\r\n\r\nlate\r\n--file--\r\n",
-    ).await?;
+        address,
+        client,
+        "POST",
+        file_path,
+        "application/octet-stream",
+        None,
+        &sealed,
+    )
+    .await?;
     Ok([update, upload])
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn sign_out_while_waiting_for_the_owner_lock_cancels_the_write(
+async fn signing_out_while_a_sealed_write_waits_for_the_session_cancels_the_write(
     pool: DbPool,
 ) -> Result<(), BoxError> {
     let (router, user, _) = sessions(pool.clone()).await;
-    let caller = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    // Prime the FK row and then hold the lock between RSAuth verification and save.
-    let path = project(&caller).await;
+    let device = Device::new(&router, &user).await;
+    let owner = device.account.parse::<Uuid>()?;
     let mut blocker = pool.begin().await?;
-    let class = i32::from_be_bytes(*b"mown");
-    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
-        .bind(class)
-        .bind(Uuid::parse_str(account(&user))?)
-        .execute(&mut *blocker)
-        .await?;
-    let write = caller.write("PATCH", &path, Some(FIRST), json!({"title":"Late edit"}));
+    let session: Uuid =
+        sqlx::query_scalar("SELECT id FROM auth.sessions WHERE user_id=$1 FOR UPDATE")
+            .bind(owner)
+            .fetch_one(&mut *blocker)
+            .await?;
+    let id = Uuid::now_v7().to_string();
+    let body = json!({"changes":[{"spaceId":owner,"history":device.history().await,"kind":"goal",
+        "id":id,"version":1,"content":seal(&device.keys,&device.account,"goal",&id,1,&json!({})),
+        "fileId":null}]});
+    let write = device
+        .client
+        .write("POST", "/api/v1/sealed/restore", None, body);
     let sign_out = async {
         while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory'
-             AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
-             AND classid::int=$1 AND NOT granted)",
+            "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+             AND wait_event_type='Lock' AND query LIKE '%auth.sessions%')",
         )
-        .bind(class)
         .fetch_one(&mut *blocker)
         .await?
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let reply = caller
-            .write("POST", "/api/auth/logout", None, Value::Null)
-            .await;
-        assert_eq!(reply.status, StatusCode::NO_CONTENT);
-        blocker.rollback().await
+        // Revoke the fixture session while the writer is queued behind the authoritative row.
+        sqlx::query("DELETE FROM auth.sessions WHERE id=$1")
+            .bind(session)
+            .execute(&mut *blocker)
+            .await?;
+        blocker.commit().await
     };
     let (reply, result) = tokio::join!(write, timeout(Duration::from_secs(5), sign_out));
     result??;
     unauthorized(&reply);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM write_sessions")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_records WHERE space_id=$1")
+        .bind(owner)
         .fetch_one(&pool)
         .await?;
     assert_eq!(count, 0);
@@ -149,11 +155,9 @@ async fn sign_out_while_waiting_for_the_owner_lock_cancels_the_write(
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn access_must_still_hold_when_the_body_arrives(pool: DbPool) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (root, storage) = storage(&pool).await;
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (stop, stopped) = oneshot::channel();
@@ -161,37 +165,32 @@ async fn access_must_still_hold_when_the_body_arrives(pool: DbPool) -> Result<()
         let _ = stopped.await;
     }));
 
-    let owner = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let editor = Client {
+    let owner_wire = line(&router, &admin, false);
+    let editor_wire = line(&router, &user, false);
+    let [(owner, _), (editor, _)] =
+        crate::encrypted::lies::friends([&owner_wire, &editor_wire], [&admin, &user]).await;
+    let (project, tasks) = crate::encrypted::lies::project(&owner, "Shared", "Original").await;
+    let project_path = format!("/api/v1/projects/{project}");
+    let member = format!("{project_path}/members/{}", me(&user).id);
+    let editor_http = Client {
         router: &router,
         token: data(&user, "token"),
     };
-    let goal = projects::goal(&owner).await;
-    let shared = projects::create(&owner, &goal).await;
-    let (task, original) = create_item(
-        &owner,
-        &format!("{shared}/tasks"),
-        FIRST,
-        json!({"title":"Original"}),
-    )
-    .await;
-    let goal_path = format!("/api/v1/goals/{goal}");
-    for (target, method, body) in [
-        (&shared, "DELETE", Value::Null),
-        (&goal_path, "PATCH", json!({"role":"viewer"})),
-    ] {
-        join(&owner, &editor, target, "gardener", "editor").await;
-        let edits = hold_edits(address, &editor, &task).await?;
-        let member = format!("{target}/members/{}", account(&user));
-        assert_eq!(
-            owner.write(method, &member, None, body).await.status,
-            StatusCode::NO_CONTENT
-        );
+
+    for method in ["DELETE", "PATCH"] {
+        crate::encrypted::lies::share(&owner, project, "gardener", &editor).await;
+        owner.sync().await.expect("share sent");
+        editor.sync().await.expect("editor opens it");
+        let (file_path, update) =
+            prepared_edit(&pool, &editor_http, &editor, &user, project).await?;
+        let edits = hold_edits(address, &editor_http, &file_path, &update).await?;
+        let body = if method == "PATCH" {
+            json!({"role":"viewer"})
+        } else {
+            Value::Null
+        };
+        ask(&owner, method, &member, "", body).await;
         let [update, upload] = edits;
-        // The whole update runs after its body arrived, so a removed person finds no task.
         let refused = if method == "DELETE" {
             StatusCode::NOT_FOUND
         } else {
@@ -200,73 +199,153 @@ async fn access_must_still_hold_when_the_body_arrives(pool: DbPool) -> Result<()
         update.finish(refused).await?;
         upload.finish(StatusCode::FORBIDDEN).await?;
     }
-    join(&owner, &editor, &shared, "gardener", "editor").await;
-    project(&editor).await;
-    let archive = export(&pool, &storage, &editor, json!({})).await?;
-    let keep = project(&editor).await;
-    let preview = preview(&editor, &archive).await;
-    let confirmed = format!("\"REPLACE-{preview}\"");
+    ask(&owner, "PATCH", &member, "", json!({"role":"editor"})).await;
+    editor.sync().await.expect("editor permissions again");
+    let keep = create(
+        &editor,
+        "/api/v1/projects",
+        json!({"title":"Unchanged private work"}),
+    )
+    .await;
+    let (file_path, update) = prepared_edit(&pool, &editor_http, &editor, &user, project).await?;
+    let private_history = editor_http.get("/api/v1/sealed/spaces").await.body["data"]["spaces"]
+        .as_array()
+        .expect("spaces")
+        .iter()
+        .find(|space| space["id"] == json!(me(&user).id))
+        .expect("private space")["history"]
+        .clone();
+    let backup_id = Uuid::now_v7().to_string();
+    let account = account(&user);
+    let restore = json!({"changes":[{"spaceId":account,"history":private_history,"kind":"goal",
+        "id":backup_id,"version":1,"content":seal(&editor.keys().await,account,"goal",&backup_id,1,&json!({})),
+        "fileId":null}]}).to_string();
+    let admin_http = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
     for action in ["logout", "revoke-others", "disable"] {
         let session = login(&router, "gardener", PASSWORD).await;
         let caller = Client {
             router: &router,
             token: data(&session, "token"),
         };
-        let edits = hold_edits(address, &caller, &task).await?;
-        let replace = Held::start(
+        let edits = hold_edits(address, &caller, &file_path, &update).await?;
+        let held = Held::start(
             address,
             &caller,
             "POST",
-            "/api/v1/backups/replace",
-            "application/zip",
-            Some(&confirmed),
-            &archive,
+            "/api/v1/sealed/restore",
+            "application/json",
+            None,
+            restore.as_bytes(),
         )
         .await?;
-        if action == "disable" {
-            let path = format!("/api/admin/users/{}", account(&user));
-            let reply = owner
-                .write("PATCH", &path, None, json!({"disabled":true}))
-                .await;
-            assert_eq!(reply.status, StatusCode::OK);
-        } else if action == "revoke-others" {
-            let reply = editor
-                .write(
-                    "POST",
-                    "/api/auth/sessions/revoke-others",
-                    None,
-                    Value::Null,
-                )
-                .await;
-            assert_eq!(reply.status, StatusCode::NO_CONTENT);
-        } else {
-            let reply = caller
-                .write("POST", "/api/auth/logout", None, Value::Null)
-                .await;
-            assert_eq!(reply.status, StatusCode::NO_CONTENT);
+        match action {
+            "disable" => {
+                let path = format!("/api/admin/users/{account}");
+                let reply = admin_http
+                    .write("PATCH", &path, None, json!({"disabled":true}))
+                    .await;
+                assert_eq!(reply.status, StatusCode::OK);
+            }
+            "revoke-others" => {
+                let reply = editor_http
+                    .write(
+                        "POST",
+                        "/api/auth/sessions/revoke-others",
+                        None,
+                        Value::Null,
+                    )
+                    .await;
+                assert_eq!(reply.status, StatusCode::NO_CONTENT);
+            }
+            _ => {
+                let reply = caller
+                    .write("POST", "/api/auth/logout", None, Value::Null)
+                    .await;
+                assert_eq!(reply.status, StatusCode::NO_CONTENT);
+            }
         }
-        replace.finish(StatusCode::UNAUTHORIZED).await?;
+        held.finish(StatusCode::UNAUTHORIZED).await?;
         for edit in edits {
             edit.finish(StatusCode::UNAUTHORIZED).await?;
         }
         let retained: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM records WHERE id = $1 AND deleted_at IS NULL)",
+            "SELECT EXISTS (SELECT FROM sealed_records WHERE id=$1 AND NOT removed)",
         )
-        .bind(Uuid::parse_str(keep.rsplit('/').next().unwrap())?)
+        .bind(Uuid::parse_str(&keep)?)
         .fetch_one(&pool)
         .await?;
         assert!(retained);
     }
-    assert_eq!(owner.get(&task).await.body, original);
-    assert_eq!(
-        owner.get(&format!("{task}/attachments")).await.body["total"],
-        0
-    );
+    owner.sync().await.expect("read original work");
+    assert_eq!(titles(&owner, &tasks).await, ["Original"]);
+    let staged: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_files")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(staged, 0);
     stop.send(()).expect("server still running");
     server.await??;
     storage.reconcile().await?;
     tokio::fs::remove_dir_all(&root).await?;
     Ok(())
+}
+
+async fn prepared_edit(
+    pool: &DbPool,
+    client: &Client<'_>,
+    editor: &milestones_client::Engine<crate::encrypted::Line>,
+    session: &Value,
+    target: Uuid,
+) -> Result<(String, Vec<u8>), BoxError> {
+    let group = crate::encrypted::lies::space_of(pool, target).await;
+    let spaces = client.get("/api/v1/sealed/spaces").await.body;
+    let rows = spaces["data"]["spaces"].as_array().expect("spaces");
+    let info = rows
+        .iter()
+        .find(|space| space["id"] == json!(group))
+        .expect("shared space");
+    let private = rows
+        .iter()
+        .find(|space| space["id"] == json!(me(session).id))
+        .expect("private space");
+    let sharing = client.get("/api/auth/sharing").await.body["data"].clone();
+    let sharing: rsauth::vault::Sharing = serde_json::from_value(sharing)?;
+    let (identity, mut trust) = sharing.open(&editor.keys().await, account(session), 0)?;
+    let state = client
+        .get(&format!("/api/auth/sharing/groups/{group}"))
+        .await
+        .body["data"]
+        .clone();
+    let key = identity.open_group(
+        &mut trust,
+        &group.to_string(),
+        &serde_json::from_value(state)?,
+    )?;
+    let records = client
+        .get(&format!("/api/v1/sealed/spaces/{group}/records?after=0"))
+        .await
+        .body;
+    let task = records["items"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|row| row["kind"] == "work" && row["removed"] == false)
+        .expect("work record");
+    let id = task["id"].as_str().expect("work ID");
+    let version = task["version"].as_i64().expect("work version") + 1;
+    let original = open(key.keys(), &group.to_string(), task).expect("original sealed work");
+    let edited: Value =
+        serde_json::from_str(&original.to_string().replace("Original", "Late edit"))?;
+    let body = json!({"changes":[{"spaceId":group,"history":info["history"],"expectedSeq":info["seq"],
+        "id":id,"version":version,"kind":"work","fileId":null,
+        "content":seal(key.keys(),&group.to_string(),"work",id,version,&edited)}]});
+    let file = format!(
+        "/api/v1/sealed/spaces/{group}/files?accountHistory={}",
+        private["history"].as_str().expect("history")
+    );
+    Ok((file, serde_json::to_vec(&body)?))
 }
 
 /// Records and files of encrypted accounts can be larger than what the guard of RSAuth reads.
@@ -277,7 +356,6 @@ async fn large_sealed_bodies_need_a_session_when_they_end(pool: DbPool) -> Resul
     let files = Some((storage, 1 << 24));
     let (router, user, _) = sessions_with_storage(pool.clone(), files).await;
     let owner = Device::new(&router, &user).await;
-    owner.turn_on().await;
     let space = account(&user);
     let file = owner
         .observed(&format!("/api/v1/sealed/spaces/{space}/files"))
