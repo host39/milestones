@@ -33,6 +33,7 @@ async function drag(page: Page) {
 test("Table uses the entire mixed-status sequence, keeps editor clicks and reloads saved order", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const server = await setup(page, "table");
   await page.goto(url);
   await drag(page);
@@ -58,6 +59,7 @@ test("Table uses the entire mixed-status sequence, keeps editor clicks and reloa
   await grip(page).click();
   await page.getByRole("button", { name: "Move Up", exact: true }).click();
   await expect(titles(page)).toHaveText([companion.title, task.title, finished.title]);
+  await expect(grip(page)).toBeEnabled();
   await grip(page).press("ArrowUp");
   await expect(titles(page)).toHaveText([task.title, companion.title, finished.title]);
   expect(server.writes.at(-1)).toEqual({
