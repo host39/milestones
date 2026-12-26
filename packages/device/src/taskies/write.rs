@@ -7,12 +7,10 @@ use milestones_core::domains::taskies::{
 };
 use milestones_core::{
     ActivitySource, AppLink, AppLinks, DomainError, DomainResult, Edit, LabelAssignment, LinkApp,
-    LinkChange, Record, WorkFields, WorkHeader, WorkParent, WorkScope, stale, validate_create,
-    validate_save,
+    LinkChange, Record, WorkFields, WorkHeader, WorkParent, WorkScope, stale, validate_save,
 };
 use uuid::Uuid;
 
-use crate::rows::WorkRow;
 use crate::store::{Data, Store, is_live};
 use crate::taskies::details::ImportedTime;
 use crate::taskies::{Positions, TaskiesOutcome, TaskiesScope, row};
@@ -192,7 +190,6 @@ impl Data {
         }
         let edit = edit(self.parent(owner, parent)?, clock()?);
         let record = Record::new(owner, Some(input.id), edit.at)?;
-        validate_create(owner, &record, "work item")?;
         let item = WorkHeader::new(
             record,
             WorkFields {
@@ -207,11 +204,9 @@ impl Data {
         }
         let mut links = AppLinks::default();
         links.insert(input.reference.clone())?;
-        self.work.set(input.id, WorkRow::new(parent, item));
-        self.replace_links(input.id, links);
+        self.create_work(parent, edit, &item, Some(links))?;
         self.taskies_detail(input.id, &input.reference)?.accepted = Some(edit.at);
-        self.log(&record, owner, &["title", "links"]);
-        self.advance_parent(parent, edit)
+        Ok(())
     }
 
     fn task_edit(&self, owner: Uuid, id: Uuid) -> DomainResult<(WorkParent, Edit)> {
@@ -225,15 +220,13 @@ impl Data {
         Ok((row.parent, edit(row.record(), at)))
     }
 
-    fn revise_links(&mut self, edit: Edit, link: Option<&AppLink>) -> DomainResult<()> {
+    fn revise_links(&mut self, edit: Edit, link: &AppLink) -> DomainResult<()> {
         let row = self.work.edit(edit.id).ok_or_else(stale)?;
         let next = row.record().advance_revision(edit)?;
         row.item = with_record(&row.item, next)?;
         row.links = AppLinks::default();
         self.log(&next, edit.owner, &["links"]);
-        if let Some(link) = link {
-            self.taskies_detail(edit.id, link)?.accepted = Some(edit.at);
-        }
+        self.taskies_detail(edit.id, link)?.accepted = Some(edit.at);
         Ok(())
     }
 
@@ -249,23 +242,14 @@ impl Data {
             let Some(delta) = change.change(current) else {
                 return Ok(false);
             };
-            let mut links = self
-                .work_links
-                .get(id)
-                .map(|row| row.links.clone())
-                .unwrap_or_default();
-            let added = match delta {
-                LinkChange::Add(link) => {
-                    links.insert(link.clone())?;
-                    Some(link)
-                }
-                LinkChange::Remove(link) => {
-                    links.unlink(&link);
-                    None
-                }
+            let added = match &delta {
+                LinkChange::Add(link) => Some(link.clone()),
+                LinkChange::Remove(_) => None,
             };
-            self.replace_links(id, links);
-            self.revise_links(edit, added.as_ref())?;
+            self.change_link(parent, edit, delta)?;
+            if let Some(link) = added {
+                self.taskies_detail(id, &link)?.accepted = Some(edit.at);
+            }
             return Ok(true);
         }
         if let Some((link, summary)) = change.recurrence(current) {
@@ -276,7 +260,7 @@ impl Data {
                 .is_none_or(|old| summary.version > old.version)
             {
                 entry.recurrence = Some(summary);
-                self.revise_links(edit, Some(link))?;
+                self.revise_links(edit, link)?;
             }
             return Ok(true);
         }
@@ -373,11 +357,7 @@ impl Data {
                     && row.scope() == scope
             }) {
                 let record = Record::new(owner, None, edit_task.at)?;
-                self.require_new_id(record.id())?;
-                self.assignments.set(
-                    record.id(),
-                    LabelAssignment::new(record, scope, input.label),
-                );
+                self.assign_label(owner, &LabelAssignment::new(record, scope, input.label))?;
             }
         } else if input.linked != present {
             let edit = edit(label.record(), clock()?);
@@ -446,7 +426,7 @@ impl Data {
             entries: input.entries.clone(),
         });
         if changed {
-            self.revise_links(edit, Some(&input.reference))?;
+            self.revise_links(edit, &input.reference)?;
         }
         Ok(())
     }
