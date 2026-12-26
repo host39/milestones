@@ -689,7 +689,7 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
   test.setTimeout(60_000);
   await page.clock.install();
   await observeStream(page);
-  const firstError = Promise.withResolvers<void>();
+  const releaseFirstError = Promise.withResolvers<void>();
   let checks = 0;
   await page.route("**/web/api/auth/me", (route) =>
     route.fulfill(++checks === 1 ? { json: { data: user } } : { status: 503 })
@@ -699,7 +699,7 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
   const delays = [1000, 2000, 4000, 8000, 16000, 30000, 30000];
   await page.route("**/web/api/v1/changes/stream", async (route) => {
     if (++connections === 1) {
-      await firstError.promise;
+      await releaseFirstError.promise;
       return route.fulfill({ status: 429 });
     }
     if (connections <= delays.length) return route.fulfill({ status: 503 });
@@ -713,21 +713,23 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
   try {
     await openPlanning(page, () => page.goto(view));
     await expect(button(page, task.title)).toBeVisible();
-    await page.clock.pauseAt(new Date(Date.now() + 1000));
-    firstError.resolve();
-    await expect.poll(() => checks).toBe(2);
-    const root = page.locator("html");
-    for (const [index, delay] of delays.entries()) {
-      await expect(root).toHaveAttribute("data-stream-failures", String(index + 1));
-      await page.clock.fastForward(delay);
-    }
-    await page.clock.resume();
-    await expect(button(page, "Train booking updated")).toBeVisible();
-    expect(connections).toBe(delays.length + 1);
-    expect(checks).toBe(2);
+    // Let the workspace mount before pausing the clock that drives stream retries.
+    await page.clock.pauseAt(new Date(Date.now() + 60_000));
   } finally {
-    firstError.resolve();
+    releaseFirstError.resolve();
   }
+  await expect.poll(() => checks).toBe(2);
+  await expect(button(page, task.title)).toBeVisible();
+  const root = page.locator("html");
+  for (const [index, delay] of delays.entries()) {
+    await expect(root).toHaveAttribute("data-stream-failures", String(index + 1));
+    await page.clock.fastForward(delay);
+  }
+  await expect(root).toHaveAttribute("data-stream-deliveries", "1");
+  await page.clock.resume();
+  await expect(button(page, "Train booking updated")).toBeVisible();
+  expect(connections).toBe(delays.length + 1);
+  expect(checks).toBe(2);
 });
 
 test("keeps a foreground session expiry authoritative during a terminal stream error", async ({
