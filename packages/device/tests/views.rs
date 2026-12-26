@@ -1,6 +1,5 @@
 #[path = "views/board.rs"]
 mod board;
-mod common;
 #[path = "views/iterations.rs"]
 mod iterations;
 #[path = "views/roadmap.rs"]
@@ -14,13 +13,9 @@ use milestones_core::{
     ProjectHeader, ProjectPatch, ProjectService, ProjectStatus, ProjectView, Record, ViewChange,
     ViewLayout, ViewPatch, ViewService,
 };
-use milestones_database::repositories::{
-    PgFieldRepository, PgGoalRepository, PgProjectRepository, PgViewRepository,
-};
-use sqlx::{PgPool, query, query_scalar};
+use milestones_device::Store as Device;
+use milestones_device::rows::ViewRow;
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 fn edit(record: &Record, second: i64) -> Edit {
     Edit {
@@ -323,41 +318,51 @@ async fn competing_deletes(
     Ok(())
 }
 
-const DELETED: &str = "SELECT COUNT(*) FROM project_views JOIN records USING(owner_id,id,kind)
-    WHERE project_id = $1 AND deleted_at = 7000000";
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn views_are_atomic_and_scoped(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+#[tokio::test]
+async fn views_are_atomic_and_scoped() -> DomainResult<()> {
+    let device = Device::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
     let projects = ProjectService::new(
-        Arc::new(PgProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-            pool.clone(),
-        )))),
+        Arc::new(device.clone()),
+        Arc::new(GoalService::new(Arc::new(device.clone()))),
     );
-    let views = ViewService::new(Arc::new(PgViewRepository::new(pool.clone())));
-    let fields = FieldService::new(Arc::new(PgFieldRepository::new(pool.clone())));
+    let views = ViewService::new(Arc::new(device.clone()));
+    let fields = FieldService::new(Arc::new(device.clone()));
     board::verify(&projects, &views, &fields, owner, other).await?;
     roadmap::verify(&projects, &views, &fields, owner, other).await?;
     let deleted = lifecycle(&projects, &views, owner, other).await?;
-    assert_eq!(
-        query_scalar::<_, i64>(DELETED)
-            .bind(deleted)
-            .fetch_one(&pool)
-            .await?,
-        4
-    );
+    let removed = device
+        .pending()?
+        .into_iter()
+        .filter(|change| change.kind == "view")
+        .filter_map(|change| change.content)
+        .map(|bytes| serde_json::from_slice::<ViewRow>(&bytes).expect("view fixture"))
+        .filter(|row| {
+            row.view.project_id() == deleted
+                && row.view.record().deleted_at() == Some(Timestamp::from_second(7).unwrap())
+        })
+        .count();
+    assert_eq!(removed, 4);
     competing_deletes(&projects, &views, owner).await?;
     let parent = project(&projects, owner).await?;
     let list = views
         .list(owner, parent.id(), PaginationOptions::default())
         .await?;
-    query("UPDATE records SET revision = $1 WHERE id = $2")
-        .bind(i64::MAX)
-        .bind(list.items[1].id())
-        .execute(&pool)
-        .await?;
+    let revised = &list.items[1];
+    let content = device.content("view", revised.id())?.expect("fixture view");
+    let mut row: ViewRow = serde_json::from_slice(&content.bytes).expect("fixture view");
+    let old = row.view.record();
+    let record = Record::restore(
+        old.owner(),
+        old.id(),
+        old.created_at(),
+        old.updated_at(),
+        i64::MAX,
+        None,
+    )?;
+    row.view = row.view.with_record(record);
+    let bytes = serde_json::to_vec(&row).expect("fixture view");
+    device.load([("view", revised.id(), Some(bytes.as_slice()))])?;
     assert_eq!(
         projects
             .delete(edit(parent.record(), 7))
@@ -374,15 +379,22 @@ async fn views_are_atomic_and_scoped(pool: PgPool) -> TestResult {
             .total,
         3
     );
-    query(
-        "ALTER TABLE project_views ADD CONSTRAINT fail_defaults
-         CHECK (sort_order <> 1) NOT VALID",
-    )
-    .execute(&pool)
-    .await?;
-    let count = || query_scalar::<_, i64>("SELECT COUNT(*) FROM records").fetch_one(&pool);
-    let before = count().await?;
-    assert!(project(&projects, owner).await.is_err());
-    assert_eq!(count().await?, before);
+    device.confirm();
+    let speculative = project(&projects, owner).await?;
+    assert_eq!(
+        views
+            .list(owner, speculative.id(), PaginationOptions::default())
+            .await?
+            .total,
+        3
+    );
+    device.revert();
+    assert!(projects.get(owner, speculative.id()).await.is_err());
+    assert!(
+        views
+            .list(owner, speculative.id(), PaginationOptions::default())
+            .await
+            .is_err()
+    );
     Ok(())
 }
