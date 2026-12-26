@@ -1,6 +1,8 @@
 mod common;
 #[path = "common/vaults.rs"]
 mod fixture;
+#[path = "common/sealer.rs"]
+mod fixture_keys;
 
 use std::time::Duration;
 
@@ -14,6 +16,7 @@ use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
 use crate::fixture::vaults;
+use crate::fixture_keys::sealer;
 
 const QUOTA_LOCK: i32 = i32::from_be_bytes(*b"mquo");
 
@@ -91,7 +94,7 @@ async fn ciphertext_retirement_releases_quota_only_for_unreferenced_files(
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
     let uploads = PgAttachmentRepository::new(pool.clone());
-    let records = PgSealedRepository::new(pool.clone(), Some(8), 1024);
+    let records = PgSealedRepository::new(pool.clone(), sealer(), Some(8), 1024);
     let account = records.spaces(owner).await?[0];
     let actor = ObservedAccount {
         id: owner,

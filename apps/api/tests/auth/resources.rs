@@ -195,12 +195,13 @@ async fn sessions_for(
     fixture: Fixture,
 ) -> (Router, Value, Value) {
     let setup = RandomTokens.issue().0;
-    let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
         .public_url(crate::SERVER)
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
-        .encryption(EncryptionConfig::new(encryption_key.expose()).expect("encryption key"))
+        .encryption(
+            EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY).expect("fixture key"),
+        )
         .registration(Signups::Open)
         .build()
         .expect("provider configuration");

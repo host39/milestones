@@ -26,7 +26,7 @@ pub fn connect_options(config: &DbConfig) -> PgConnectOptions {
 }
 
 /// Pool sizing from the config. Callers may override, for example `max_connections(1)` for
-/// one-shot migrate and seed runs.
+/// one-shot migration commands.
 pub fn pool_options(config: &DbConfig) -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(config.pool_max)

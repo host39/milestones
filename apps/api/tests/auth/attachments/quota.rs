@@ -183,7 +183,7 @@ async fn shared(pool: &DbPool, owner: &Device<'_>, editor: &Device<'_>) -> Strin
     .execute(pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO sealed_members(space_id, account_id, role, invited_as, accepted_at) VALUES ($1,$2,'editor','fixture',now())")
+    sqlx::query("INSERT INTO sealed_members(space_id, account_id, role, accepted_at) VALUES ($1,$2,'editor',now())")
         .bind(group).bind(editor_id).execute(pool).await.unwrap();
 
     format!("/api/v1/sealed/spaces/{group}/files")

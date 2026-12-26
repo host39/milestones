@@ -11,7 +11,7 @@ mod sealed;
 pub use crate::repositories::attachments::{
     ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, PgAttachmentRepository,
 };
-pub use crate::repositories::audit::{AuditEntry, PgAuditRepository};
+pub use crate::repositories::audit::{AUDIT_PEER_FIELD, AuditEntry, PgAuditRepository};
 pub use crate::repositories::changes::PgChangeRepository;
 pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
 pub use crate::repositories::mcp::{MCP_UNDO_FIELD, PgMcpRepository};
