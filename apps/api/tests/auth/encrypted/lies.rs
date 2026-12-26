@@ -20,7 +20,10 @@ pub async fn friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>
     verify_friends(first, second).await
 }
 
-async fn private_friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>, Keys); 2] {
+pub(super) async fn private_friends(
+    lines: [&Line; 2],
+    sessions: [&Value; 2],
+) -> [(Engine<Line>, Keys); 2] {
     let first = start_private(lines[0], sessions[0]).await;
     let second = start_private(lines[1], sessions[1]).await;
     verify_friends(first, second).await
@@ -773,7 +776,11 @@ async fn another_owner_device_can_complete_a_pending_invitation(pool: DbPool) {
     assert_eq!(titles(&member, &tasks).await, ["Dig"]);
 }
 
-async fn remove_with_lost_decision_answer(owner: &Engine<Line>, wire: &Line, path: &str) {
+pub(super) async fn remove_with_lost_decision_answer(
+    owner: &Engine<Line>,
+    wire: &Line,
+    path: &str,
+) {
     assert_eq!(
         wire.lose_decision_answer.replace(Some(owner.account())),
         None
