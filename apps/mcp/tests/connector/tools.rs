@@ -37,7 +37,7 @@ impl Endpoint<'_> {
 }
 
 // MCP lists iterations but only the planning API creates them.
-async fn append(device: &Engine<Http>, path: String, revision: &Value, body: Value) -> Value {
+async fn append(device: &Engine<Http>, path: String, revision: i64, body: Value) -> Value {
     let reply = device
         .request(Call {
             method: "POST".to_owned(),
@@ -62,7 +62,7 @@ async fn iteration_args(device: &Engine<Http>, project: &Value) -> Value {
     let field = append(
         device,
         path.clone(),
-        &project["revision"],
+        project["revision"].as_i64().expect("MCP project revision"),
         json!({
             "title":"Sprint", "type":"iteration"
         }),
@@ -72,7 +72,11 @@ async fn iteration_args(device: &Engine<Http>, project: &Value) -> Value {
     append(
         device,
         format!("{path}/{field_id}/iterations"),
-        &field["revision"],
+        field["revision"]
+            .as_str()
+            .expect("field revision")
+            .parse()
+            .expect("numeric revision"),
         json!({
             "firstDate":"2030-01-07", "durationDays":5, "count":2, "breakDays":2
         }),
