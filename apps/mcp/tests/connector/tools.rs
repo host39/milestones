@@ -9,26 +9,17 @@ enum Endpoint<'a> {
     Local(&'a mut Bridge),
 }
 
-async fn settings(world: &World, project: Option<&str>) {
+async fn connection(world: &World, name: &str, project: Option<&str>) -> Http {
     let ids = project.map(|id| [id]);
-    let body = json!({"enabled":true, "allowDestructive":false, "projectIds":ids});
-    send(&world.http(), "PUT", "/api/v1/mcp/settings", body).await;
+    let body = json!({
+        "name":name, "write":true, "allowDestructive":false, "projectIds":ids, "expiresInDays":1
+    });
+    let issued = send(&world.http(), "POST", "/api/v1/mcp/connections", body).await;
+    let token = issued["data"]["token"].as_str().expect("connection token");
+    Http::new(&world.url, Some(token)).expect("server")
 }
 
 impl Endpoint<'_> {
-    async fn restrict(&self, world: &World, project: Option<&str>) {
-        match self {
-            Self::Hosted(_) => settings(world, project).await,
-            Self::Local(_) => {
-                let mut command = "access --write".to_owned();
-                if let Some(project) = project {
-                    command.push_str(&format!(" --project {project}"));
-                }
-                world.run(&command, &[]).await.expect("access");
-            }
-        }
-    }
-
     async fn tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
         match self {
             Self::Local(bridge) => call(bridge, name, arguments).await,
@@ -140,19 +131,43 @@ async fn check_tools(world: &World, device: &Engine<Http>, mut rpc: Endpoint<'_>
     );
     edit["revision"] = updated["revision"].clone();
 
-    rpc.restrict(world, allowed["id"].as_str()).await;
+    // A hosted grant belongs to the token. Changing the account defaults leaves it intact.
+    let allowed = allowed["id"].as_str().expect("other project");
+    let selected;
+    let mut scoped = match &mut rpc {
+        Endpoint::Hosted(_) => {
+            selected = connection(world, "Selected", Some(allowed)).await;
+            Endpoint::Hosted(&selected)
+        }
+        Endpoint::Local(bridge) => {
+            let line = format!("access --write --project {allowed}");
+            world.run(&line, &[]).await.expect("select one project");
+            Endpoint::Local(bridge)
+        }
+    };
+    let visible = scoped
+        .tool("list_projects", json!({}))
+        .await
+        .expect("scope");
+    assert_eq!(visible["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(visible["items"][0]["id"], allowed);
     for (name, args, expected) in [
         ("list_iterations", iterations, CallError::OutOfReach),
         ("update_goal", edit, CallError::EveryProject),
         ("unlink_task", link.clone(), CallError::OutOfReach),
     ] {
         assert_eq!(
-            rpc.tool(name, args).await.unwrap_err(),
+            scoped.tool(name, args).await.unwrap_err(),
             expected.to_string(),
             "{name}"
         );
     }
-    rpc.restrict(world, None).await;
+    if matches!(rpc, Endpoint::Local(_)) {
+        world
+            .run("access --write", &[])
+            .await
+            .expect("all projects");
+    }
     let goals = rpc.tool("list_goals", json!({})).await.expect("goals");
     assert_eq!(goals["items"][0]["title"], "Publish");
     let query = json!({"projectId":project["id"]});
@@ -172,12 +187,9 @@ async fn check_tools(world: &World, device: &Engine<Http>, mut rpc: Endpoint<'_>
 async fn hosted_iterations_goals_and_links(pool: DbPool) {
     let world = World::new(pool).await;
     let device = world.device().await;
-    settings(&world, None).await;
-    let issued = send(&world.http(), "POST", "/api/v1/mcp/connections", json!({
-        "name":"Test", "write":true, "allowDestructive":false, "projectIds":null, "expiresInDays":1
-    })).await;
-    let token = issued["data"]["token"].as_str().expect("connection token");
-    let http = Http::new(&world.url, Some(token)).expect("server");
+    let body = json!({"enabled":true, "allowDestructive":false, "projectIds":null});
+    send(&world.http(), "PUT", "/api/v1/mcp/settings", body).await;
+    let http = connection(&world, "All", None).await;
     check_tools(&world, &device, Endpoint::Hosted(&http)).await;
 }
 
