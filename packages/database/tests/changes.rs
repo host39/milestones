@@ -131,3 +131,74 @@ async fn parallel_device_writes_each_advance_the_owner_cursor_once(pool: PgPool)
     assert!(second_page[0].seq > first_page[0].seq);
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn displacing_the_last_reference_retires_only_the_file_used_by_that_write(
+    pool: PgPool,
+) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    vaults(&pool, owner, other).await?;
+    let records = PgSealedRepository::new(pool.clone(), None, 1024);
+    let account = records.spaces(owner).await?[0];
+    let [old, replacement, staged] = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+    sqlx::query("INSERT INTO sealed_files (id,owner_id,byte_size) SELECT id,$1,8 FROM unnest($2::uuid[]) AS id")
+        .bind(owner)
+        .bind([old, replacement, staged])
+        .execute(&pool)
+        .await?;
+
+    let mut first = change(account, RecordKind::Attachment, Uuid::now_v7(), 1, false);
+    let mut second = change(account, RecordKind::Attachment, Uuid::now_v7(), 1, false);
+    first.file = Some(old);
+    second.file = Some(old);
+    assert!(
+        records
+            .push(
+                owner,
+                &[account],
+                &[first.clone(), second.clone()],
+                None,
+                None
+            )
+            .await?
+    );
+
+    let retired = || {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT file_id FROM retired_attachments WHERE owner_id=$1 ORDER BY file_id",
+        )
+        .bind(owner)
+        .fetch_all(&pool)
+    };
+    first.file = Some(replacement);
+    first.version = 2;
+    assert!(
+        records
+            .push(owner, &[account], &[first], None, None)
+            .await?
+    );
+    assert!(retired().await?.is_empty());
+
+    second.file = None;
+    second.removed = true;
+    second.version = 2;
+    assert!(
+        records
+            .push(owner, &[account], &[second], None, None)
+            .await?
+    );
+    assert_eq!(retired().await?, [old]);
+    let stored: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM sealed_files WHERE owner_id=$1 ORDER BY id")
+            .bind(owner)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(
+        stored
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        [replacement, staged].into_iter().collect()
+    );
+    Ok(())
+}

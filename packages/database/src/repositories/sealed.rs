@@ -110,6 +110,15 @@ const WRITE: &str = concat!(
        removed = excluded.removed, feed_position = excluded.feed_position"
 );
 
+const DISPLACED_FILES: &str =
+    "SELECT DISTINCT r.file_id FROM unnest($1::uuid[], $2::text[], $3::uuid[], $4::uuid[])
+         AS c(space_id, kind, id, file_id)
+     JOIN sealed_records r ON (r.space_id,r.kind,r.id)=(c.space_id,c.kind,c.id)
+     WHERE c.kind='attachment' AND r.file_id IS NOT NULL AND r.file_id IS DISTINCT FROM c.file_id";
+
+const RETIRE_DISPLACED: &str = "DELETE FROM sealed_files f WHERE f.id=ANY($1)
+     AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id=f.id)";
+
 const ADVANCE: &str = "UPDATE sealed_spaces s SET seq = c.seq
      FROM (SELECT space_id, max(seq) AS seq FROM sealed_records WHERE space_id = ANY($1)
        GROUP BY space_id) c
@@ -332,7 +341,7 @@ macro_rules! bind {
     };
 }
 
-/// The caller holds the lock of every space. Reports whether it wrote anything.
+/// The caller holds the owner locks and the lock of every space. Reports whether it wrote anything.
 async fn write(
     tx: &mut Transaction<'_, Postgres>,
     columns: &Columns<'_>,
@@ -358,10 +367,31 @@ async fn write(
     if let Some(limit) = limit {
         quota::changes(tx, columns, limit).await?;
     }
+    let displaced = if columns.kinds.contains(&"attachment") {
+        sqlx::query_scalar::<_, Uuid>(DISPLACED_FILES)
+            .bind(&columns.spaces)
+            .bind(&columns.kinds)
+            .bind(&columns.ids)
+            .bind(&columns.files)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(failed)?
+    } else {
+        Vec::new()
+    };
     bind!(sqlx::query(WRITE), columns)
         .execute(&mut **tx)
         .await
         .map_err(failed)?;
+    if !displaced.is_empty() {
+        // Files uploaded for another request remain staged, and moving or sharing an
+        // attachment can leave a live reference in another space.
+        sqlx::query(RETIRE_DISPLACED)
+            .bind(&displaced)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+    }
     for statement in [ADVANCE, NOTIFY] {
         sqlx::query(statement)
             .bind(&columns.spaces)
