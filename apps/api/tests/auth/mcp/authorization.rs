@@ -91,7 +91,7 @@ async fn hosted_requests_recheck_access_after_waiting(pool: DbPool) {
     let revoked = owner
         .write(
             "DELETE",
-            &format!("/api/auth/tokens/{writer_id}"),
+            &format!("/api/v1/mcp/connections/{writer_id}"),
             None,
             Value::Null,
         )
