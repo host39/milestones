@@ -13,7 +13,9 @@ use milestones_contracts::sealed::{
     BackupCollisionRequest, BackupPositionDto, BackupReplacementDto, SaveSealedRequest,
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse};
-use milestones_core::domains::sealed::{BackupReplacement, BackupTransfer, MAX_SEALED_BODY};
+use milestones_core::domains::sealed::{
+    BackupReplacement, BackupTransfer, MAX_SEALED_BODY, replacement_conflict,
+};
 use milestones_core::{DomainError, DomainResult, MAX_BACKUP_ROWS};
 use milestones_middleware::{Caller, HttpError, JsonBody, deadline};
 use serde::de::DeserializeOwned;
@@ -87,13 +89,19 @@ async fn position(
     State(state): State<AppState>,
     caller: Caller,
 ) -> Result<Json<DetailsResponse<BackupReplacementDto>>, HttpError> {
+    let key_id = state
+        .encryption
+        .require_vault(caller.user_id)
+        .await?
+        .kid
+        .to_string();
     let position = state
         .encryption
         .service
         .backup_position(caller.user_id)
         .await?;
     Ok(details(BackupReplacementDto {
-        key_id: position.key_id,
+        key_id,
         owned_revision: position.owned_revision,
         spaces: position
             .spaces
@@ -223,8 +231,11 @@ async fn restore(
     let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
     encryption.admit(caller.user_id, &spaces, &changes).await?;
     if let Some(position) = input.replacement {
+        let current = encryption.require_vault(caller.user_id).await?;
+        if current.kid.to_string() != position.key_id {
+            return Err(replacement_conflict().into());
+        }
         let replacement = BackupReplacement {
-            key_id: position.key_id,
             owned_revision: position.owned_revision,
             spaces: position
                 .spaces

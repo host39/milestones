@@ -299,15 +299,13 @@ pub struct BackupTransfer {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct BackupReplacement {
-    pub key_id: String,
     pub owned_revision: i64,
     pub spaces: Vec<(Uuid, Uuid, i64)>,
 }
 
 impl BackupReplacement {
     pub fn check(&self, account: Uuid) -> DomainResult<()> {
-        if self.key_id.len() != KID
-            || self.owned_revision < 0
+        if self.owned_revision < 0
             || self.spaces.len() > MAX_BACKUP_ROWS
             || self.spaces.windows(2).any(|pair| pair[0].0 >= pair[1].0)
             || self
@@ -544,11 +542,10 @@ impl SealedService {
             .iter()
             .find(|space| space.0 == account)
             .ok_or_else(replacement_conflict)?;
-        if changes.iter().any(|change| {
-            change.space != account
-                || change.history != Some(*history)
-                || change.content.kid != replacement.key_id
-        }) {
+        if changes
+            .iter()
+            .any(|change| change.space != account || change.history != Some(*history))
+        {
             return Err(DomainError::validation(
                 "Seal a new private snapshot under the current key.",
             )
