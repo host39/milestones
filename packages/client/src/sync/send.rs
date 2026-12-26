@@ -157,7 +157,7 @@ impl State {
                 .filter_map(|(key, kept)| {
                     (key.0 == RecordKind::Work.as_str() && kept.removed).then_some(key.1)
                 });
-            store.separate_links(self.account, removed)?;
+            store.forget_removed_links(removed)?;
         }
         let mut outgoing = self.outgoing(store)?;
         // A record that moves is added first, so that it is never missing on the server. A project

@@ -127,14 +127,18 @@ impl TaskiesDetails for Store {
                 {
                     continue;
                 }
-                for link in data
-                    .links_of(row)
+                let Some(private) = data.work_links.get(row.id()) else {
+                    continue;
+                };
+                for link in private
+                    .links
                     .as_slice()
                     .iter()
                     .filter(|link| link.app() == LinkApp::Taskies)
                 {
-                    let accepted_at = data
-                        .details(owner, row.id())
+                    let accepted_at = private
+                        .details
+                        .iter()
                         .find(|entry| entry.link == *link)
                         .and_then(|entry| entry.accepted);
                     rows.push((row, link, accepted_at));

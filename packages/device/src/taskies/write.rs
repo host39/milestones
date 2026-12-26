@@ -224,7 +224,6 @@ impl Data {
         let row = self.work.edit(edit.id).ok_or_else(stale)?;
         let next = row.record().advance_revision(edit)?;
         row.item = with_record(&row.item, next)?;
-        row.links = AppLinks::default();
         self.log(&next, edit.owner, &["links"]);
         self.taskies_detail(edit.id, link)?.accepted = Some(edit.at);
         Ok(())

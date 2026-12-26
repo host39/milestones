@@ -242,7 +242,14 @@ impl<'a> Reader<'a> {
             });
             self.push_record("tasks", work.record(), row);
             ids.push(id);
-            for (position, link) in self.data.links_of(work).as_slice().iter().enumerate() {
+            for (position, link) in self
+                .data
+                .work_links
+                .get(id)
+                .into_iter()
+                .flat_map(|private| private.links.as_slice())
+                .enumerate()
+            {
                 let row = json!({
                     "projectId": project,
                     "workId": id,
@@ -726,9 +733,9 @@ impl Writer<'_> {
         let mut rows = BTreeMap::new();
         for (parent, item) in &draft.work {
             let record = self.record(item.record())?;
-            let mut row = WorkRow::new(*parent, item.clone().with_record(record));
+            let row = WorkRow::new(*parent, item.clone().with_record(record));
             if let Some(links) = draft.work_links.get(&item.id()) {
-                row.links = links.clone();
+                self.data.replace_links(item.id(), links.clone());
             }
             rows.insert(item.id(), row);
         }
