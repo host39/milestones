@@ -132,13 +132,13 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_IP_FAILURE_LIMIT` | No | `30` | Failed sign-in attempts per client IP within the failure window |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | No | `60` | Public auth requests per client IP per minute, including bursts up to this value |
 
-`server reseal` rotates server-readable fields, including pending invitation handles, security audit peer addresses, and MCP undo data. The command keeps audit event IDs, actors, timestamps, and outcomes intact.
+`server reseal` rotates server-readable fields. The Milestones columns are `public.sealed_members.invited_as` for pending invitation handles, `public.security_audit.peer_address` for audit peer addresses, and `public.mcp_actions.undo` for MCP undo data. The command keeps audit event IDs, actors, timestamps, and outcomes intact.
 
 The server refuses to start when an `AUTH_*` setting has no effect, for example one of a sign-in method that is off. The error names it. Without `password`, remove `AUTH_OPAQUE_SETUP`, `AUTH_REGISTRATION` and the `AUTH_LOCKOUT_*` settings.
 
 The pinned rsauth provider uses a 15-minute failure window. Account lockouts are shared through PostgreSQL. The two per-IP limits are kept in memory by each API instance, and its native and browser routes share those limits.
 
-`make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. If the file predates rsauth, add `AUTH_PUBLIC_URL` and the three secrets from your secret store or securely transfer fresh values generated on a clean development checkout. Use development secrets for local work.
+`make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. Use development secrets for local work. For a deployment, set `AUTH_PUBLIC_URL` and supply the required auth secrets from your secret store.
 
 Inject deployment secrets from your secret store. Keep the OPAQUE setup and name key identical across API instances and include them in your secure backups. Losing them can prevent password sign-in or make stored display names unreadable. Give the setup token only to the operator who creates the first administrator.
 
