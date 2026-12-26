@@ -8,7 +8,7 @@ use milestones_database::operations::migrate;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{TestResult, owners};
+use crate::common::{TestResult, owners, vaults};
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
@@ -72,29 +72,10 @@ async fn rejects(pool: &PgPool, sql: &'static str, state: &str) {
     assert_eq!(database.code().as_deref(), Some(state), "{sql}: {error}");
 }
 
-/// Seed just the foreign-key graph. The vault service tests exercise the keys and envelopes.
 async fn fixture(pool: &PgPool, (owner, other): (Uuid, Uuid)) -> sqlx::Result<()> {
-    sqlx::query(
-        "INSERT INTO auth.vaults(created_at, updated_at, epoch, user_id, kid, verifier, seal, scheme)
-         SELECT now(), now(), 1, id, 'test', 'test', 'test', 'rsauth/v1'
-         FROM auth.users WHERE id IN ($1, $2)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(owner)
-    .bind(other)
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "INSERT INTO sealed_accounts(owner_id)
-         SELECT user_id FROM auth.vaults WHERE user_id IN ($1,$2)",
-    )
-    .bind(owner)
-    .bind(other)
-    .execute(pool)
-    .await?;
+    vaults(pool, owner, other).await?;
     sqlx::raw_sql(
-        "INSERT INTO sealed_spaces(id, owner_id, kind) SELECT owner_id, owner_id, 'account' FROM sealed_accounts;
-         INSERT INTO sealed_records(space_id, id, seq, kind, version, kid, sealed)
+        "INSERT INTO sealed_records(space_id, id, seq, kind, version, kid, sealed)
          SELECT id, uuidv7(), 1, 'project', 1, repeat('A',22), 'SSQ' FROM sealed_spaces;",
     )
     .execute(pool)
