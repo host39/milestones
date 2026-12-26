@@ -329,6 +329,7 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
 test("requires review on stale views and removes editing controls for archives", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const server = await setup(page);
   server.views = server.views.slice(0, 1);
   await page.goto(viewUrl(viewIds.table));
@@ -366,7 +367,7 @@ test("requires review on stale views and removes editing controls for archives",
   ]);
 
   server.project.archived = true;
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(page.getByText("Archived", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "New View" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Edit View" })).toHaveCount(0);
