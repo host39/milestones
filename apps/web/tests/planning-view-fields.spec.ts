@@ -234,7 +234,15 @@ test("deduplicates near-viewport tasks and bounds the projection by both tasks a
     order,
   }));
   state.view = { ...state.view, visibleFieldIds: state.fields.map(({ id }) => id) };
-  await page.goto(url);
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.ok() &&
+        new URL(response.url()).pathname === `${viewsPath}/${state.view.id}/field-values`,
+      { timeout: 15000 }
+    ),
+    page.goto(url),
+  ]);
   await expect(fieldCell(page, state.tasks[0].id, state.fields[0].id)).toBeVisible();
   await expect.poll(() => state.requests.length).toBeGreaterThan(1);
   const last = state.tasks.at(-1);
