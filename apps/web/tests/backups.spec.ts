@@ -382,7 +382,9 @@ test("reports unavailable attachment storage without retrying", async ({ page, d
   device.respond(() => refused("ATTACHMENTS_UNAVAILABLE", "Attachment storage is unavailable."));
   await prepare(page);
   await button(page, "Download ZIP").click();
-  await expect(page.getByRole("alert")).toContainText("Attachment storage is unavailable");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Attachment storage is unavailable" })
+  ).toBeVisible();
   expect(device.calls).toHaveLength(1);
 });
 
