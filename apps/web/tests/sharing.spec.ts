@@ -704,7 +704,7 @@ test("nothing about people shows until someone else joined", async ({ page }) =>
     member(robin, "robin", "editor", { joined: false, username: null }),
   ]);
   await page.route("**/web/api/v1/planning/tasks?*", (route) => route.fulfill(list([task])));
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Assignee" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Workload" })).toHaveCount(0);
@@ -723,13 +723,19 @@ test("Home shows only the tasks assigned to the account", async ({ page }) => {
     });
   });
   await dates(page);
-  await page.goto("/#/");
+  const taskRead = () =>
+    page.waitForResponse(
+      (response) =>
+        response.ok() && new URL(response.url()).pathname === "/web/api/v1/planning/open-tasks",
+      { timeout: 15000 }
+    );
+  await Promise.all([taskRead(), page.goto("/#/")]);
   const due = page.getByRole("region", { name: "Tasks Due" });
   await expect(due.getByText(packing.title)).toBeVisible();
   await due.getByRole("checkbox", { name: "Assigned to Me" }).check();
   await expect(due.getByText(packing.title)).toHaveCount(0);
   await expect(due.getByText(passport.title)).toBeVisible();
-  await page.reload();
+  await Promise.all([taskRead(), page.reload()]);
   await expect(due.getByRole("checkbox", { name: "Assigned to Me" })).toBeChecked();
 });
 
