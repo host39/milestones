@@ -5,7 +5,7 @@ import type {
   TaskDto,
 } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
-import { projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { projectUrl, setup, signedInOwner, task, viewsPath } from "./fixtures/order";
 import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
@@ -124,10 +124,17 @@ async function openSubtasks(page: Page) {
 test("opens a linked subtask from its permalink with the signed-in account", async ({ page }) => {
   const { state } = await mockSubtasks(page);
   const linked = state.rows[0];
-  await page.route(`/web/api/v1/tasks/${linked.id}`, (route) =>
-    route.fulfill({ json: { data: linked }, headers: { ETag: etag(linked.revision) } })
-  );
-  await page.goto(`/#/tasks/${linked.id}`);
+  const permalink = `/web/api/v1/tasks/${linked.id}`;
+  await page.route(permalink, (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(signedInOwner);
+    return route.fulfill({ json: { data: linked }, headers: { ETag: etag(linked.revision) } });
+  });
+  await Promise.all([
+    page.waitForResponse((response) => response.ok() && response.url().endsWith(permalink), {
+      timeout: 15000,
+    }),
+    page.goto(`/#/tasks/${linked.id}`),
+  ]);
   const details = page.getByRole("dialog", { name: "Subtask Details", exact: true });
   await expect(details.getByLabel("Task title", { exact: true })).toHaveValue(linked.title);
   await expect(details.getByText("Subtasks", { exact: true })).toHaveCount(0);
