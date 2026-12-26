@@ -300,6 +300,10 @@ async fn a_former_viewer_can_transfer_a_supplied_protected_backup_without_claimi
     )
     .await;
     share().await;
+    viewer
+        .sync()
+        .await
+        .expect("the fresh device sees the later invitation");
     assert_eq!(original_status().await, 200);
     assert_eq!(titles(&viewer, &tasks).await, ["Plant", "Water"]);
     assert_eq!(titles(&viewer, &copied_tasks).await, ["Plant"]);
