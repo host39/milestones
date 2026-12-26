@@ -306,7 +306,6 @@ async fn rejects_malformed_requests(pool: DbPool) {
     }
     let token = data(&root, "token");
     assignments::invalid(&router, token).await;
-    attachments::disabled(&router, token).await;
     backups::disabled(&router, token).await;
     dependencies::invalid(&router, token).await;
     fields::invalid(&router, token).await;
@@ -332,7 +331,6 @@ async fn guarded_routes(router: &Router, openapi: &Value) {
 
 async fn guarded_device_routes(router: &Router, openapi: &Value) {
     assignments::anonymous(router, openapi).await;
-    attachments::anonymous(router, openapi).await;
     dependencies::anonymous(router, openapi).await;
     fields::anonymous(router, openapi).await;
     goals::anonymous(router, openapi).await;

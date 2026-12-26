@@ -194,7 +194,7 @@ async fn shared(pool: &DbPool, owner: &Device<'_>, editor: &Device<'_>) -> Strin
 async fn sealed_upload_slots_follow_the_authenticated_editor(pool: DbPool) {
     let (root, storage) = crate::sealed::storage(&pool).await;
     let (router, user, admin) =
-        sessions_with_config(pool.clone(), Some((storage, 10_000)), config()).await;
+        raw_sessions_with_config(pool.clone(), Some((storage, 10_000)), config()).await;
     let owner = Device::new(&router, &user).await;
     let editor = Device::new(&router, &admin).await;
     let files = shared(&pool, &owner, &editor).await;
