@@ -17,5 +17,5 @@ pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
 pub use crate::repositories::mcp::{MCP_UNDO_FIELD, PgMcpRepository};
 pub use crate::repositories::owner::{WriteSession, with_mcp_write, with_write_session};
 pub use crate::repositories::sealed::{
-    KeyWriteGuard, KeyWrites, PgSealedRepository, PgVaultCleanup,
+    INVITATION_HANDLE_FIELD, KeyWriteGuard, KeyWrites, PgSealedRepository, PgVaultCleanup,
 };
