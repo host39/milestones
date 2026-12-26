@@ -283,6 +283,12 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         state.require_recovered()?;
+        if state.spaces.values().any(|held| held.sharing_pending) {
+            return Err(Fault::rule(
+                "Finish updating sharing before replacing your key.",
+                "SHARING_UNAVAILABLE",
+            ));
+        }
         let header = self.read_vault(&mut state).await?;
         let (circle, sharing) = state.circle.renew(&keys)?;
         let (request, header) = keys.rotate(

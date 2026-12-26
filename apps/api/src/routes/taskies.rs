@@ -17,7 +17,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::{Builder, Uuid, Variant, Version};
 
-use crate::{AppState, BrowserRequest};
+use crate::{AppConfig, AppState, BrowserRequest};
 
 const LINK_HEADER: HeaderName = HeaderName::from_static("x-taskies-link");
 
@@ -237,6 +237,12 @@ struct ReferenceTarget {
     id: String,
 }
 
+impl ReferenceTarget {
+    fn link(self) -> Result<AppLink, DomainError> {
+        AppLink::new(LinkApp::Taskies, self.server, self.id)
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct PlanningTarget {
@@ -286,18 +292,9 @@ impl TryFrom<WirePush> for ReferencePush {
             id: push.id,
             base: push.base,
             data: push.data,
-            completion_for: push
-                .completion_for
-                .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
-                .transpose()?,
-            title_for: push
-                .title_for
-                .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
-                .transpose()?,
-            notes_for: push
-                .notes_for
-                .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
-                .transpose()?,
+            completion_for: push.completion_for.map(ReferenceTarget::link).transpose()?,
+            title_for: push.title_for.map(ReferenceTarget::link).transpose()?,
+            notes_for: push.notes_for.map(ReferenceTarget::link).transpose()?,
             planning_for: push
                 .planning_for
                 .map(|target| {
@@ -309,10 +306,7 @@ impl TryFrom<WirePush> for ReferencePush {
                         .map(|reference| (reference, field))
                 })
                 .transpose()?,
-            deletion_for: push
-                .deletion_for
-                .map(|target| AppLink::new(LinkApp::Taskies, target.server, target.id))
-                .transpose()?,
+            deletion_for: push.deletion_for.map(ReferenceTarget::link).transpose()?,
         })
     }
 }
@@ -333,12 +327,25 @@ struct WireAccepted {
     seq: i64,
 }
 
-impl From<Accepted> for WireAccepted {
-    fn from(value: Accepted) -> Self {
+impl WireAccepted {
+    fn new(kind: &'static str, value: Accepted) -> Self {
         Self {
-            kind: "tasks",
+            kind,
             id: value.id,
             seq: value.sequence,
+        }
+    }
+}
+
+impl SyncResponse {
+    /// The answer to one paired edit.
+    fn accepted(kind: &'static str, value: Accepted) -> Self {
+        Self {
+            cursor: value.sequence,
+            accepted: vec![WireAccepted::new(kind, value)],
+            rejected: Vec::new(),
+            pull: Vec::new(),
+            more: false,
         }
     }
 }
@@ -411,7 +418,7 @@ impl From<SyncPage> for SyncResponse {
             accepted: result
                 .accepted
                 .into_iter()
-                .map(WireAccepted::from)
+                .map(|value| WireAccepted::new("tasks", value))
                 .collect(),
             rejected: result
                 .rejected
@@ -473,184 +480,78 @@ async fn pull(
         &headers,
     )?;
     let after = cursor(request.cursor)?;
-    if let Some(project) = request.labels_project_id {
-        if !request.push.is_empty()
-            || request.project_id.is_some()
-            || request.task_id.is_some()
-            || request.paired_create.is_some()
-            || request.paired_deletion_state.is_some()
-            || request.paired_time.is_some()
-            || request.paired_label.is_some()
-        {
-            return Err(
-                DomainError::validation("Read one project's available labels by itself.").into(),
-            );
-        }
-        if !state.config.taskies_reference_writes_enabled {
-            return Err(DomainError::business_rule(
+    let owner = caller.user_id;
+    let service = &state.taskies;
+    let flags = &state.config;
+    let writes = flags.taskies_reference_writes_enabled;
+    let reply = match request.action()? {
+        SyncAction::Labels(project) => {
+            require(
+                writes,
                 "Taskies label links are disabled.",
                 "TASKIES_LABEL_DISABLED",
-            )
-            .into());
+            )?;
+            service.pull_labels(owner, after, project).await?.into()
         }
-        return Ok(Json(
-            state
-                .taskies
-                .pull_labels(caller.user_id, after, project)
-                .await?
-                .into(),
-        ));
-    }
-    if let Some(label) = request.paired_label {
-        if after != 0
-            || !request.push.is_empty()
-            || request.project_id.is_some()
-            || request.task_id.is_some()
-            || request.paired_create.is_some()
-            || request.paired_deletion_state.is_some()
-            || request.paired_time.is_some()
-        {
-            return Err(
-                DomainError::validation("Send one Taskies label link edit by itself.").into(),
-            );
-        }
-        if !state.config.taskies_reference_writes_enabled {
-            return Err(DomainError::business_rule(
+        SyncAction::PairLabel(label) => {
+            require(
+                writes,
                 "Taskies label links are disabled.",
                 "TASKIES_LABEL_DISABLED",
-            )
-            .into());
+            )?;
+            let kind = match label.assign_project_id {
+                Some(_) => "tasks",
+                None => "labels",
+            };
+            let accepted = service.pair_label(owner, label.try_into()?).await?;
+            SyncResponse::accepted(kind, accepted)
         }
-        let kind = if label.assign_project_id.is_some() {
-            "tasks"
-        } else {
-            "labels"
-        };
-        let accepted = state
-            .taskies
-            .pair_label(caller.user_id, label.try_into()?)
-            .await?;
-        return Ok(Json(SyncResponse {
-            cursor: accepted.sequence,
-            accepted: vec![WireAccepted {
-                kind,
-                id: accepted.id,
-                seq: accepted.sequence,
-            }],
-            rejected: Vec::new(),
-            pull: Vec::new(),
-            more: false,
-        }));
-    }
-    if let Some(time) = request.paired_time {
-        if after != 0
-            || !request.push.is_empty()
-            || request.project_id.is_some()
-            || request.task_id.is_some()
-            || request.paired_create.is_some()
-            || request.paired_deletion_state.is_some()
-        {
-            return Err(DomainError::validation("Send one Taskies time import by itself.").into());
-        }
-        if !state.config.taskies_reference_writes_enabled {
-            return Err(DomainError::business_rule(
+        SyncAction::ImportTime(time) => {
+            require(
+                writes,
                 "Taskies time import is disabled.",
                 "TASKIES_TIME_DISABLED",
-            )
-            .into());
+            )?;
+            let accepted = service.import_time(owner, time.try_into()?).await?;
+            SyncResponse::accepted("tasks", accepted)
         }
-        let accepted = state
-            .taskies
-            .import_time(caller.user_id, time.try_into()?)
-            .await?;
-        return Ok(Json(SyncResponse {
-            cursor: accepted.sequence,
-            accepted: vec![accepted.into()],
-            rejected: Vec::new(),
-            pull: Vec::new(),
-            more: false,
-        }));
-    }
-    if let Some(project) = request.project_preview()? {
-        let page = state
-            .taskies
-            .pull_project(caller.user_id, after, project, request.task_id)
-            .await?;
-        return Ok(Json(page.into()));
-    }
-    let deletion_requested = request.paired_deletion_state.is_some()
-        || request
-            .push
-            .iter()
-            .any(|change| change.deletion_for.is_some());
-    if deletion_requested
-        && !(state.config.taskies_task_deletions_enabled
-            && state.config.taskies_reference_writes_enabled)
-    {
-        return Err(HttpError::Status {
-            status: StatusCode::UNPROCESSABLE_ENTITY,
-            message: "Taskies deletion sync is disabled on this server.",
-            code: "TASKIES_DELETION_DISABLED",
-        });
-    }
-    if let Some(target) = request.paired_deletion_state {
-        if after != 0
-            || !request.push.is_empty()
-            || request.task_id.is_some()
-            || request.paired_create.is_some()
-        {
-            return Err(
-                DomainError::validation("Read one paired deletion state by itself.").into(),
-            );
+        SyncAction::Project(project, task) => {
+            let page = service.pull_project(owner, after, project, task).await?;
+            page.into()
         }
-        let reference = AppLink::new(LinkApp::Taskies, target.server, target.id)?;
-        let page = state
-            .taskies
-            .paired_deletion_state(caller.user_id, target.task_id, &reference)
-            .await?;
-        return Ok(Json(page.into()));
-    }
-    if let Some(create) = request.paired_create {
-        if !(state.config.taskies_task_creates_enabled
-            && state.config.taskies_reference_writes_enabled)
-        {
-            return Err(HttpError::Status {
-                status: StatusCode::UNPROCESSABLE_ENTITY,
-                message: "Creating tasks from Taskies is disabled on this server.",
-                code: "TASKIES_CREATE_DISABLED",
-            });
+        SyncAction::DeletionState(target) => {
+            require_deletions(flags)?;
+            let reference = AppLink::new(LinkApp::Taskies, target.server, target.id)?;
+            let page = service
+                .paired_deletion_state(owner, target.task_id, &reference)
+                .await?;
+            page.into()
         }
-        if after != 0 || !request.push.is_empty() || request.task_id.is_some() {
-            return Err(
-                DomainError::validation("Send one selected Taskies creation by itself.").into(),
-            );
+        SyncAction::Create(create) => {
+            require(
+                writes && flags.taskies_task_creates_enabled,
+                "Creating tasks from Taskies is disabled on this server.",
+                "TASKIES_CREATE_DISABLED",
+            )?;
+            let accepted = service.create_task(owner, create.bind(owner)?).await?;
+            SyncResponse::accepted("tasks", accepted)
         }
-        let create = create.bind(caller.user_id)?;
-        let accepted = state.taskies.create_task(caller.user_id, create).await?;
-        return Ok(Json(SyncResponse {
-            cursor: accepted.sequence,
-            accepted: vec![accepted.into()],
-            rejected: Vec::new(),
-            pull: Vec::new(),
-            more: false,
-        }));
-    }
-    if request.push.is_empty() {
-        let page = match request.task_id {
-            Some(task) => state.taskies.pull_task(caller.user_id, after, task).await?,
-            None => state.taskies.pull(caller.user_id, after).await?,
-        };
-        return Ok(Json(page.into()));
-    }
-    let task = request.task_id;
-    let writes = request.writes(state.config.taskies_reference_writes_enabled)?;
-    let task =
-        task.ok_or_else(|| DomainError::validation("Select the Milestones task to link."))?;
-    let result = state
-        .taskies
-        .push_references(caller.user_id, after, writes, Some(task))
-        .await?;
-    Ok(Json(result.into()))
+        SyncAction::Pull(Some(task)) => service.pull_task(owner, after, task).await?.into(),
+        SyncAction::Pull(None) => service.pull(owner, after).await?.into(),
+        SyncAction::Push(changes, task) => {
+            if changes.iter().any(|change| change.deletion_for.is_some()) {
+                require_deletions(flags)?;
+            }
+            let changes = references(changes, writes)?;
+            let task =
+                task.ok_or_else(|| DomainError::validation("Select the Milestones task to link."))?;
+            let result = service
+                .push_references(owner, after, changes, Some(task))
+                .await?;
+            result.into()
+        }
+    };
+    Ok(Json(reply))
 }
 
 fn gate(enabled: bool, browser: bool, headers: &HeaderMap) -> Result<(), HttpError> {
@@ -668,31 +569,96 @@ fn disabled() -> HttpError {
     }
 }
 
-impl SyncRequest {
-    fn project_preview(&self) -> Result<Option<Uuid>, DomainError> {
-        if self.project_id.is_some()
-            && (!self.push.is_empty()
-                || self.paired_create.is_some()
-                || self.paired_deletion_state.is_some())
-        {
-            return Err(DomainError::validation("A project preview is read-only."));
-        }
-        Ok(self.project_id)
+fn require(enabled: bool, message: &'static str, code: &'static str) -> Result<(), HttpError> {
+    if !enabled {
+        return Err(HttpError::Status {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message,
+            code,
+        });
     }
+    Ok(())
+}
 
-    fn writes(self, enabled: bool) -> Result<Vec<ReferencePush>, HttpError> {
-        if !enabled {
-            return Err(HttpError::Status {
-                status: StatusCode::UNPROCESSABLE_ENTITY,
-                message: "Taskies reference writes are disabled on this server.",
-                code: "TASKIES_LINK_READ_ONLY",
-            });
+fn require_deletions(config: &AppConfig) -> Result<(), HttpError> {
+    require(
+        config.taskies_task_deletions_enabled && config.taskies_reference_writes_enabled,
+        "Taskies deletion sync is disabled on this server.",
+        "TASKIES_DELETION_DISABLED",
+    )
+}
+
+fn references(changes: Vec<WirePush>, enabled: bool) -> Result<Vec<ReferencePush>, HttpError> {
+    require(
+        enabled,
+        "Taskies reference writes are disabled on this server.",
+        "TASKIES_LINK_READ_ONLY",
+    )?;
+    let changes = changes.into_iter().map(ReferencePush::try_from);
+    Ok(changes.collect::<Result<_, _>>()?)
+}
+
+/// What one request asks for. Everything but a plain pull or push comes by itself.
+enum SyncAction {
+    Labels(Uuid),
+    PairLabel(WireLabel),
+    ImportTime(WireTimeImport),
+    Project(Uuid, Option<Uuid>),
+    DeletionState(DeletionTarget),
+    Create(WireCreate),
+    Pull(Option<Uuid>),
+    Push(Vec<WirePush>, Option<Uuid>),
+}
+
+impl SyncRequest {
+    fn action(self) -> Result<SyncAction, DomainError> {
+        let asked = [
+            self.labels_project_id.is_some(),
+            self.paired_label.is_some(),
+            self.paired_time.is_some(),
+            self.project_id.is_some(),
+            self.paired_deletion_state.is_some(),
+            self.paired_create.is_some(),
+            !self.push.is_empty(),
+        ];
+        let alone = asked.into_iter().filter(|asked| *asked).count() == 1;
+        let single = alone && self.task_id.is_none() && self.cursor == 0;
+        let only = |ok: bool, action: SyncAction, message: &'static str| {
+            ok.then_some(action)
+                .ok_or_else(|| DomainError::validation(message))
+        };
+        if let Some(project) = self.labels_project_id {
+            return only(
+                alone && self.task_id.is_none(),
+                SyncAction::Labels(project),
+                "Read one project's available labels by itself.",
+            );
         }
-        Ok(self
-            .push
-            .into_iter()
-            .map(ReferencePush::try_from)
-            .collect::<Result<_, _>>()?)
+        if let Some(label) = self.paired_label {
+            let message = "Send one Taskies label link edit by itself.";
+            return only(single, SyncAction::PairLabel(label), message);
+        }
+        if let Some(time) = self.paired_time {
+            let message = "Send one Taskies time import by itself.";
+            return only(single, SyncAction::ImportTime(time), message);
+        }
+        if let Some(project) = self.project_id {
+            let action = SyncAction::Project(project, self.task_id);
+            return only(alone, action, "A project preview is read-only.");
+        }
+        if let Some(target) = self.paired_deletion_state {
+            let message = "Read one paired deletion state by itself.";
+            return only(single, SyncAction::DeletionState(target), message);
+        }
+        if let Some(create) = self.paired_create {
+            let message = "Send one selected Taskies creation by itself.";
+            return only(single, SyncAction::Create(create), message);
+        }
+        Ok(if self.push.is_empty() {
+            SyncAction::Pull(self.task_id)
+        } else {
+            SyncAction::Push(self.push, self.task_id)
+        })
     }
 }
 

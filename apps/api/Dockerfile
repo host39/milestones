@@ -4,7 +4,7 @@
 #   docker build -f apps/api/Dockerfile -t milestones-api .
 # See docs/deployment-container.md.
 
-FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS wasm
+FROM rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS wasm
 WORKDIR /app
 
 COPY .cargo/ .cargo/
@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     sh packages/wasm/scripts/build.sh
 
-FROM node:26.15.0-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255 AS web
+FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS web
 WORKDIR /app
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
@@ -37,7 +37,7 @@ COPY docs/brand/ docs/brand/
 COPY tsconfig.json ./
 RUN umask 022 && PUBLIC_API_URL= pnpm --filter @milestones/web build
 
-FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
+FROM rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS build
 WORKDIR /app
 
 COPY .cargo/ .cargo/

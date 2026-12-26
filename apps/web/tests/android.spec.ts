@@ -901,6 +901,14 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
               title: null,
               count: 1,
             },
+            {
+              code: "CONTACT_UNAVAILABLE",
+              target: { kind: "project", id: project.id },
+              account: "01994860-38b2-7123-8316-78234be12235",
+              name: "Jordan Lee",
+              title: project.title,
+              count: 1,
+            },
           ],
         };
       case "plugin:reader|sync":
@@ -939,6 +947,11 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   await expect(
     page.getByText(
       `Couldn’t load a shared project from Robin Diaz (${task.id}). Refresh to try again`
+    )
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      `Couldn’t check the key for Jordan Lee. Sharing updates for “${project.title}” are paused. Refresh to try again`
     )
   ).toBeVisible();
   await accountMenu(page).click();

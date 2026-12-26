@@ -263,13 +263,17 @@ impl<'a> Reader<'a> {
                 else {
                     continue;
                 };
-                // A formerly blank task may receive its first text value after
-                // another device converted the field. Keep the original value
-                // on the device and mark the task's archive entry as partial.
-                if work.is_task()
+                // An option removal or field conversion can cross a value written
+                // on another device. Keep the live value and mark the backup as partial.
+                let unavailable = match value {
+                    FieldValue::Text(_) => true,
+                    FieldValue::SingleSelect(option) => !definition.has_option(*option),
+                    _ => false,
+                };
+                if unavailable
+                    && work.is_task()
                     && definition.field.project_id() == project
                     && definition.field.field_type() == FieldType::SingleSelect
-                    && matches!(value, FieldValue::Text(_))
                 {
                     self.omissions.insert((RecordKind::Work, id));
                     continue;
@@ -651,6 +655,7 @@ impl Writer<'_> {
         clear_about!(events, |row| row.record);
         for id in before.keys() {
             self.data.work_links.remove(*id);
+            self.data.progress.remove(*id);
         }
         self.before = before;
     }
@@ -845,6 +850,19 @@ impl Writer<'_> {
 }
 
 impl Store {
+    /// A task without a readable, live project would silently disappear from an export.
+    pub fn orphaned_tasks(&self, owner: Uuid) -> usize {
+        self.read(|data| {
+            data.work
+                .values()
+                .filter(|row| {
+                    is_live(row.record(), owner)
+                        && data.live_project(owner, row.parent.project_id()).is_none()
+                })
+                .count()
+        })
+    }
+
     /// What a backup of the account has, or of the `selected` ones of its projects.
     pub fn back_up(
         &self,

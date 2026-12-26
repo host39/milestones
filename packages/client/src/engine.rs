@@ -8,7 +8,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, Method, Request, Uri};
 use futures_util::lock::{Mutex, MutexGuard};
 use jiff::Timestamp;
-use milestones_contracts::EncryptionDto;
+use milestones_contracts::{EncryptionDto, SharedKindDto};
 use milestones_device::{ObservedOptions, Store, planning};
 use milestones_middleware::{Caller, People};
 use milestones_planning::Planning;
@@ -115,27 +115,27 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         state.reseal(&self.api(), &self.store).await?;
-        self.commit(&mut state, async || {
-            Ok(self.store.catch_up(self.account, Timestamp::now())?)
-        })
-        .await?;
-        if state.spaces.len() == 1
-            && !state.went_back
-            && state.closed.is_empty()
-            && !state.has_unreadable()
-        {
-            // A refused repair must never prevent an account from opening.
-            let repair = self
-                .commit(&mut state, async || {
-                    Ok(self.store.recover_tasks(self.account, Timestamp::now())?)
-                })
-                .await;
-            match repair {
-                Ok(count) => state.recovered = count,
-                Err(error) => tracing::warn!(code = error.code(), "client.recovery.deferred"),
+        let upkeep = self.commit_in(&mut state, Upload::Action, async |state| {
+            // Daily upkeep writes project records. Recheck paused projects on every retry.
+            let paused = state
+                .spaces
+                .values()
+                .filter(|held| held.sharing_pending && held.info.owner.id == self.account)
+                .filter_map(|held| held.info.target)
+                .filter(|target| target.kind == SharedKindDto::Project)
+                .map(|target| target.id)
+                .collect();
+            Ok(self
+                .store
+                .catch_up(self.account, Timestamp::now(), &paused)?)
+        });
+        match upkeep.await {
+            Err(fault) if fault.is_refusal() => {
+                tracing::warn!(code = fault.code(), "client.upkeep.refused");
+                self.update(&mut state).await
             }
+            result => result.map(drop),
         }
-        Ok(())
     }
 
     /// Reads what other devices and people changed.
@@ -183,7 +183,7 @@ impl<S: Server> Engine<S> {
             && state.unreadable().next().is_none()
             && self.store.reconcile_crossed_edits(self.account, observed)?
         {
-            state.push(&api, &self.store, Upload::Whole).await?;
+            state.push_apart(&api, &self.store, Upload::Whole).await?;
         }
         Ok(false)
     }
@@ -401,7 +401,6 @@ impl<S: Server> Engine<S> {
             .unreadable()
             .map(|(space, count)| Problem::unreadable(space, count));
         unreadable
-            .chain(Problem::tasks("TASKS_RECOVERED", state.recovered))
             .chain(Problem::tasks(
                 "TASKS_ORPHANED",
                 self.store.orphaned_tasks(self.account),

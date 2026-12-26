@@ -52,11 +52,11 @@ pub const MAX_INVITATION_TITLE: usize = 960;
 const KID: usize = 22;
 
 macro_rules! kinds {
-    ($($kind:ident = $name:literal,)+) => {
+    ($($(#[$note:meta])* $kind:ident = $name:literal,)+) => {
         /// What a record is, which the server uses to decide what an editor may change.
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub enum RecordKind {
-            $($kind,)+
+            $($(#[$note])* $kind,)+
         }
 
         impl RecordKind {
@@ -83,6 +83,8 @@ macro_rules! kinds {
 kinds! {
     Goal = "goal",
     Project = "project",
+    /// The part of a project that changes with its tasks.
+    Progress = "progress",
     Work = "work",
     WorkLinks = "work_links",
     Field = "field",
@@ -115,8 +117,8 @@ impl RecordKind {
         }
     }
 
-    /// Whether an editor may make this change. The server cannot see what is in a record, so an
-    /// editor's device is what keeps the title of a project as it is.
+    /// Whether an editor may make this change. The server cannot see what is in a record, so what
+    /// only the owner decides is in records that only the owner writes.
     fn editable(self, change: Action) -> bool {
         match self {
             Self::Work
@@ -125,11 +127,12 @@ impl RecordKind {
             | Self::Comment
             | Self::StatusUpdate
             | Self::Activity => true,
-            // Task progress advances the project revision and leaves the goal unchanged.
-            Self::Project => change == Action::Update,
+            // Every change of a task advances its project.
+            Self::Progress => change == Action::Update,
             // Deleting a task deletes its dependencies.
             Self::Dependency => change == Action::Delete,
             Self::Goal
+            | Self::Project
             | Self::Field
             | Self::View
             | Self::Label
@@ -240,10 +243,9 @@ pub struct SealedRecord {
     /// one.
     pub version: i64,
     pub seq: i64,
-    /// `None` when the record was removed from the space.
-    pub content: Option<Sealed>,
-    /// Historical removals lack an envelope.
-    pub removal: Option<Sealed>,
+    /// The record, or the proof that a device removed it from the space.
+    pub content: Sealed,
+    pub removed: bool,
     /// The file of an attachment.
     pub file: Option<Uuid>,
 }
@@ -259,18 +261,18 @@ pub struct SealedChange {
     pub id: Uuid,
     /// One more than the version it replaces.
     pub version: i64,
-    /// A live record or a sealed removal, never both.
-    pub content: Option<Sealed>,
-    pub removal: Option<Sealed>,
+    /// The record, or the proof that a device removed it from the space.
+    pub content: Sealed,
+    pub removed: bool,
     pub file: Option<Uuid>,
 }
 
 impl SealedChange {
     fn action(&self) -> Action {
-        match (&self.content, self.version) {
-            (None, _) => Action::Delete,
-            (Some(_), 1) => Action::Create,
-            (Some(_), _) => Action::Update,
+        match (self.removed, self.version) {
+            (true, _) => Action::Delete,
+            (false, 1) => Action::Create,
+            (false, _) => Action::Update,
         }
     }
 }
@@ -514,15 +516,7 @@ impl SealedService {
                 )
                 .with_field("changes"));
             }
-            if change.content.is_some() == change.removal.is_some() {
-                return Err(DomainError::validation(
-                    "Send either the sealed record or its sealed removal.",
-                )
-                .with_field("changes"));
-            }
-            if change.file.is_some()
-                != (change.kind == RecordKind::Attachment && change.content.is_some())
-            {
+            if change.file.is_some() != (change.kind == RecordKind::Attachment && !change.removed) {
                 return Err(
                     DomainError::validation("Name the file of each attachment.").with_field("file")
                 );
@@ -542,7 +536,7 @@ impl SealedService {
                 return Err(history_changed());
             }
             if space.scope != SpaceScope::Account
-                && change.kind.requires_position(change.content.is_none())
+                && change.kind.requires_position(change.removed)
                 && change.expected_seq != Some(space.seq)
             {
                 return Err(conflict());

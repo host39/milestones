@@ -93,7 +93,9 @@ async function fixture(page: Page) {
         headers: { ETag: tag(server.task.revision) },
       });
     }
-    expect(route.request().headers()["x-field-revision"]).toBe(initialRevision);
+    expect(route.request().headers()["x-field-revision"]).toBe(
+      rows.find((field) => field.id === key)?.revision
+    );
     checkWrite(route, method === "DELETE" ? "DELETE" : "PUT", server.task.revision);
     const value: FieldValueDto | null = method === "DELETE" ? null : route.request().postDataJSON();
     state.writes.push(value);
@@ -214,6 +216,92 @@ test("loads one selected value, writes all five types, clears and resumes with t
     .toEqual([{ input: { title: "New title" }, ifMatch: '"18"' }]);
 });
 
+test("preserves earlier text after a single-select conversion until explicitly cleared", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  const stage = state.rows[3];
+  stage.revision = next(stage.revision);
+  const earlier = "Note from the old type";
+  state.values.set(stage.id, { type: "text", value: earlier });
+  await open(page);
+  await choice(page, "Field").selectOption(stage.id);
+  const text = page.getByRole("textbox", { name: "Earlier Text", exact: true });
+  await expect(text).toHaveValue(earlier);
+  await expect(text).toHaveAttribute("readonly", "");
+  await expect(button(page, "Save Value")).toHaveCount(0);
+
+  await choice(page, "Field").selectOption(state.rows[0].id);
+  await expect(text).toHaveCount(0);
+  await choice(page, "Field").selectOption(stage.id);
+  await expect(text).toHaveValue(earlier);
+  expect(state.writes).toEqual([]);
+
+  await button(page, "Clear Earlier Text").click();
+  await expect(button(page, "Custom Fields")).toBeEnabled();
+  expect(state.writes).toEqual([null]);
+  expect(state.values.has(stage.id)).toBe(false);
+
+  await button(page, "Custom Fields").click();
+  await choice(page, "Field").selectOption(stage.id);
+  await expect(choice(page, "Value")).toHaveValue("");
+  await expect(text).toHaveCount(0);
+});
+
+test("preserves an unlisted task choice until it is explicitly cleared", async ({ page }) => {
+  const state = await fixture(page);
+  const stage = state.rows[3];
+  stage.revision = next(stage.revision);
+  const earlier = { type: "singleSelect", value: id(62) } as const;
+  state.values.set(stage.id, earlier);
+
+  await open(page);
+  await choice(page, "Field").selectOption(stage.id);
+  const clear = button(page, "Clear Earlier Choice");
+  await expect(clear).toBeEnabled();
+  await expect(button(page, "Save Value")).toHaveCount(0);
+  await choice(page, "Field").selectOption(state.rows[0].id);
+  await expect(clear).toHaveCount(0);
+  await choice(page, "Field").selectOption(stage.id);
+  await expect(clear).toBeEnabled();
+  expect(state.values.get(stage.id)).toEqual(earlier);
+  expect(state.writes).toEqual([]);
+
+  await clear.click();
+  await expect(button(page, "Custom Fields")).toBeEnabled();
+  expect(state.writes).toEqual([null]);
+  expect(state.values.has(stage.id)).toBe(false);
+
+  await button(page, "Custom Fields").click();
+  await choice(page, "Field").selectOption(stage.id);
+  await expect(choice(page, "Value")).toHaveValue("");
+  await expect(clear).toHaveCount(0);
+});
+
+for (const stale of ["task", "field"] as const) {
+  test(`rejects earlier choice recovery when the ${stale} revision differs`, async ({ page }) => {
+    const state = await fixture(page);
+    const stage = state.rows[3];
+    const earlier = { type: "singleSelect", value: id(62) } as const;
+    state.values.set(stage.id, earlier);
+    const options = stale === "field";
+    const path = options ? `${fields}/${stage.id}/options` : `${root}/fields/${stage.id}`;
+    const revision = options ? stage.revision : state.server.task.revision;
+    await page.route(path, (route) =>
+      route.fulfill({
+        json: { data: options ? { options: stages } : earlier },
+        headers: { ETag: tag(next(revision)) },
+      })
+    );
+
+    await open(page);
+    await choice(page, "Field").selectOption(stage.id);
+    await expect(page.getByRole("alert")).toContainText("Couldn’t load the current fields.");
+    await expect(button(page, "Clear Earlier Choice")).toHaveCount(0);
+    expect(state.writes).toEqual([]);
+  });
+}
+
 test("stale writes and unverified refreshed task IDs lock the draft until explicit reload", async ({
   page,
 }) => {
@@ -253,7 +341,10 @@ test("rejects foreign metadata, mismatched choices and archived projects", async
   await expect(page.getByRole("alert")).toContainText("Refresh");
   expect(state.reads).toEqual([]);
   state.foreign = false;
-  state.values.set(state.rows[3].id, { type: "singleSelect", value: id(82) });
+  state.values.set(state.rows[3].id, {
+    type: "singleSelect",
+    value: stages[0].id.toUpperCase(),
+  });
   await page.locator(".field-editor").getByRole("button", { name: "Refresh" }).click();
   await choice(page, "Field").selectOption(state.rows[3].id);
   await expect(page.getByRole("alert")).toContainText("Refresh");

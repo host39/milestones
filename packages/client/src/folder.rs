@@ -90,6 +90,8 @@ impl Folder {
 
 #[cfg(test)]
 mod tests {
+    use milestones_contracts::sealed::EnvelopeDto;
+
     use super::*;
 
     fn record(id: Uuid, seq: i64) -> SealedRecordDto {
@@ -99,8 +101,11 @@ mod tests {
             id,
             version: seq,
             seq,
-            content: None,
-            removal: None,
+            content: EnvelopeDto {
+                kid: "key".to_owned(),
+                sealed: "sealed".to_owned(),
+            },
+            removed: false,
             file_id: None,
         }
     }

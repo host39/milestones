@@ -132,14 +132,11 @@ fn record(record: SealedRecord) -> SealedRecordDto {
         id: record.id,
         version: record.version,
         seq: record.seq,
-        content: record.content.map(|content| EnvelopeDto {
-            kid: content.kid,
-            sealed: content.data,
-        }),
-        removal: record.removal.map(|content| EnvelopeDto {
-            kid: content.kid,
-            sealed: content.data,
-        }),
+        content: EnvelopeDto {
+            kid: record.content.kid,
+            sealed: record.content.data,
+        },
+        removed: record.removed,
         file_id: record.file,
     }
 }
@@ -161,8 +158,8 @@ fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
         kind: kind(&input.kind)?,
         id: input.id,
         version: input.version,
-        content: input.content.map(envelope).transpose()?,
-        removal: input.removal.map(envelope).transpose()?,
+        content: envelope(input.content)?,
+        removed: input.removed,
         file: input.file_id,
     })
 }

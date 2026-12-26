@@ -38,7 +38,7 @@ const SECRET: &str = "Rhubarb";
 /// An account and the keys that its device holds.
 pub struct Device<'a> {
     pub client: Client<'a>,
-    account: String,
+    pub account: String,
     pub keys: Keys,
     pub identity: Identity,
     pub trust: Trust,
@@ -215,7 +215,7 @@ impl<'a> Device<'a> {
         let mut seq = json!(0);
         for record in self.records(&self.account).await {
             seq = record["seq"].clone();
-            if record["content"].is_null() || record["kind"] == "inbox" {
+            if record["removed"] == true || record["kind"] == "inbox" {
                 continue;
             }
             let mut content = open(&self.keys, &self.account, &record).expect("opens");
@@ -337,7 +337,7 @@ pub fn open(keys: &Keys, space: &str, record: &Value) -> Option<Value> {
         .ok()
 }
 
-fn seal_file(keys: &Keys, id: &str, bytes: &[u8]) -> Vec<u8> {
+pub fn seal_file(keys: &Keys, id: &str, bytes: &[u8]) -> Vec<u8> {
     let mut sealer = keys.file_sealer(&mut OsRandom, "milestones/file/v1", id);
     let mut sealed = sealer.header().to_vec();
     sealed.extend(sealer.seal(bytes, true).expect("seals"));
@@ -1051,27 +1051,20 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
     }
     assert_eq!(open(&device.keys, &other, &records[0]), None);
 
-    let mut removal =
-        json!([{"spaceId":space,"kind":"goal","id":id,"version":2,"content":null,"fileId":null}]);
+    let mut removal = json!([{"spaceId":space,"kind":"goal","id":id,"version":2,"content":null,
+        "removed":true,"fileId":null}]);
     failure(
         &device.save(removal.clone()).await,
         StatusCode::BAD_REQUEST,
         "VALIDATION_ERROR",
     );
     let marker = seal(&device.keys, &space, "goal", &id, 2, &Value::Null);
-    removal[0]["removal"] = marker.clone();
-    let mut both = change(&device.keys, 2);
-    both[0]["removal"] = marker.clone();
-    failure(
-        &device.save(both).await,
-        StatusCode::BAD_REQUEST,
-        "VALIDATION_ERROR",
-    );
+    removal[0]["content"] = marker.clone();
     done(&device.save(removal).await);
     let records = device.records(&space).await;
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0]["content"], Value::Null);
-    assert_eq!(records[0]["removal"], marker);
+    assert_eq!(records[0]["removed"], true);
+    assert_eq!(records[0]["content"], marker);
     assert_eq!(records[0]["seq"], json!(2));
 
     // A record created while encrypted stays reserved after deletion. A
@@ -1261,12 +1254,11 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
     assert_eq!(received.body["total"], 20);
     assert!(serde_json::to_vec(&received.body).expect("json").len() < 100 * 1024);
     assert!(member.spaces().await.get("invitations").is_none());
-    // Older accounts may have more invitations than the limit. Serve the oldest
-    // first so answering one makes room to see the next.
+    // Answering one of a full inbox makes room for the next.
     sqlx::query(
         "WITH old AS (
            INSERT INTO sealed_spaces (owner_id, id, kind, record_id)
-           SELECT $1, uuidv7(), 'goal', uuidv7() FROM generate_series(1,13) RETURNING id
+           SELECT $1, uuidv7(), 'goal', uuidv7() FROM generate_series(1,12) RETURNING id
          )
          INSERT INTO sealed_members(space_id,account_id,role,invited_as)
          SELECT id, $2, 'viewer', 'root' FROM old",
@@ -1275,7 +1267,7 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
     .bind(recipient)
     .execute(&pool)
     .await
-    .expect("legacy invitations");
+    .expect("full inbox");
     let space: Uuid = sqlx::query_scalar(
         "INSERT INTO sealed_spaces(owner_id,id,kind,record_id)
          VALUES ($1,uuidv7(),'goal',uuidv7()) RETURNING id",
@@ -1293,24 +1285,22 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
         StatusCode::UNPROCESSABLE_ENTITY,
         "TOO_MANY_INVITATIONS",
     );
-    for _ in 0..2 {
-        let list = member.client.get(&path).await.body;
-        assert_eq!(list["total"], 32);
-        let legacy = &list["items"][31];
-        assert!(legacy["title"].is_null());
-        let decline = member
-            .observed(&format!(
-                "{SEALED}/spaces/{}/invitation",
-                text(&legacy["spaceId"])
-            ))
-            .await;
-        done(
-            &member
-                .client
-                .write("DELETE", &decline, None, Value::Null)
-                .await,
-        );
-    }
+    let list = member.client.get(&path).await.body;
+    assert_eq!(list["total"], 32);
+    let newest = &list["items"][31];
+    assert!(newest["title"].is_null());
+    let decline = member
+        .observed(&format!(
+            "{SEALED}/spaces/{}/invitation",
+            text(&newest["spaceId"])
+        ))
+        .await;
+    done(
+        &member
+            .client
+            .write("DELETE", &decline, None, Value::Null)
+            .await,
+    );
     done(&other.client.write("POST", &send, None, offer.clone()).await);
     offer["title"]["sealed"] = json!("C".repeat(961));
     let rejected = other.client.write("POST", &send, None, offer).await;
@@ -1622,7 +1612,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
                 &Value::Null,
             );
             json!({"spaceId":space,"kind":record["kind"],"id":record["id"],"version":version,"expectedSeq":position,
-                "content":null,"removal":marker,"fileId":null})
+                "content":marker,"removed":true,"fileId":null})
         })
         .collect();
     done(&owner.save(json!(removals)).await);

@@ -20,7 +20,6 @@ fn not_found(id: Uuid) -> DomainError {
 }
 
 mod copy;
-mod recovery;
 
 impl Data {
     fn insert_project(
