@@ -173,6 +173,11 @@ impl Device {
         Ok(Self { engine })
     }
 
+    #[wasm_bindgen(js_name = startOver)]
+    pub async fn start_over(host: Host, kid: String) -> Result<(), JsValue> {
+        done(Engine::start_over(&host, &kid).await).await
+    }
+
     /// The keys of this browser session. A secret.
     pub async fn keys(&self) -> String {
         self.engine.keys().await.export().to_string()

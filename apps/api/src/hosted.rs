@@ -41,6 +41,16 @@ impl Hosted {
         }
     }
 
+    pub(crate) fn mcp_write(
+        &self,
+        token: Uuid,
+        owner: Uuid,
+        headers: HeaderMap,
+    ) -> Result<Write, HttpError> {
+        let credential = self.verifier.session(Caller { user_id: owner }, headers)?;
+        Ok(Write::Mcp(token, Arc::new(credential)))
+    }
+
     pub(crate) fn owner_write(
         &self,
         caller: Caller,
@@ -144,7 +154,8 @@ pub(crate) struct Transport {
 
 pub(crate) enum Write {
     ReadOnly,
-    Mcp(Uuid),
+    Maintenance,
+    Mcp(Uuid, Arc<StreamSession>),
     Owner(Arc<StreamSession>),
 }
 
@@ -306,7 +317,13 @@ impl Transport {
         let owner = self.principal.user_id.as_uuid();
         match &self.write {
             Write::ReadOnly => Err(write_required()),
-            Write::Mcp(token) => with_mcp_write(owner, *token, self.sealed(call)).await,
+            Write::Maintenance => self.sealed(call).await,
+            Write::Mcp(token, credential) => {
+                if !credential.permits_token_write(*token).await {
+                    return Err(AuthError::Unauthorized.into());
+                }
+                with_mcp_write(owner, *token, self.sealed(call)).await
+            }
             Write::Owner(session) => {
                 with_write_session(owner, None, Session(Arc::clone(session)), self.sealed(call))
                     .await

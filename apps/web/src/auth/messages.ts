@@ -36,7 +36,8 @@ export const messages = {
   logoutFailed: "Couldn’t confirm sign-out. Please try again.",
   keyFailed: "Couldn’t verify the security key. Please try again.",
   errors: {
-    INVALID_CREDENTIALS: "Incorrect username or password.",
+    INVALID_CREDENTIALS:
+      "Check your username and password. If this is a new device and the password still fails, use a device you’ve signed in on, reset your password by mail, or ask your administrator.",
     INVALID_CODE: "That code didn’t work. Try again or restart sign-in.",
     VALIDATION_ERROR: "Check the information you entered and try again.",
     USERNAME_TAKEN: "This username is already in use.",
