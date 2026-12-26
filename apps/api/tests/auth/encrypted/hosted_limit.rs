@@ -1,5 +1,6 @@
 //! Exercise hosted opening near the snapshot limit using real device writes.
 
+use std::ops::Range;
 use std::time::Instant;
 
 use axum::http::StatusCode;
@@ -7,39 +8,37 @@ use milestones_client::Engine;
 use milestones_core::{BoxError, ProjectFields};
 use milestones_database::{DbPool, operations::migrate};
 use rsauth::ports::{RandomTokens, TokenIssuer};
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::encrypted::{Line, line, me};
-use crate::mcp::{MCP, call, connection, message, rpc, settings, tokens};
+use crate::mcp::{MCP, connection, message, rpc, settings, tokens};
 use crate::resources::Client;
 use crate::{app, data, register};
 
-async fn projects(engine: &Engine<Line>, start: usize, batches: usize) -> Result<(), BoxError> {
+async fn projects(engine: &Engine<Line>, indices: Range<usize>) -> Result<(), BoxError> {
     let owner = engine.account();
     let service = &engine.services().projects;
     let readme = "Private benchmark text. ".repeat(2600);
-    for batch in start..start + batches {
-        let result = engine
-            .change(async || {
-                for index in 0..10 {
-                    let fields = ProjectFields {
-                        title: format!("Benchmark {batch}/{index}"),
-                        readme: readme.clone(),
-                        ..Default::default()
-                    };
-                    if let Err(error) = service
-                        .create(owner, None, milestones_core::clock::now(), None, fields)
-                        .await
-                    {
-                        return (Err(error), false);
-                    }
+    // One atomic device write per size avoids repeatedly syncing the growing fixture.
+    engine
+        .change(async || {
+            for index in indices.clone() {
+                let fields = ProjectFields {
+                    title: format!("Benchmark {index}"),
+                    readme: readme.clone(),
+                    ..Default::default()
+                };
+                if let Err(error) = service
+                    .create(owner, None, milestones_core::clock::now(), None, fields)
+                    .await
+                {
+                    return (Err(error), false);
                 }
-                (Ok(()), true)
-            })
-            .await?;
-        result?;
-    }
+            }
+            (Ok(()), true)
+        })
+        .await??;
     Ok(())
 }
 
@@ -89,7 +88,7 @@ async fn hosted_opening_reads_a_large_account_then_enforces_the_snapshot_limit(
         StatusCode::OK,
     );
     let (token, _) = connection(&client, "Benchmark reader", false, false, None).await;
-    projects(&engine, 0, 30).await?;
+    projects(&engine, 0..300).await?;
     let bytes =
         |owner: Uuid| {
             sqlx::query_scalar::<_, i64>(
@@ -102,38 +101,49 @@ async fn hosted_opening_reads_a_large_account_then_enforces_the_snapshot_limit(
         "{sealed_bytes}"
     );
 
+    let read = || {
+        rpc(
+            &app,
+            Some(&token),
+            MCP,
+            message(
+                "tools/call",
+                json!({"name":"get_project", "arguments":{"projectId":sample}}),
+            ),
+            &[],
+        )
+    };
     let before = memory();
     let start = Instant::now();
-    let result = call(&app, &token, "get_project", json!({"projectId":sample}))
-        .await
-        .expect("hosted read");
+    let opened = read().await;
     let elapsed = start.elapsed();
     let after = memory();
-    assert_eq!(result["title"], "Known project");
     eprintln!(
         "Hosted read of {sealed_bytes} sealed bytes in {elapsed:?}; process memory before {before:?}, after {after:?} (VmRSS and VmHWM in KiB)"
     );
-
-    projects(&engine, 30, 13).await?;
-    assert!(bytes(engine.account()).await? > 32 * 1024 * 1024);
-    let result = rpc(
-        &app,
-        Some(&token),
-        MCP,
-        message(
-            "tools/call",
-            json!({
-                "name":"get_project", "arguments":{"projectId":sample}
-            }),
-        ),
-        &[],
-    )
-    .await;
-    assert_eq!(result.status, StatusCode::OK);
-    let error = result.body["error"]["message"]
+    assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+    assert_eq!(
+        opened.body["result"]["isError"], false,
+        "hosted read after {elapsed:?}: {}",
+        opened.body
+    );
+    let text = opened.body["result"]["content"][0]["text"]
         .as_str()
-        .expect("bounded refusal");
-    assert!(error.contains("too large to open on the server"), "{error}");
+        .ok_or_else(|| format!("missing project response: {}", opened.body))?;
+    let result: Value = serde_json::from_str(text)?;
+    assert_eq!(result["title"], "Known project");
+
+    projects(&engine, 300..430).await?;
+    assert!(bytes(engine.account()).await? > 32 * 1024 * 1024);
+    let refused = read().await;
+    assert_eq!(refused.status, StatusCode::OK, "{}", refused.body);
+    assert!(
+        refused.body["error"]["message"]
+            .as_str()
+            .is_some_and(|error| error.contains("too large to open on the server")),
+        "{}",
+        refused.body
+    );
     Ok(())
 }
 
@@ -181,7 +191,7 @@ async fn provider_key_changes_and_record_writes_exclude_each_other(
     assert_eq!(invalid.status, StatusCode::BAD_REQUEST, "{}", invalid.body);
 
     let changing = gate.lock([device.account()], true).await?;
-    let refused = projects(&device, 0, 1)
+    let refused = projects(&device, 0..10)
         .await
         .expect_err("vault change excludes record writes");
     assert_eq!(
@@ -192,6 +202,6 @@ async fn provider_key_changes_and_record_writes_exclude_each_other(
         "ENCRYPTION_BUSY"
     );
     drop(changing);
-    projects(&device, 0, 1).await?;
+    projects(&device, 0..10).await?;
     Ok(())
 }
