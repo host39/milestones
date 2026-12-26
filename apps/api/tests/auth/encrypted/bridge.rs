@@ -55,7 +55,7 @@ async fn planning(bridge: &mut Bridge<Phone>, method: &str, path: &str, body: Va
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_app_unlocks_an_account_and_stays_unlocked(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
     let random = &mut OsRandom;
     let (keys, recovery) = (Keys::generate(random), RecoveryKey::generate(random));

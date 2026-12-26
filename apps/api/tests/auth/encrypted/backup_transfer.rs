@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::data;
 use crate::encrypted::{ask, code, create, line, me, start, titles};
-use crate::resources::sessions_with_storage;
+use crate::resources::raw_sessions_with_storage;
 
 const GOALS: &str = "/api/v1/goals";
 const PREFLIGHT: &str = "/api/v1/sealed/backup-collisions";
@@ -23,7 +23,8 @@ async fn backup_transfer_reassigns_only_taken_ids_and_rechecks_at_commit(
 ) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await?;
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let (source, _) = start(&line(&router, &user, false), &user).await;
     let transport = line(&router, &admin, false);
     let (target, _) = start(&transport, &admin).await;

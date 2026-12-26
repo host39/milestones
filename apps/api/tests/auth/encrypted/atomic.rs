@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::data;
 use crate::encrypted::{Line, PROJECTS, ask, create, get, line, me, start, try_ask};
-use crate::resources::sessions_with_storage;
+use crate::resources::raw_sessions_with_storage;
 
 async fn add_tasks(engine: &Engine<Line>, owner: Uuid, project: Uuid, count: i64) {
     let services = engine.services();
@@ -61,7 +61,7 @@ async fn backup(engine: &Engine<Line>) -> (u32, u32) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_lost_request_or_answer_never_leaves_a_partial_copy_or_deletion(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
     let before = line(&router, &user, false);
     let after = line(&router, &user, true);
     let (first, keys) = start(&before, &user).await;
@@ -102,7 +102,7 @@ async fn a_lost_request_or_answer_never_leaves_a_partial_copy_or_deletion(pool: 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_edit_by_an_editor_does_not_split_a_copy_or_a_deletion(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let (editor, _) = start(&line(&router, &root, false), &root).await;
     let project = create(&owner, PROJECTS, json!({"title":"Plants"})).await;

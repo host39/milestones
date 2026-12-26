@@ -96,9 +96,7 @@ async fn task_comments_follow_the_role_in_the_project(pool: DbPool) {
     missing(&writer, &comments).await;
     assert_denied_post(&writer, &comments, StatusCode::NOT_FOUND).await;
     let mut expected = reply.body["data"].clone();
-    if crate::device::is_selected() {
-        expected["authorName"] = Value::Null;
-    }
+    expected["authorName"] = Value::Null;
     assert_eq!(reader.get(&comments).await.body["items"][0], expected);
     assert_delete(&writer, &response, StatusCode::NOT_FOUND).await;
     assert_delete(&owner, &response, StatusCode::NO_CONTENT).await;

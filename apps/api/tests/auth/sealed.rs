@@ -25,7 +25,7 @@ use tower::ServiceExt;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
-use crate::resources::{Client, failure, sessions, sessions_with_storage};
+use crate::resources::{Client, failure, raw_sessions, raw_sessions_with_storage};
 use crate::sharing::account;
 use crate::{Reply, data, register, request, send, unauthorized};
 
@@ -706,7 +706,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn restore_workers_do_not_wait_for_bodies_without_attachment_storage(pool: DbPool) {
-    let (router, user, admin) = sessions(pool).await;
+    let (router, user, admin) = raw_sessions(pool).await;
     let guest = register(&router, "observer", None).await;
     let owner = Device::new(&router, &user).await;
     let other = Device::new(&router, &admin).await;
@@ -741,7 +741,7 @@ async fn restore_body(device: &Device<'_>, title: &str) -> Value {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn restore_rejects_bad_rows_without_logging_record_content(pool: DbPool) {
     const TITLE: &str = "Sensitive title included in invalid input";
-    let (router, user, _) = sessions(pool.clone()).await;
+    let (router, user, _) = raw_sessions(pool.clone()).await;
     let device = Device::new(&router, &user).await;
     let path = "/api/v1/sealed/restore";
     let valid = restore_body(&device, TITLE).await;
@@ -780,7 +780,7 @@ async fn both_key_access_settings_keep_everything_and_use_only_sealed_records(po
     use milestones_client::Engine;
 
     let (folder, storage) = storage(&pool).await;
-    let (router, user, _) = sessions_with_storage(pool.clone(), Some((storage, 75_000))).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), Some((storage, 75_000))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -842,7 +842,7 @@ async fn both_key_access_settings_keep_everything_and_use_only_sealed_records(po
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn starting_over_during_upload_cannot_recreate_the_retired_workspace(pool: DbPool) {
-    let (router, user, _) = sessions(pool).await;
+    let (router, user, _) = raw_sessions(pool).await;
     let device = Device::new(&router, &user).await;
     let payload = restore_body(&device, SECRET).await;
     let old = device.keys.kid().to_string();
@@ -880,7 +880,7 @@ async fn starting_over_during_upload_cannot_recreate_the_retired_workspace(pool:
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn only_the_current_confirmed_vault_can_be_retired_with_its_records(pool: DbPool) {
-    let (router, user, _) = sessions(pool).await;
+    let (router, user, _) = raw_sessions(pool).await;
     let device = Device::new(&router, &user).await;
     let path = "/api/auth/vault/start-over";
     let body = restore_body(&device, SECRET).await;
@@ -917,7 +917,7 @@ async fn only_the_current_confirmed_vault_can_be_retired_with_its_records(pool: 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn restore_admits_only_unique_changes_with_the_current_key_and_history(pool: DbPool) {
-    let (router, user, _) = sessions(pool).await;
+    let (router, user, _) = raw_sessions(pool).await;
     let device = Device::new(&router, &user).await;
     let path = "/api/v1/sealed/restore";
     let valid = restore_body(&device, SECRET).await;
@@ -950,7 +950,7 @@ async fn restore_admits_only_unique_changes_with_the_current_key_and_history(poo
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = raw_sessions(pool.clone()).await;
     let device = Device::new(&router, &user).await;
     let stranger = Device::new(&router, &root).await;
     let id = Uuid::now_v7().to_string();
@@ -1055,7 +1055,7 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn stale_history_refuses_atomic_restore_and_sharing(pool: DbPool) {
-    let (router, user, _) = sessions(pool.clone()).await;
+    let (router, user, _) = raw_sessions(pool.clone()).await;
     let mut device = Device::new(&router, &user).await;
     let history = device.history().await;
     let shared = new_id(&mut OsRandom);
@@ -1106,7 +1106,7 @@ async fn stale_history_refuses_atomic_restore_and_sharing(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: DbPool) {
-    let (router, first, second) = sessions(pool).await;
+    let (router, first, second) = raw_sessions(pool).await;
     let mut owner = Device::new(&router, &first).await;
     let mut other = Device::new(&router, &second).await;
 
@@ -1155,7 +1155,7 @@ async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: Db
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = raw_sessions(pool.clone()).await;
     let third = register(&router, "observer", None).await;
     let owner = Device::new(&router, &user).await;
     let member = Device::new(&router, &root).await;
@@ -1256,7 +1256,8 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let (folder, storage) = storage(&pool).await;
-    let (router, user, root) = sessions_with_storage(pool.clone(), Some((storage, 75_000))).await;
+    let (router, user, root) =
+        raw_sessions_with_storage(pool.clone(), Some((storage, 75_000))).await;
     let outsider = register(&router, "observer", None).await;
     let mut owner = Device::new(&router, &user).await;
     let mut member = Device::new(&router, &root).await;
@@ -1595,7 +1596,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
 async fn retired_conversion_cannot_change_timestamps_or_shared_work(pool: DbPool) {
     use crate::encrypted::{ask, line, start};
 
-    let (router, user, root) = sessions(pool).await;
+    let (router, user, root) = raw_sessions(pool).await;
     let (first, _) = start(&line(&router, &user, false), &user).await;
     let (second, _) = start(&line(&router, &root, false), &root).await;
     let projects = "/api/v1/projects";

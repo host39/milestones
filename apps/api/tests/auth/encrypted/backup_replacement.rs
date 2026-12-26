@@ -9,7 +9,7 @@ use super::*;
 async fn replacement_revokes_only_reviewed_outgoing_shares_at_commit(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, admin) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, admin) = raw_sessions_with_storage(pool.clone(), None).await;
     let owner_wire = line(&router, &user, false);
     let editor_wire = line(&router, &admin, false);
     let [(owner, _), (editor, _)] =

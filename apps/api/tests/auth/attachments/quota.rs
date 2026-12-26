@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::resources::{failure, sessions_with_config};
+use crate::resources::{failure, raw_sessions_with_config};
 use crate::sealed::{Device, seal_file};
 use crate::{Reply, config, request, send};
 
@@ -36,7 +36,7 @@ async fn reserved(pool: &DbPool) -> (i64, i64) {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn restart_reclaims_an_unpublished_reservation(pool: DbPool) {
     let (root, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, _) = sessions_with_config(pool.clone(), None, config()).await;
+    let (router, user, _) = raw_sessions_with_config(pool.clone(), None, config()).await;
     let device = Device::new(&router, &user).await;
     let account = Uuid::parse_str(&device.account).unwrap();
     let file = Uuid::now_v7();
@@ -61,7 +61,7 @@ async fn thirty_senders_cannot_fill_disk_or_leak_slots(pool: DbPool) {
     let mut settings = config();
     settings.attachment_owner_max_bytes = Some(20_000);
     let (router, user, _) =
-        sessions_with_config(pool.clone(), Some((storage, 25_000)), settings).await;
+        raw_sessions_with_config(pool.clone(), Some((storage, 25_000)), settings).await;
     let owner = Device::new(&router, &user).await;
     let path = owner
         .observed(&format!("/api/v1/sealed/spaces/{}/files", owner.account))
@@ -142,7 +142,7 @@ async fn editors_share_the_owner_quota_and_stream_growth_does_not_double_charge(
     let mut settings = config();
     settings.attachment_owner_max_bytes = Some(10_000);
     let (router, user, admin) =
-        sessions_with_config(pool.clone(), Some((storage, 10_000)), settings).await;
+        raw_sessions_with_config(pool.clone(), Some((storage, 10_000)), settings).await;
     let owner = Device::new(&router, &user).await;
     let editor = Device::new(&router, &admin).await;
     let owner_id = Uuid::parse_str(&owner.account).unwrap();

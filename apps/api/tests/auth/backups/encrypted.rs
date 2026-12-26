@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::attachments::downloaded;
 use crate::backups::{AUDIT, IMAGE, PASSPHRASE, merge};
 use crate::encrypted::{ask, code, create, line, start, titles};
-use crate::resources::{Client, FIRST, sessions_with_storage};
+use crate::resources::{Client, FIRST, raw_sessions_with_storage};
 use crate::{Reply, request, send};
 
 const MERGE: &str = "/api/v1/backups/merge/encrypted";
@@ -26,7 +26,8 @@ async fn protected_device_backup_transfers_attachments_and_keeps_external_taskie
     use milestones_client::BackupChoice;
 
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1024))).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool.clone(), Some((storage, 1024))).await;
     let (source, _) = start(&line(&router, &user, false), &user).await;
     let (destination, _) = start(&line(&router, &admin, false), &admin).await;
     let project = create(&source, "/api/v1/projects", json!({"title":"Seedlings"})).await;
