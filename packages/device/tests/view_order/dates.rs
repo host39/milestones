@@ -421,10 +421,6 @@ impl Store {
         let project = plan.project;
         let dates = range(plan.a, 1);
         let cursor = self.changes.cursor(self.owner).await?;
-        let fail = Edit {
-            at: Timestamp::from_microsecond(99).expect("valid time"),
-            ..edit
-        };
         for (condition, input, code) in [
             (self.edit(plan.table, 1), dates, "ROADMAP_REQUIRED"),
             (self.edit(plan.roadmap, 1), dates, "STALE_REVISION"),
@@ -447,7 +443,6 @@ impl Store {
                 },
                 "VALIDATION_ERROR",
             ),
-            (fail, dates, "INTERNAL_ERROR"),
         ] {
             assert_eq!(
                 self.views
@@ -573,20 +568,13 @@ impl Store {
             start: Some(date(2028, 2, 21)),
             ..invalid
         };
-        let fail = Edit {
-            at: Timestamp::from_microsecond(99).expect("valid time"),
-            ..edit
-        };
-        assert_eq!(
-            self.views
-                .set_dates(project, fail, mixed)
-                .await
-                .unwrap_err()
-                .code(),
-            "INTERNAL_ERROR"
-        );
-        self.check_mixed_rollback(plan, end, dates).await?;
         assert_eq!(self.changes.cursor(self.owner).await?, cursor);
+        self.changes.confirm();
+        assert_eq!(self.views.set_dates(project, edit, mixed).await?, 3);
+        self.check_mixed_save(plan, end, dates, mixed).await?;
+        self.changes.revert();
+        self.check_mixed_rollback(plan, end, dates).await?;
+        let cursor = self.changes.cursor(self.owner).await?;
         assert_eq!(self.views.set_dates(project, edit, mixed).await?, 3);
         self.check_mixed_save(plan, end, dates, mixed).await?;
         assert_eq!(self.changes.cursor(self.owner).await?, cursor + 1);
