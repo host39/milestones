@@ -800,6 +800,20 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     assert_eq!(original.status, StatusCode::CREATED.as_u16());
     let original: Value = serde_json::from_slice(&original.body)?;
     let original = data(&original, "id");
+
+    // Start a new history with the same goal and attachment IDs. A removal
+    // confirmed on the previous history must not apply to the replacement.
+    let intact = written(&first).await;
+    let reviewed = first
+        .preview_backup(intact.clone(), None)
+        .await
+        .expect("preview the intact account")
+        .replacement_token
+        .expect("full backup");
+    first
+        .restore_backup(intact, None, Some(reviewed))
+        .await
+        .expect("replace with the reviewed snapshot");
     let (first, keys) = start(&line(&router, &user, false), &user).await;
     check_file(&first, &format!("{GOALS}/{kept}/attachments/{original}")).await;
 
@@ -813,11 +827,13 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .await
         .expect("second device");
 
+    let path = format!("{GOALS}/{deleted}");
+    let goal = read(&first, &path).await;
     ask(
         &first,
         "DELETE",
-        &format!("{GOALS}/{deleted}"),
-        "1",
+        &path,
+        data(&goal, "revision"),
         Value::Null,
     )
     .await;
