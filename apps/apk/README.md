@@ -21,10 +21,14 @@ make apk
 
 The debug APK for arm64 devices is under `apps/apk/gen/android/app/build/outputs/apk/`. [Native CI](https://github.com/host39/milestones/actions/workflows/native.yml) also uploads it as the `android` artifact when Android build inputs change.
 
-## Run on Android
+## Verify on a Physical Android Phone
 
-1. Use a test server the phone or emulator can reach over HTTPS through a certificate Android trusts. To set one up, follow the [PostgreSQL and HTTPS deployment steps](../../docs/deployment-container.md#run). Use that server’s browser UI to create the first administrator if needed.
-2. Install the debug APK on an arm64 phone or emulator. With a connected device, run `adb install <path-to-debug.apk>`.
-3. Open Milestones, enter the server’s HTTPS origin, and sign in. Tap **New** to create a goal. Open the goal and tap **New** to create a project, then open the project and tap **New** to add a task.
-4. Sign in to the same server with the same account in the browser, open the project, and confirm that the goal, project, and task are present.
-5. For an [encrypted account](../../docs/encryption.md), turn encryption on in the browser, then sign in on the phone. Close and open the app: it stays unlocked. Turn off **Stay Unlocked on This Phone** in the settings, open the app again, and unlock it with the password, the passphrase and the recovery key.
+This checklist is for a manual run. The Android workflow builds the debug APK and runs the Java reader tests. Physical phone verification is still pending.
+
+1. Follow the [deployment steps](../../docs/deployment-container.md#first-start) with disposable PostgreSQL and attachment volumes. Use a test server with an HTTPS certificate the phone trusts. Create the first administrator in the browser, then prepare a test account that signs in with a password.
+2. Connect an arm64 phone and run `adb install -r <path-to-debug.apk>`. Open Milestones, enter the server’s HTTPS origin, and sign in to the test account. The default opens the account without an encryption prompt. Use **New** to create a goal, a project, and a task. Open the same account in the browser and confirm all three appear.
+3. In the phone’s **Settings**, under **Who Can Open My Data**, choose **Only My Devices**, save the recovery key outside the phone, then choose **Allow Only My Devices**. Wait for key updates to complete. Unlock the same account in the browser with the recovery key and confirm both devices can still open the project and task.
+4. On the phone, turn on **Stay Unlocked on This Phone**. Run `adb shell am force-stop app.milestones`, reopen Milestones, and check that the correct account opens. Turn **Stay Unlocked on This Phone** off, force-stop again, and confirm the phone asks you to unlock. Unlock with the recovery key and check that the same data opens.
+5. In the browser’s **Settings → Encryption**, use **Add Password** if the private vault has no password unlock method. Change the password on the phone via **Settings → Change Password**. Check **Active Sessions** and confirm the previous browser session has ended. Sign in afresh in the browser with the new password and confirm it opens the same data. Change the password in the browser and repeat the check on the phone. Confirm the previous password can no longer sign in.
+6. On the phone, choose **Allow the Server**, then confirm **Allow the Server to Open My Data**. Sign in afresh on both devices and confirm the goal, project, and task open without a separate vault prompt. See [Encryption](../../docs/encryption.md) for both access settings.
+7. Attach a small test file, then use **Settings → Download Backup** to save a password-protected archive through Android’s file picker. In a separate disposable account, open **Settings → Import Backup**, select **Encrypted Backup (.zip.age)**, enter the backup password, and choose the file. Check the preview and complete the import. Open the imported goal, project, and task and compare the attachment with the original.
