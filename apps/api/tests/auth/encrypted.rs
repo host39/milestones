@@ -223,6 +223,16 @@ pub async fn start(line: &Line, session: &Value) -> (Engine<Line>, Keys) {
     (engine, keys)
 }
 
+async fn start_private(line: &Line, session: &Value) -> (Engine<Line>, Keys) {
+    let (device, _) = start(line, session).await;
+    let (keys, slots) = new_vault();
+    device
+        .only_my_devices(keys.clone(), slots)
+        .await
+        .expect("private vault");
+    (device, keys)
+}
+
 pub async fn ask(engine: &Engine<Line>, method: &str, path: &str, tag: &str, body: Value) -> Value {
     let reply = try_ask(engine, method, path, tag, body).await;
     let body = String::from_utf8_lossy(&reply.body);
@@ -777,11 +787,70 @@ async fn stale_private_upload_leaves_no_bytes_and_a_fresh_device_can_attach(pool
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn two_default_vaults_share_a_project_without_a_code_prompt(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (member, _) = start(&line(&router, &root, false), &root).await;
+    let (project, tasks) = lies::project(&owner, "Garden", "Dig").await;
+    let members = format!("{PROJECTS}/{project}/members");
+
+    // Send each request exactly once. The general helper can answer a contact prompt.
+    let invited = owner
+        .request(Call {
+            method: "POST".to_owned(),
+            path: members.clone(),
+            headers: Vec::new(),
+            payload: Payload::Json(json!({"account":"root","role":"editor"}).to_string()),
+        })
+        .await;
+    assert!(invited.is_success(), "{:?}", invited.code());
+    member.sync().await.expect("receive invitation");
+    let invitations = get(&member, "/api/v1/invitations").await;
+    let invitation = &invitations["items"][0];
+    assert_eq!(invitation["title"], "Garden");
+    assert_eq!(
+        try_ask(&member, "GET", &tasks, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    let id = invitation["id"].as_str().expect("invitation");
+    let joined = member
+        .request(Call {
+            method: "POST".to_owned(),
+            path: format!("/api/v1/invitations/{id}/accept"),
+            headers: Vec::new(),
+            payload: Payload::Empty,
+        })
+        .await;
+    assert!(joined.is_success(), "{:?}", joined.code());
+    owner.sync().await.expect("joined member");
+    let people = get(&owner, &members).await;
+    assert!(
+        people["items"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .any(|person| {
+                person["id"] == account(&root)
+                    && person["joined"] == true
+                    && person["role"] == "editor"
+            })
+    );
+    let reopened = Engine::connect(line(&router, &root, false), me(&root), None, None)
+        .await
+        .expect("default vault reopens");
+    assert_eq!(titles(&reopened, &tasks).await, ["Dig"]);
+    assert!(reopened.problems().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
     let (router, user, root) =
         raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
-    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (owner, keys) = start_private(&line(&router, &user, false), &user).await;
     let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
     let inside = create(&owner, PROJECTS, json!({"title":"Beds","goalId":goal})).await;
     let outside = create(&owner, PROJECTS, json!({"title":"Diary"})).await;
@@ -792,13 +861,13 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let attachment: Value = serde_json::from_slice(&reply.body).expect("JSON");
     let file = format!("{list}/{}", data(&attachment, "id"));
 
-    // Somebody without encryption could not open it.
+    // A registered user needs to initialize their vault before receiving a share.
     let members = format!("/api/v1/goals/{goal}/members");
     let invite = json!({"account":"root","role":"editor"});
     let reply = try_ask(&owner, "POST", &members, "", invite.clone()).await;
-    assert_eq!(reply.code(), Some("MEMBER_NOT_ENCRYPTED"));
+    assert_eq!(reply.code(), Some("MEMBER_KEY_UNAVAILABLE"));
 
-    let (member, _) = start(&line(&router, &root, false), &root).await;
+    let (member, _) = start_private(&line(&router, &root, false), &root).await;
     let reply = try_ask(&owner, "POST", &members, "", invite.clone()).await;
     assert_eq!((reply.status, reply.code()), (409, Some("KEY_NEW")));
     let answer: Value = serde_json::from_slice(&reply.body).expect("JSON");
@@ -950,9 +1019,9 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let listed = get(&owner, &list).await;
     assert_eq!(listed["total"], 2);
 
-    let reopened = Engine::connect(line(&router, &user, false), me(&user), None, None)
+    let reopened = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
-        .expect("default vault reopens");
+        .expect("private vault reopens with its key");
     assert_eq!(titles(&reopened, &tasks).await, ["Dig", "Water"]);
     assert_eq!(
         reopened.download(&file).await.expect("file").bytes,
@@ -1100,10 +1169,10 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let other = crate::register(&router, "observer", None).await;
     let line = line(&router, &user, true);
-    let (owner, _) = start(&line, &user).await;
+    let (owner, _) = start_private(&line, &user).await;
     let mut people = Vec::new();
     for session in [&root, &other] {
-        let (engine, _) = start(&self::line(&router, session, false), session).await;
+        let (engine, _) = start_private(&self::line(&router, session, false), session).await;
         let (us, them) = (me(&user).id, me(session).id);
         let key = engine.key_of(us).await.expect("key").expect("key");
         engine
