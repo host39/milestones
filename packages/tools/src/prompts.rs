@@ -34,10 +34,11 @@ pub fn prompt(name: &str, arguments: &Value) -> Option<Value> {
                 _ => "every project you can read".to_owned(),
             };
             format!(
-                "Write a short weekly status report for {scope} in Milestones. Use the tools to read \
-                 projects, their tasks and the schedule warnings. Report what is done, what is in \
-                 progress, what is overdue or blocked, and what is due in the next seven days. Do \
-                 not change anything."
+                "Write a short weekly status report for {scope} in Milestones. Start with \
+                 milestones://this-week, milestones://overdue and milestones://blocked when \
+                 available. Use the tools to read projects, tasks and schedule warnings. Report \
+                 what is done, what is in progress, what is overdue or blocked, and what is due \
+                 in the next seven days. Do not change anything."
             )
         }
         "plan_goal" => {

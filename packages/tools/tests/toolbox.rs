@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -6,13 +7,14 @@ use jiff::Timestamp;
 use milestones_core::domains::mcp::{McpGrant, McpOutcome};
 use milestones_core::domains::sharing::PersonNames;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentService, DomainResult, Edit, FieldType, NewField,
-    WorkScope,
+    Attachment, AttachmentFields, AttachmentService, DomainResult, Edit, FieldType, IterationBatch,
+    NewField, WorkScope,
 };
 use milestones_device::{Store, planning};
 use milestones_middleware::People;
 use milestones_tools::{
-    Access, CallError, ChangeLog, Claimed, FileContent, Files, NewFile, Services, Step, Toolbox,
+    Access, Answer, CallError, ChangeLog, Claimed, FileContent, Files, NewFile, Services, Step,
+    Toolbox, catalog,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -99,6 +101,7 @@ impl PersonNames for DisplayNames {
 }
 
 struct Fixture {
+    called: RefCell<BTreeSet<&'static str>>,
     log: Log,
     owner: Uuid,
     other: Uuid,
@@ -130,6 +133,7 @@ impl Fixture {
             taskies: planning.taskies,
         };
         Self {
+            called: RefCell::default(),
             log: Log::default(),
             owner: Uuid::now_v7(),
             other: Uuid::now_v7(),
@@ -153,10 +157,16 @@ impl Fixture {
         }
     }
 
-    async fn call(&self, name: &str, arguments: Value) -> Result<Value, CallError> {
+    async fn answer(&self, name: &str, arguments: Value) -> Result<Answer, CallError> {
         let toolbox = self.toolbox();
-        let answer = toolbox.call(toolbox.find(name)?, arguments).await?;
-        Ok(answer.record)
+        let tool = toolbox.find(name)?;
+        let answer = toolbox.call(tool, arguments).await?;
+        self.called.borrow_mut().insert(tool.name);
+        Ok(answer)
+    }
+
+    async fn call(&self, name: &str, arguments: Value) -> Result<Value, CallError> {
+        Ok(self.answer(name, arguments).await?.record)
     }
 
     async fn undo(&self, change: &Value) -> Result<Value, CallError> {
@@ -198,9 +208,54 @@ fn titles(page: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[tokio::test]
-async fn plans_a_goal_from_project_to_subtask() -> TestResult {
-    let mut fixture = Fixture::new();
+// Keep each scenario runnable by name. The catalog check repeats the same fast, isolated
+// scenarios so it also works on its own and never depends on test order or a shared log.
+macro_rules! scenarios {
+    ($($case:ident),+ $(,)?) => {
+        mod cases {
+            use super::{Fixture, TestResult};
+
+            $(
+                #[tokio::test]
+                async fn $case() -> TestResult {
+                    super::$case(&mut Fixture::new()).await
+                }
+            )+
+        }
+
+        #[tokio::test]
+        async fn every_declared_tool_has_a_successful_call() -> TestResult {
+            let mut called = BTreeSet::new();
+            $({
+                let mut fixture = Fixture::new();
+                $case(&mut fixture).await?;
+                called.extend(fixture.called.into_inner());
+            })+
+            let missing: Vec<_> = catalog().iter()
+                .map(|tool| tool.name)
+                .filter(|name| !called.contains(name))
+                .collect();
+            assert!(missing.is_empty(), "Tools without a successful call: {missing:?}");
+            Ok(())
+        }
+    };
+}
+
+scenarios!(
+    plans_a_goal_from_project_to_subtask,
+    updating_a_goal_requires_the_current_revision_and_every_project,
+    iterations_are_paged_within_the_granted_project,
+    due_overviews_filter_before_pagination,
+    blocked_tasks_need_a_visible_unfinished_predecessor,
+    organizes_tasks_with_labels_fields_views_and_dependencies,
+    a_connection_stays_inside_its_grant,
+    moves_tasks_and_copies_projects_within_reach,
+    offers_only_permitted_tools_and_strict_arguments,
+    takes_changes_back_while_nothing_else_changed,
+    reads_and_adds_files_and_links,
+);
+
+async fn plans_a_goal_from_project_to_subtask(fixture: &mut Fixture) -> TestResult {
     let goal = fixture
         .call(
             "create_goal",
@@ -232,6 +287,11 @@ async fn plans_a_goal_from_project_to_subtask() -> TestResult {
     );
     assert_eq!(counts["description"], "**Why**");
 
+    complete_task_with_subtask(fixture, project).await?;
+    find_and_delete_goal(fixture, goal).await
+}
+
+async fn complete_task_with_subtask(fixture: &Fixture, project: Uuid) -> TestResult {
     let task = fixture
         .call(
             "create_task",
@@ -293,6 +353,10 @@ async fn plans_a_goal_from_project_to_subtask() -> TestResult {
         )
         .await?;
     assert_eq!(titles(&subtasks), ["Draft"]);
+    Ok(())
+}
+
+async fn find_and_delete_goal(fixture: &Fixture, goal: Value) -> TestResult {
     let found = fixture.call("search", json!({"text": "rel"})).await?;
     assert_eq!(titles(&found), ["Release"]);
     assert_eq!(found["items"][0]["kind"], "goal");
@@ -326,9 +390,94 @@ async fn plans_a_goal_from_project_to_subtask() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn updating_a_goal_requires_the_current_revision_and_every_project(
+    fixture: &mut Fixture,
+) -> TestResult {
+    let goal = fixture
+        .call("create_goal", json!({"title":"Release"}))
+        .await?;
+    let mut edit = json!({"goalId":goal["id"], "revision":goal["revision"], "title":"Publish", "description":"Ready"});
+    let updated = fixture.call("update_goal", edit.clone()).await?;
+    assert_eq!(updated["id"], goal["id"]);
+    assert_eq!(updated["revision"], 2);
+    assert_eq!(updated["description"], "Ready");
+    edit["title"] = json!("Overwritten");
+    let stale = fixture.call("update_goal", edit.clone()).await;
+    assert!(matches!(stale, Err(CallError::Domain(error)) if error.code() == "STALE_REVISION"));
+    fixture.grant.every_project = false;
+    edit["revision"] = updated["revision"].clone();
+    assert!(matches!(
+        fixture.call("update_goal", edit).await,
+        Err(CallError::EveryProject)
+    ));
+    fixture.grant.every_project = true;
+    assert_eq!(
+        titles(&fixture.call("list_goals", json!({})).await?),
+        ["Publish"]
+    );
+    Ok(())
+}
+
+async fn iterations_are_paged_within_the_granted_project(fixture: &mut Fixture) -> TestResult {
+    let project = fixture.project("Launch").await?;
+    let project_edit = Edit {
+        owner: fixture.owner,
+        actor: fixture.owner,
+        id: project,
+        expected_revision: 1,
+        at: Timestamp::now(),
+    };
+    let fields = &fixture.services.fields;
+    let field = fields
+        .create(
+            project_edit,
+            NewField {
+                title: "Sprint".into(),
+                field_type: FieldType::Iteration,
+                unit: None,
+                order: None,
+            },
+        )
+        .await?;
+    let (_, iterations) = fields
+        .append_iterations(
+            project,
+            Edit {
+                id: field.id(),
+                expected_revision: field.record().revision(),
+                ..project_edit
+            },
+            IterationBatch {
+                first_date: "2030-01-07".parse()?,
+                duration_days: 5,
+                count: 2,
+                break_days: 2,
+            },
+        )
+        .await?;
+    let mut input = json!({"projectId":project, "fieldId":field.id(), "limit":1});
+    let first = fixture.call("list_iterations", input.clone()).await?;
+    assert_eq!(first["items"][0]["id"], json!(iterations[0].id));
+    assert_eq!(first["items"][0]["start"], "2030-01-07");
+    assert_eq!(first["items"][0]["end"], "2030-01-11");
+    assert_eq!(first["nextOffset"], 1);
+    input["offset"] = first["nextOffset"].clone();
+    let last = fixture.call("list_iterations", input.clone()).await?;
+    assert_eq!(last["items"][0]["id"], json!(iterations[1].id));
+    assert_eq!(last["items"][0]["start"], "2030-01-14");
+    assert!(last["nextOffset"].is_null());
+    fixture.grant.every_project = false;
+    fixture.grant.projects.clear();
+    assert!(matches!(
+        fixture.call("list_iterations", input).await,
+        Err(CallError::OutOfReach)
+    ));
+    Ok(())
+}
+
+async fn organizes_tasks_with_labels_fields_views_and_dependencies(
+    fixture: &mut Fixture,
+) -> TestResult {
     let project = fixture.project("Launch").await?;
     let task = |title: &'static str, start: &'static str, end: &'static str| json!({"projectId": project, "title": title, "start": start, "end": end});
     let first = fixture
@@ -338,6 +487,14 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResu
         .call("create_task", task("Second", "2027-01-05", "2027-01-20"))
         .await?;
 
+    assign_and_remove_label(fixture, project, &first).await?;
+    check_schedule_warning(fixture, project, &first, &second).await?;
+    set_budget_field(fixture, project, &second).await?;
+    run_filtered_view(fixture, project).await?;
+    comment_and_complete_tasks(fixture, project, first, second).await
+}
+
+async fn assign_and_remove_label(fixture: &Fixture, project: Uuid, first: &Value) -> TestResult {
     let label = fixture
         .call(
             "create_label",
@@ -379,7 +536,15 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResu
             json!({"labelId": label["id"], "revision": label["revision"]}),
         )
         .await?;
+    Ok(())
+}
 
+async fn check_schedule_warning(
+    fixture: &Fixture,
+    project: Uuid,
+    first: &Value,
+    second: &Value,
+) -> TestResult {
     let dependency = fixture
         .call(
             "add_dependency",
@@ -402,7 +567,10 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResu
             json!({"dependencyId": dependency["id"], "revision": dependency["revision"]}),
         )
         .await?;
+    Ok(())
+}
 
+async fn set_budget_field(fixture: &Fixture, project: Uuid, second: &Value) -> TestResult {
     let current = fixture
         .services
         .projects
@@ -452,13 +620,20 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResu
     fixture.call("set_field_value", change).await?;
     let after = fixture.call("get_field_value", reference).await?;
     assert_eq!(after["value"], 12.5);
+    Ok(())
+}
 
+async fn run_filtered_view(fixture: &Fixture, project: Uuid) -> TestResult {
     let view = fixture
         .call(
             "create_view",
             json!({"projectId": project, "title": "Late", "layout": "table", "filter": "due:>2027-01-15"}),
         )
         .await?;
+    let views = fixture
+        .call("list_views", json!({"projectId":project}))
+        .await?;
+    assert!(titles(&views).contains(&"Late"));
     let shown = fixture
         .call(
             "run_view",
@@ -479,7 +654,15 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResu
             json!({"projectId": project, "viewId": view["id"], "revision": view["revision"]}),
         )
         .await?;
+    Ok(())
+}
 
+async fn comment_and_complete_tasks(
+    fixture: &Fixture,
+    project: Uuid,
+    first: Value,
+    second: Value,
+) -> TestResult {
     fixture
         .call(
             "add_comment",
@@ -519,9 +702,7 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
-async fn a_connection_stays_inside_its_grant() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn a_connection_stays_inside_its_grant(fixture: &mut Fixture) -> TestResult {
     let inside = fixture.project("Launch inside").await?;
     let outside = fixture.project("Launch orchard outside").await?;
     let hidden = fixture
@@ -624,6 +805,15 @@ async fn a_connection_stays_inside_its_grant() -> TestResult {
         .await;
     assert!(smuggled.is_err());
 
+    check_whole_account_restrictions(fixture, inside, &shared).await?;
+    check_scoped_results(fixture, inside).await
+}
+
+async fn check_whole_account_restrictions(
+    fixture: &Fixture,
+    inside: Uuid,
+    shared: &Value,
+) -> TestResult {
     let project = fixture
         .call("get_project", json!({"projectId": inside}))
         .await?;
@@ -648,7 +838,10 @@ async fn a_connection_stays_inside_its_grant() -> TestResult {
             "{name}: {result:?}"
         );
     }
+    Ok(())
+}
 
+async fn check_scoped_results(fixture: &Fixture, inside: Uuid) -> TestResult {
     for (name, arguments, expected) in [
         ("list_projects", json!({}), vec!["Launch inside"]),
         ("list_open_tasks", json!({}), vec!["Launch shown"]),
@@ -697,9 +890,7 @@ async fn a_connection_stays_inside_its_grant() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn moves_tasks_and_copies_projects_within_reach() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn moves_tasks_and_copies_projects_within_reach(fixture: &mut Fixture) -> TestResult {
     let from = fixture.project("Launch").await?;
     let to = fixture.project("Later").await?;
     let hidden = id_of(
@@ -749,9 +940,7 @@ async fn moves_tasks_and_copies_projects_within_reach() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn offers_only_permitted_tools_and_strict_arguments() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn offers_only_permitted_tools_and_strict_arguments(fixture: &mut Fixture) -> TestResult {
     let project = fixture.project("Launch").await?;
     let offered = |toolbox: &Toolbox<'_>| -> Vec<Access> {
         toolbox.tools().map(|tool| tool.access).collect()
@@ -811,12 +1000,16 @@ async fn offers_only_permitted_tools_and_strict_arguments() -> TestResult {
         .await
         .expect_err("bad filter");
     assert_eq!(error.to_string(), "Choose Todo, In Progress or Done.");
+
+    fixture.call("delete_project", arguments).await?;
+    let gone = fixture
+        .call("get_project", json!({"projectId":project}))
+        .await;
+    assert!(matches!(gone, Err(CallError::OutOfReach)));
     Ok(())
 }
 
-#[tokio::test]
-async fn takes_changes_back_while_nothing_else_changed() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn takes_changes_back_while_nothing_else_changed(fixture: &mut Fixture) -> TestResult {
     let home = fixture.project("Home").await?;
     let away = fixture.project("Away").await?;
     // Undoing a creation needs no access to the delete tools.
@@ -827,6 +1020,11 @@ async fn takes_changes_back_while_nothing_else_changed() -> TestResult {
             json!({"projectId": home, "title": "Paint", "estimate": 3}),
         )
         .await?;
+    undo_task_changes(fixture, home, away, task).await?;
+    undo_project_creation(fixture, home).await
+}
+
+async fn undo_task_changes(fixture: &Fixture, home: Uuid, away: Uuid, task: Value) -> TestResult {
     let id = task["id"].clone();
     let read = || fixture.call("get_task", json!({"taskId": id}));
 
@@ -883,7 +1081,10 @@ async fn takes_changes_back_while_nothing_else_changed() -> TestResult {
         .await?;
     fixture.undo(&first).await.expect_err("changed since");
     assert_eq!(read().await?["title"], "Second");
+    Ok(())
+}
 
+async fn undo_project_creation(fixture: &mut Fixture, home: Uuid) -> TestResult {
     let copy = |title: &str| json!({"projectId": home, "title": title, "includeTasks": true});
     let copied = fixture.call("copy_project", copy("Copy")).await?;
     fixture.grant.projects.push(id_of(&copied));
@@ -919,9 +1120,7 @@ async fn takes_changes_back_while_nothing_else_changed() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn reads_and_adds_files_and_links() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn reads_and_adds_files_and_links(fixture: &mut Fixture) -> TestResult {
     let project = fixture.project("Launch").await?;
     let task = fixture
         .call(
@@ -930,6 +1129,12 @@ async fn reads_and_adds_files_and_links() -> TestResult {
         )
         .await?;
     let id = &task["id"];
+    check_task_attachments(fixture, id).await?;
+    let link = link_task_and_undo(fixture, project, id).await?;
+    unlink_with_project_access(fixture, project, id, link).await
+}
+
+async fn check_task_attachments(fixture: &Fixture, id: &Value) -> TestResult {
     let add = |name: &str, key: &str, content: &str| {
         let mut input = json!({"taskId": id, "fileName": name});
         input[key] = json!(content);
@@ -948,13 +1153,10 @@ async fn reads_and_adds_files_and_links() -> TestResult {
         let refused = fixture.call("add_attachment", input).await;
         assert!(matches!(refused, Err(CallError::Arguments(_))));
     }
-    let toolbox = fixture.toolbox();
     let mut files = Vec::new();
     for item in [&text, &image, &data] {
         let input = json!({"taskId": id, "attachmentId": item["id"]});
-        let answer = toolbox
-            .call(toolbox.find("read_attachment")?, input)
-            .await?;
+        let answer = fixture.answer("read_attachment", input).await?;
         files.extend(answer.file);
     }
     assert!(matches!(&files[0], FileContent::Text(text) if text == "# Notes"));
@@ -962,13 +1164,20 @@ async fn reads_and_adds_files_and_links() -> TestResult {
         matches!(&files[1], FileContent::Image { media_type, .. } if media_type == "image/png")
     );
     assert!(matches!(&files[2], FileContent::Other { bytes, .. } if bytes == &[0xFF, 0]));
+    Ok(())
+}
 
+async fn link_task_and_undo(
+    fixture: &Fixture,
+    project: Uuid,
+    id: &Value,
+) -> Result<Value, CallError> {
     let task = fixture.call("get_task", json!({"taskId": id})).await?;
     let link = json!({
         "taskId": id, "revision": task["revision"], "app": "taskies",
         "server": "https://tasks.example.com", "id": "018d0000-0000-7000-8000-000000000001",
     });
-    let linked = fixture.call("link_task", link).await?;
+    let linked = fixture.call("link_task", link.clone()).await?;
     let listed = fixture
         .call("list_taskies_links", json!({"projectId": project}))
         .await?;
@@ -980,5 +1189,172 @@ async fn reads_and_adds_files_and_links() -> TestResult {
         .call("list_taskies_links", json!({"projectId": project}))
         .await?;
     assert_eq!(listed["items"], json!([]));
+    Ok(link)
+}
+
+async fn unlink_with_project_access(
+    fixture: &mut Fixture,
+    project: Uuid,
+    id: &Value,
+    link: Value,
+) -> TestResult {
+    let mut unlink = link;
+    let task = fixture.call("get_task", json!({"taskId":id})).await?;
+    unlink["revision"] = task["revision"].clone();
+    let linked = fixture.call("link_task", unlink.clone()).await?;
+    unlink["revision"] = linked["revision"].clone();
+    fixture.grant.every_project = false;
+    fixture.grant.projects.clear();
+    assert!(matches!(
+        fixture.call("unlink_task", unlink.clone()).await,
+        Err(CallError::OutOfReach)
+    ));
+    fixture.grant.projects.push(project);
+    let links = async || {
+        fixture
+            .call("list_taskies_links", json!({"projectId":project}))
+            .await
+    };
+    assert_eq!(links().await?["items"][0]["taskId"], *id);
+    let unlinked = fixture.call("unlink_task", unlink).await?;
+    assert_eq!(unlinked["id"], *id);
+    assert_eq!(links().await?["items"], json!([]));
+    fixture.undo(&unlinked).await?;
+    assert_eq!(links().await?["items"][0]["taskId"], *id);
+    Ok(())
+}
+
+async fn due_overviews_filter_before_pagination(fixture: &mut Fixture) -> TestResult {
+    let project = fixture.project("Launch").await?;
+    let hidden = fixture.project("Other").await?;
+    let archived = fixture.project("Closed").await?;
+    for (id, title, end, status) in [
+        (project, "Today", "2030-03-01", "todo"),
+        (project, "Last", "2030-03-07", "inProgress"),
+        (project, "Later", "2030-03-08", "todo"),
+        (project, "Finished", "2030-03-01", "done"),
+        (hidden, "Secret", "2030-03-02", "todo"),
+        (archived, "Archived", "2030-03-03", "todo"),
+    ] {
+        fixture
+            .call(
+                "create_task",
+                json!({
+                    "projectId":id, "title":title, "end":end, "status":status
+                }),
+            )
+            .await?;
+    }
+    let old = fixture
+        .call("get_project", json!({"projectId":archived}))
+        .await?;
+    fixture
+        .call(
+            "update_project",
+            json!({
+                "projectId":archived, "revision":old["revision"], "archived":true
+            }),
+        )
+        .await?;
+    let count = milestones_core::DEFAULT_PAGE_SIZE;
+    for i in 0..=count {
+        fixture
+            .call(
+                "create_task",
+                json!({
+                    "projectId":project, "title":format!("Late {i}"), "end":"2030-02-28"
+                }),
+            )
+            .await?;
+    }
+    fixture.grant.every_project = false;
+    fixture.grant.projects.retain(|id| *id != hidden);
+    let mut toolbox = fixture.toolbox();
+    toolbox.now = "2030-03-01T23:59:59Z".parse()?;
+    let week = toolbox.read_resource("milestones://this-week").await?;
+    assert_eq!(titles(&week), ["Today", "Last"]);
+    assert!(week["nextOffset"].is_null());
+    let first = toolbox.read_resource("milestones://overdue").await?;
+    assert_eq!(titles(&first).len(), count as usize);
+    assert_eq!(first["nextOffset"], count);
+    let uri = format!("milestones://overdue?offset={count}");
+    let last = toolbox.read_resource(&uri).await?;
+    assert_eq!(titles(&last).len(), 1);
+    assert!(!titles(&first).contains(&titles(&last)[0]));
+    assert!(last["nextOffset"].is_null());
+    for uri in [
+        "milestones://this-week?offset=10001",
+        "milestones://overdue?offset=-1",
+        "milestones://blocked?offset=1&projectId=other",
+    ] {
+        assert!(toolbox.read_resource(uri).await.is_err(), "{uri}");
+    }
+    Ok(())
+}
+
+async fn blocked_tasks_need_a_visible_unfinished_predecessor(fixture: &mut Fixture) -> TestResult {
+    let project = fixture.project("Launch").await?;
+    let other = fixture.project("Supplier").await?;
+    let task = async |id, title: &str| {
+        fixture
+            .call("create_task", json!({"projectId":id, "title":title}))
+            .await
+    };
+    let blocker = task(other, "Review").await?;
+    let blocked = task(project, "Publish").await?;
+    let internal = task(project, "Prepare").await?;
+    let edge = async |before: &Value, after: &Value| {
+        fixture
+            .call(
+                "add_dependency",
+                json!({
+                    "blocker":{"taskId":before["id"]}, "blocked":{"taskId":after["id"]}
+                }),
+            )
+            .await
+    };
+    edge(&blocker, &blocked).await?;
+    let local = edge(&internal, &blocked).await?;
+    let uri = "milestones://blocked";
+    // Multiple unfinished predecessors, with no dates, yield one task.
+    let all = fixture.toolbox().read_resource(uri).await?;
+    assert_eq!(titles(&all), ["Publish"]);
+    fixture
+        .call(
+            "remove_dependency",
+            json!({
+                "dependencyId":local["id"], "revision":local["revision"]
+            }),
+        )
+        .await?;
+    fixture.grant.every_project = false;
+    fixture.grant.projects = vec![project];
+    assert_eq!(
+        fixture.toolbox().read_resource(uri).await?["items"],
+        json!([])
+    );
+    fixture.grant.projects = vec![other];
+    assert_eq!(
+        fixture.toolbox().read_resource(uri).await?["items"],
+        json!([])
+    );
+    fixture.grant.projects.push(project);
+    fixture.grant.projects.sort_unstable();
+    assert_eq!(
+        titles(&fixture.toolbox().read_resource(uri).await?),
+        ["Publish"]
+    );
+    fixture
+        .call(
+            "update_task",
+            json!({
+                "taskId":blocker["id"], "revision":blocker["revision"], "status":"done"
+            }),
+        )
+        .await?;
+    assert_eq!(
+        fixture.toolbox().read_resource(uri).await?["items"],
+        json!([])
+    );
     Ok(())
 }

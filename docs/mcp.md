@@ -131,7 +131,24 @@ Use **Settings** on a device with the account open to create or import a backup.
 | Views | `list_views`, `run_view` | `create_view` | `delete_view` |
 | Earlier changes | | `undo_change` | |
 
-The resources are `milestones://projects`, `milestones://open-tasks`, `milestones://projects/{projectId}` and `milestones://goals/{goalId}`. The prompts are `weekly_status_report` and `plan_goal`.
+## Resources and prompts
+
+Read `milestones://projects`, `milestones://projects/{projectId}` or `milestones://goals/{goalId}` for projects and goals. For an overview, use `resources/read` with one of these URIs.
+
+| URI | Tasks returned |
+| --- | --- |
+| `milestones://open-tasks` | All unfinished tasks |
+| `milestones://this-week` | Tasks due today or in the next six days, in UTC |
+| `milestones://overdue` | Tasks due before today, in UTC |
+| `milestones://blocked` | Tasks waiting on an unfinished project, task or subtask that this connection can also read |
+
+These overviews cover unfinished top-level tasks in the account’s own active projects within the connection’s scope. A task can be blocked even without dates or a schedule conflict. A hidden or archived project contributes no tasks or blockers.
+
+Results are ordered by due date, with undated tasks last. If `nextOffset` is a number, append it to the URI as in `milestones://blocked?offset=25` for the next page.
+
+The prompts are `weekly_status_report` and `plan_goal`.
+
+## Tool behavior and limits
 
 `copy_project` copies a project’s description, README, custom fields, views and labels. It can include up to 1,200 tasks and subtasks as new work without dates or people, subject to the atomic sync size limit. `move_task` takes the subtasks, comments, files, dependencies and shared labels along. Labels and custom values of the first project are removed.
 

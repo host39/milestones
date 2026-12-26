@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::{
     Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, LabelAssignment, LabelScope,
-    LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Progress, ProjectHeader, Record,
-    TaskBatch, TaskComment, TaskFilter, TaskStatus, WorkHeader, WorkParent, WorkRepository,
-    WorkScope, require_active, stale, validate_create, validate_save,
+    LinkChange, OpenTaskFilter, PaginatedResult, PaginationOptions, PlanningScope, Progress,
+    ProjectHeader, Record, TaskBatch, TaskComment, TaskFilter, TaskStatus, WorkHeader, WorkParent,
+    WorkRepository, WorkScope, require_active, stale, validate_create, validate_save,
 };
 use milestones_core::{Role, Shared};
 use uuid::Uuid;
@@ -390,6 +390,13 @@ impl Data {
             PlanningScope::Assigned => Some(self.assigned(account)),
             _ => None,
         };
+        let approved = match scope {
+            PlanningScope::OwnOpen { projects, filter } => {
+                let projects = projects.iter().copied().collect::<BTreeSet<_>>();
+                Some((projects, filter))
+            }
+            _ => None,
+        };
         let mut rows: Vec<(&WorkRow, &WorkRow)> = self
             .planned(account)
             .filter(|(row, _)| {
@@ -400,7 +407,7 @@ impl Data {
                 if header.fields().archived {
                     return false;
                 }
-                if let PlanningScope::OwnOpen(projects) = scope
+                if let Some((projects, _)) = &approved
                     && (header.record().owner() != account || !projects.contains(&project))
                 {
                     return false;
@@ -416,6 +423,22 @@ impl Data {
                     })
             })
             .collect();
+        if let Some((projects, filter)) = approved {
+            match filter {
+                OpenTaskFilter::All => {}
+                OpenTaskFilter::Due { from, before } => {
+                    rows.retain(|(row, _)| {
+                        row.item.fields().details.schedule.end().is_some_and(|due| {
+                            from.is_none_or(|start| start <= due) && due < before
+                        })
+                    })
+                }
+                OpenTaskFilter::Blocked => {
+                    let blocked = self.blocked_tasks(account, &projects);
+                    rows.retain(|(row, _)| blocked.contains(&row.id()));
+                }
+            }
+        }
         let order = |row: &WorkRow| row.item.fields().order;
         if matches!(scope, PlanningScope::Selected { .. }) {
             rows.sort_by_key(|(row, root)| {
