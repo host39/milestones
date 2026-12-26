@@ -144,8 +144,9 @@ final class Engine implements Backup.Device {
         return value(ask("recoveryKey", JSONObject.NULL)).toString();
     }
 
-    void onlyMyDevices(String key) throws Exception {
-        keys = (String) call("onlyMyDevices", new JSONObject().put("recoveryKey", key));
+    void onlyMyDevices(String key, String passphrase) throws Exception {
+        keys = (String) call("onlyMyDevices",
+                new JSONObject().put("recoveryKey", key).put("passphrase", passphrase));
     }
 
     void openToServer() throws Exception {

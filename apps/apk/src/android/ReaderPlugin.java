@@ -416,6 +416,7 @@ public final class ReaderPlugin extends Plugin {
 
     private static final class LoginOptions {
         final boolean password;
+        final boolean passwordRecovery;
         final JSONObject oidc;
         final String provider;
 
@@ -429,13 +430,14 @@ public final class ReaderPlugin extends Plugin {
                 if ("oidc".equals(methods.get(i))) oidcEnabled = true;
             }
             password = passwordEnabled;
+            passwordRecovery = password && setup.optBoolean("passwordRecovery");
             oidc = oidcEnabled ? setup.getJSONObject("oidc") : null;
             provider = oidc == null ? null : text(oidc, "name", 256);
             if (!password && oidc == null) throw new Server.Failure("SIGN_IN_METHOD");
         }
 
         JSObject guest(Server server) {
-            JSObject guest = origin(server).put("password", password);
+            JSObject guest = origin(server).put("password", password).put("passwordRecovery", passwordRecovery);
             if (provider != null) guest.put("oidc", provider);
             return guest;
         }
@@ -811,7 +813,8 @@ public final class ReaderPlugin extends Plugin {
             Session session = session(server, args);
             String access = text(args, "access", 20);
             if ("server".equals(access)) encryption.openToServer(session);
-            else if ("only_my_devices".equals(access)) encryption.onlyMyDevices(session, text(args, "key", 1024));
+            else if ("only_my_devices".equals(access)) encryption.onlyMyDevices(session,
+                    text(args, "key", 1024), text(args, "passphrase", 1024));
             else throw new Server.Failure("INVALID");
             return account(server, session);
         });

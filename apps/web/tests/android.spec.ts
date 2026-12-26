@@ -122,6 +122,76 @@ function accountMenu(page: Page, name = account.displayName) {
   return page.getByRole("button", { name: `${name} menu`, exact: true });
 }
 
+test("Android closes server access with a confirmed recovery key and passphrase", async ({
+  page,
+}) => {
+  const key = "fixture recovery key";
+  const passphrase = "a separate fixture passphrase";
+  const access: Record<string, string>[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [], total: 0 };
+      case "plugin:reader|recovery_key":
+        expect(args).toEqual({ origin, owner });
+        return { key };
+      case "plugin:reader|vault_access":
+        access.push(args);
+        return { ...account, encryption: { ...defaultVault, access: "only_my_devices" } };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await accountMenu(page).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings.getByLabel("Passphrase", { exact: true })).toHaveCount(0);
+  await settings.getByRole("button", { name: "Only My Devices", exact: true }).click();
+  await expect(settings.getByText(key)).toBeVisible();
+  const confirm = settings.getByRole("button", { name: "Allow Only My Devices", exact: true });
+  await expect(confirm).toBeDisabled();
+  await settings.getByLabel("I saved my recovery key").check();
+  await settings.getByLabel("Passphrase", { exact: true }).fill(passphrase);
+  await settings.getByLabel("Confirm Passphrase", { exact: true }).fill("a different passphrase");
+  await confirm.click();
+  await expect(settings.getByText("The passphrases don’t match.")).toBeVisible();
+  expect(access).toEqual([]);
+  await settings.getByLabel("Confirm Passphrase", { exact: true }).fill(passphrase);
+  await confirm.click();
+  await expect(settings.getByText("Only my devices can open it")).toBeVisible();
+  expect(access).toEqual([{ origin, owner, access: "only_my_devices", key, passphrase }]);
+  await expect(settings.getByLabel("Passphrase", { exact: true })).toHaveCount(0);
+  await expect(settings.getByText(key)).toHaveCount(0);
+});
+
+for (const passwordRecovery of [false, true]) {
+  test(`Android lockout guidance follows advertised email recovery (${passwordRecovery})`, async ({
+    page,
+  }) => {
+    await bridge(page, (name) => {
+      switch (name) {
+        case "plugin:reader|restore":
+          return { origin, password: true, passwordRecovery };
+        case "plugin:reader|start":
+          return { code: "ACCOUNT_LOCKED" };
+        default:
+          throw new Error(name);
+      }
+    });
+    await page.goto("/");
+    await page.getByLabel("Username").fill("casey");
+    await page.getByLabel("Password").fill("fixture password");
+    await page.getByRole("button", { name: "Sign In", exact: true }).click();
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("ask your administrator");
+    if (passwordRecovery) await expect(alert).toContainText("password recovery by email");
+    else await expect(alert).not.toContainText("password recovery by email");
+  });
+}
+
 test("lists Android sessions and ends only the selected other devices", async ({ page }) => {
   const date = "2026-03-25T00:00:00Z";
   const current = {
