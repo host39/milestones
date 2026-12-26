@@ -282,17 +282,6 @@ impl McpRepository for PgMcpRepository {
         Ok(())
     }
 
-    async fn own_projects(&self, owner: Uuid) -> DomainResult<Vec<Uuid>> {
-        sqlx::query_scalar(
-            "SELECT id FROM records
-             WHERE owner_id = $1 AND kind = 'project' AND deleted_at IS NULL ORDER BY id",
-        )
-        .bind(owner)
-        .fetch_all(&self.0)
-        .await
-        .map_err(|error| DomainError::internal("database.mcp.projects.failed", error))
-    }
-
     async fn start_action(&self, owner: Uuid, action: &McpAction) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO mcp_actions (occurred_at, id, owner_id, token_id, record_id, tool, outcome)

@@ -133,7 +133,6 @@ pub trait McpRepository: Send + Sync {
     async fn disconnect(&self, owner: Uuid, token: Option<Uuid>) -> DomainResult<Vec<Uuid>>;
     async fn forget_connection(&self, owner: Uuid, token: Uuid) -> DomainResult<()>;
     /// Every live project, for a change by the account itself.
-    async fn own_projects(&self, owner: Uuid) -> DomainResult<Vec<Uuid>>;
     async fn start_action(&self, owner: Uuid, action: &McpAction) -> DomainResult<()>;
     /// Keeps `undo` only for an account that is not encrypted, because it has content of records.
     async fn finish_action(
@@ -219,15 +218,6 @@ impl McpService {
     }
 
     /// What the account itself may do.
-    pub async fn own_grant(&self, owner: Uuid) -> DomainResult<McpGrant> {
-        Ok(McpGrant {
-            projects: self.repository.own_projects(owner).await?,
-            every_project: true,
-            allow_destructive: true,
-        })
-    }
-
-    /// Record a change before it runs, so none can happen without a trace.
     pub async fn start_action(
         &self,
         owner: Uuid,

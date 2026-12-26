@@ -161,44 +161,6 @@ pub trait TaskiesDetails: Send + Sync {
     ) -> DomainResult<Vec<(String, String, RecurrenceSummary)>>;
 }
 
-#[async_trait]
-pub trait TaskiesRepository: Send + Sync {
-    async fn pair_label(&self, owner: Uuid, edit: PairedLabel) -> DomainResult<Accepted>;
-
-    async fn import_time(&self, owner: Uuid, input: TimeImport) -> DomainResult<Accepted>;
-
-    async fn paired_deletion_state(
-        &self,
-        owner: Uuid,
-        task: Uuid,
-        reference: &AppLink,
-    ) -> DomainResult<PullPage>;
-
-    async fn create_task(&self, owner: Uuid, request: PairedTaskCreate) -> DomainResult<Accepted>;
-
-    async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage>;
-
-    async fn pull_labels(&self, owner: Uuid, after: i64, project: Uuid) -> DomainResult<PullPage>;
-
-    async fn pull_task(&self, owner: Uuid, after: i64, task: Uuid) -> DomainResult<PullPage>;
-
-    async fn pull_project(
-        &self,
-        owner: Uuid,
-        after: i64,
-        project: Uuid,
-        task: Option<Uuid>,
-    ) -> DomainResult<PullPage>;
-
-    async fn push_references(
-        &self,
-        owner: Uuid,
-        after: i64,
-        push: Vec<ReferencePush>,
-        task: Option<Uuid>,
-    ) -> DomainResult<SyncPage>;
-}
-
 fn record_data(id: &Uuid, created_at: i64, updated_at: i64, fields: &Fields) -> Value {
     let id = id.to_string();
     match fields {
