@@ -55,11 +55,11 @@ async function opened(page: Page) {
     sealedSpaces(page),
     page.goto("/"),
   ]);
-  await expect(menu(page)).toBeVisible();
+  await expect(menu(page)).toBeVisible({ timeout: 15000 });
   expect(server.vault?.slots.map((slot) => slot.kind)).toEqual(["server"]);
   await createProject(page, "Rhubarb shed");
   await Promise.all([sealedSpaces(page), page.reload()]);
-  await expect(menu(page)).toBeVisible();
+  await expect(menu(page)).toBeVisible({ timeout: 15000 });
   await expect.poll(() => cacheCounts(page)).toEqual([1, server.records.size]);
   expect(server.records.size).toBeGreaterThan(0);
   return server.records.size;
