@@ -1,7 +1,8 @@
 //! Exercise hosted opening near the snapshot limit using real device writes.
 
 use std::ops::Range;
-use std::time::Instant;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use milestones_client::Engine;
@@ -113,13 +114,22 @@ async fn hosted_opening_reads_a_large_account_then_enforces_the_snapshot_limit(
             &[],
         )
     };
-    let before = memory();
+    // VmHWM can already reflect fixture creation. Sample the process only for
+    // this call and run the benchmark on its own for comparable measurements.
+    let (stop, watch) = mpsc::channel();
+    let sampler = std::thread::spawn(move || peak_rss(watch));
+    let before = rss();
     let start = Instant::now();
     let opened = read().await;
     let elapsed = start.elapsed();
-    let after = memory();
+    drop(stop);
+    let after = rss();
+    let peak = sampler.join().expect("RSS sampler").max(before).max(after);
+    let growth = peak
+        .zip(before)
+        .map(|(peak, before)| peak.saturating_sub(before));
     eprintln!(
-        "Hosted read of {sealed_bytes} sealed bytes in {elapsed:?}; process memory before {before:?}, after {after:?} (VmRSS and VmHWM in KiB)"
+        "Hosted read of {sealed_bytes} sealed bytes in {elapsed:?}. Process RSS in KiB before {before:?}, sampled peak {peak:?}, growth {growth:?}, after {after:?}"
     );
     assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
     assert_eq!(
@@ -147,18 +157,26 @@ async fn hosted_opening_reads_a_large_account_then_enforces_the_snapshot_limit(
     Ok(())
 }
 
-fn memory() -> Option<(u64, u64)> {
+fn peak_rss(stop: Receiver<()>) -> Option<u64> {
+    let mut peak = rss()?;
+    while matches!(
+        stop.recv_timeout(Duration::from_millis(10)),
+        Err(RecvTimeoutError::Timeout)
+    ) {
+        peak = peak.max(rss().unwrap_or(peak));
+    }
+    Some(peak)
+}
+
+fn rss() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let read = |key| {
-        status.lines().find_map(|line| {
-            line.strip_prefix(key)?
-                .split_whitespace()
-                .next()?
-                .parse()
-                .ok()
-        })
-    };
-    Some((read("VmRSS:")?, read("VmHWM:")?))
+    status.lines().find_map(|line| {
+        line.strip_prefix("VmRSS:")?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    })
 }
 
 #[sqlx::test(migrations = false)]
