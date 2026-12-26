@@ -1,7 +1,7 @@
 //! Exercise the device copy limit and cancellation during ciphertext publication.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::rc::Rc;
 use std::time::Duration;
@@ -78,10 +78,17 @@ async fn add_tasks(engine: &Engine<Line>, project: Uuid, count: i64, labels: &[U
 async fn five_hundred_tasks_with_four_labels_finish_within_the_http_deadline(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, _) = sessions(pool).await;
+    const LABELED_TASKS: i64 = 500;
+    const DEVICE_COPY_LIMIT: i64 = 1_200;
+
+    let (router, user, outsider) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
+    };
+    let outsider = Client {
+        router: &router,
+        token: data(&outsider, "token"),
     };
     let source = project(&owner).await;
     let id = Uuid::parse_str(project_id(&source))?;
@@ -95,10 +102,14 @@ async fn five_hundred_tasks_with_four_labels_finish_within_the_http_deadline(
     }
     let wire = line(&router, &user, false);
     let (device, _) = start(&wire, &user).await;
-    add_tasks(&device, id, 500, &labels).await;
+    add_tasks(&device, id, LABELED_TASKS, &labels).await;
 
     let action = format!("{source}/copy");
     let payload = json!({"title":"Orchard","includeTasks":true});
+    let denied = outsider.write("POST", &action, None, payload.clone()).await;
+    assert_eq!(denied.status, StatusCode::NOT_FOUND);
+    assert_eq!(denied.body["code"], "ENTITY_NOT_FOUND");
+    assert_eq!(outsider.get("/api/v1/projects").await.body["total"], 0);
     let copied = timeout(
         Duration::from_secs(30),
         owner.write("POST", &action, None, payload.clone()),
@@ -125,11 +136,41 @@ async fn five_hundred_tasks_with_four_labels_finish_within_the_http_deadline(
         (500, 2000, 4)
     );
 
-    add_tasks(&device, id, 1, &[]).await;
+    let copied_labels: BTreeSet<_> = copied.labels.iter().map(|label| label.id()).collect();
+    assert!(copied_labels.iter().all(|label| !labels.contains(label)));
+    let mut by_task: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for assignment in &copied.assignments {
+        let scope = assignment.scope();
+        assert_eq!(scope.parent, WorkParent::Project(target));
+        assert!(
+            by_task
+                .entry(scope.item_id)
+                .or_default()
+                .insert(assignment.label_id())
+        );
+    }
+    for (parent, task) in &copied.work {
+        assert_eq!(*parent, WorkParent::Project(target));
+        assert_eq!(by_task.remove(&task.id()).as_ref(), Some(&copied_labels));
+    }
+    assert!(by_task.is_empty());
+
+    add_tasks(&device, id, DEVICE_COPY_LIMIT + 1 - LABELED_TASKS, &[]).await;
     let refused = owner.write("POST", &action, None, payload).await;
     assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(refused.body["code"], "COPY_LIMIT");
     assert_eq!(owner.get("/api/v1/projects").await.body["total"], 2);
+    assert_eq!(
+        owner.get(&format!("{source}/tasks")).await.body["total"],
+        DEVICE_COPY_LIMIT + 1
+    );
+    assert_eq!(
+        owner
+            .get(&format!("/api/v1/projects/{target}/tasks"))
+            .await
+            .body["total"],
+        LABELED_TASKS
+    );
     Ok(())
 }
 
