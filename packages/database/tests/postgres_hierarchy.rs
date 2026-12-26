@@ -2,13 +2,16 @@
 //! Never roll back a schema on the application's configured database.
 
 mod common;
+#[path = "common/vaults.rs"]
+mod fixture;
 
 use milestones_database::operations::describe::SCHEMA_TABLES;
 use milestones_database::operations::migrate;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{TestResult, owners, vaults};
+use crate::common::{TestResult, owners};
+use crate::fixture::vaults;
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
