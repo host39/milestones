@@ -171,7 +171,13 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
 
   validState = true;
   await page.getByRole("link", { name: "Back to Milestones" }).click();
-  await start();
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.url().endsWith("/web/api/auth/me") && response.ok(),
+      { timeout: 15000 }
+    ),
+    start(),
+  ]);
   await expect(page.getByRole("heading", { name: signin.displayName })).toBeVisible();
   await expect(page).toHaveURL(`${origin}/`);
   expect(tokenExchanges).toBe(1);
