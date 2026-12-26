@@ -13,20 +13,24 @@ use milestones_core::{DomainError, ProjectFilter, ProjectHeader, ProjectStatus};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::Deserialize;
 use utoipa::IntoParams;
-use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
 
 use crate::OWNER_HEADER;
-use crate::Planning;
 use crate::access::CanView;
 use crate::input::{IfMatch, Page, ProjectId, ResourceId};
 use crate::projects::input::{changes, copied, fields, scope};
 use crate::views::layout;
+use crate::{Planning, text_body_limit};
 
 pub fn router() -> OpenApiRouter<Planning> {
+    // Description, icon and readme each have the common planning text limit.
+    let limit = text_body_limit(3);
     OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(list))
+        .routes(routes!(create).map(|method| method.route_layer(limit)))
+        .routes(routes!(get, delete))
+        .routes(routes!(patch).map(|method| method.route_layer(limit)))
         .routes(routes!(progress_history))
         .routes(routes!(copy))
 }

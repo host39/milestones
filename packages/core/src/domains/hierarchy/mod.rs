@@ -53,6 +53,6 @@ pub use crate::domains::hierarchy::resources::{
 };
 pub use crate::domains::hierarchy::services::{
     AttachmentService, CopyPlan, DependencyService, FieldService, GoalPatch, GoalService,
-    LabelPatch, LabelService, MAX_ASSIGNEES, ProjectCopy, ProjectPatch, ProjectService,
-    SearchService, TaskBatch, ViewService, WorkPatch, WorkService, require_active,
+    LabelPatch, LabelService, MAX_ASSIGNEES, MAX_PLANNING_TEXT_BYTES, ProjectCopy, ProjectPatch,
+    ProjectService, SearchService, TaskBatch, ViewService, WorkPatch, WorkService, require_active,
 };

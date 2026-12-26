@@ -6,19 +6,22 @@ use milestones_contracts::{
     CreateTaskRequest, DetailsResponse, ErrorResponse, ListResponse, PatchTaskRequest, TaskDto,
 };
 use milestones_middleware::{HttpError, JsonBody};
-use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
 
-use crate::Planning;
 use crate::access::{CanEdit, CanView};
 use crate::input::{Filters, IfMatch, Page, SubtaskIds, TaskIds};
 use crate::tasks::input::changes;
 use crate::tasks::{create_item, details, list_items};
+use crate::{Planning, text_body_limit};
 
 pub fn router() -> OpenApiRouter<Planning> {
+    let limit = text_body_limit(1);
     OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(list))
+        .routes(routes!(create).map(|method| method.route_layer(limit)))
+        .routes(routes!(get, delete))
+        .routes(routes!(patch).map(|method| method.route_layer(limit)))
 }
 
 #[utoipa::path(

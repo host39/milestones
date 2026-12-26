@@ -33,17 +33,25 @@ mod status_updates;
 mod tasks;
 mod views;
 
-use axum::extract::Request;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::StatusCode;
 use axum::http::header::HeaderName;
 use axum::middleware::Next;
 use axum::response::Response;
+use milestones_core::domains::hierarchy::MAX_PLANNING_TEXT_BYTES;
 use milestones_middleware::{Caller, HttpError};
 use utoipa_axum::router::OpenApiRouter;
 
 pub use crate::state::Planning;
 
 pub const OWNER_HEADER: HeaderName = HeaderName::from_static("x-milestones-owner");
+
+fn text_body_limit(fields: usize) -> DefaultBodyLimit {
+    // JSON can encode one UTF-8 byte as a six-byte escape. Leave room for the title and metadata.
+    const JSON_ESCAPE_BYTES: usize = 6;
+    const METADATA_BYTES: usize = 4 * 1024;
+    DefaultBodyLimit::max(fields * MAX_PLANNING_TEXT_BYTES * JSON_ESCAPE_BYTES + METADATA_BYTES)
+}
 
 /// Every planning route, without a sign-in check: the caller of this function adds it.
 pub fn router() -> OpenApiRouter<Planning> {

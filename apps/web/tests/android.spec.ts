@@ -3337,6 +3337,48 @@ test.describe("Android backups", () => {
     ]);
   });
 
+  for (const [reason, code, message] of [
+    [
+      "too many records",
+      "BACKUP_ROW_LIMIT",
+      "This backup includes more than 100,000 records. Select fewer projects.",
+    ],
+    [
+      "too many attachments",
+      "BACKUP_ATTACHMENT_LIMIT",
+      "This backup includes more than 256 attachments. Export without attachments or select fewer projects.",
+    ],
+    [
+      "the archive processing limit",
+      "BACKUP_FORMAT_LIMIT",
+      "This backup exceeds the archive processing limits. Select fewer projects or export without attachments.",
+    ],
+    [
+      "incomplete backup data",
+      "BACKUP_INCOMPLETE",
+      "Some records or attachments could not be included. No backup data was saved.",
+    ],
+    [
+      "the device size limit",
+      "BACKUP_TOO_LARGE",
+      "This backup exceeds the 512 MiB limit. Select fewer projects or export without attachments.",
+    ],
+  ] as const) {
+    test(`explains an export stopped by ${reason}`, async ({ page }) => {
+      const calls: unknown[] = [];
+      await open(page, "Download", (name, args) => {
+        calls.push([name, args]);
+        return { code, message: "Transfer failed" };
+      });
+      await page.getByRole("button", { name: "Next" }).tap();
+      await page.getByLabel("Encrypt Download").uncheck();
+      await page.getByRole("button", { name: "Download ZIP" }).tap();
+      await expect(page.getByRole("alert").filter({ hasText: message })).toHaveText(message);
+      await expect(page.getByText("Backup saved.")).toHaveCount(0);
+      expect(calls).toEqual([["save", { ...scope, selection: { includeAttachments: true } }]]);
+    });
+  }
+
   test("rejects a malformed save result from the device", async ({ page }) => {
     const calls: unknown[] = [];
     await open(page, "Download", (name, args) => {

@@ -26,7 +26,8 @@ pub use crate::domains::hierarchy::services::work_service::{
     MAX_ASSIGNEES, TaskBatch, WorkPatch, WorkService, require_active,
 };
 
-const MAX_PLANNING_TEXT_BYTES: usize = 64 * 1024;
+/// The decoded UTF-8 bytes allowed in a planning text field.
+pub const MAX_PLANNING_TEXT_BYTES: usize = 64 * 1024;
 
 /// Check user input before filling in omitted fields. Restoring a record or
 /// editing a different field must preserve older text even when it is larger.
