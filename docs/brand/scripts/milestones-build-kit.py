@@ -52,8 +52,23 @@ icon      = tile()+clipboard()
 icon_dark = tile(SLATE,WHITE)+clipboard(board='#F1F5F9',edge=None,clip='#94A3B8',track=HAZE,fills=(TANGERINE,SLATE,SLATE))
 fav       = tile()+clipboard(small=True,fills=(TANGERINE,SLATE))
 L=('logo','svg'); LP=('logo','png')
-save(svg(icon),*L,'milestones-icon.svg')
-save(svg(icon_dark),*L,'milestones-icon-dark.svg')
+# The main logo is the clipboard on its own. The square versions are for places that only take a square picture.
+BOX=(92,88.5,328); SMALLBOX=(64,68.5,384)  # tight square frame around the clipboard and its small drawing
+ON_DARK=dict(board='#F1F5F9',edge=None,clip='#94A3B8')
+def framed(body,box=BOX):
+    x,y,n=box
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{r(x)} {r(y)} {r(n)} {r(n)}" width="{n}" height="{n}" role="img" aria-label="Milestones">'
+            f'<title>Milestones</title>{body}</svg>\n')
+bare=framed(clipboard()); bare_dark=framed(clipboard(**ON_DARK))
+small=framed(clipboard(small=True,fills=(TANGERINE,SLATE)),SMALLBOX)
+# the favicon follows the browser's light or dark theme
+fav_adaptive=framed('<style>.d{display:none}@media (prefers-color-scheme:dark){.l{display:none}.d{display:inline}}</style>'
+    +'<g class="l">'+clipboard(small=True,fills=(TANGERINE,SLATE))+'</g>'
+    +'<g class="d">'+clipboard(small=True,fills=(TANGERINE,SLATE),**ON_DARK)+'</g>',SMALLBOX)
+save(bare,*L,'milestones-icon.svg')
+save(bare_dark,*L,'milestones-icon-on-dark.svg')
+save(svg(icon),*L,'milestones-icon-square.svg')
+save(svg(icon_dark),*L,'milestones-icon-square-dark.svg')
 save(svg(mono(SLATE,1.15)),*L,'milestones-monochrome.svg')
 save(svg(mono(WHITE,1.15)),*L,'milestones-monochrome-white.svg')
 
@@ -74,25 +89,27 @@ def wordmark(color):
     pad=4
     return svg(f'<path transform="translate({r(pad-x0)} {r(asc+pad)})" d="{d}" fill="{color}"/>',WW+2*pad,asc+desc+2*pad)
 def lockup(ic_body,color):
-    ic=144; gap=40; sc=ic/512; ty=ic/2+asc/2
-    b=f'<g transform="scale({r(sc)})">{ic_body}</g><path transform="translate({r(ic+gap-x0)} {r(ty)})" d="{d}" fill="{color}"/>'
+    ic=144; gap=40; bx,by,bn=BOX; sc=ic/bn; ty=ic/2+asc/2
+    b=f'<g transform="scale({sc:.5f}) translate({r(-bx)} {r(-by)})">{ic_body}</g><path transform="translate({r(ic+gap-x0)} {r(ty)})" d="{d}" fill="{color}"/>'
     return svg(b,ic+gap+WW+4,ic)
 save(wordmark(SLATE),*L,'milestones-wordmark.svg')
 save(wordmark(CLOUD),*L,'milestones-wordmark-light.svg')
-save(lockup(icon,SLATE),*L,'milestones-lockup.svg')
-save(lockup(icon,CLOUD),*L,'milestones-lockup-light.svg')
+save(lockup(clipboard(),SLATE),*L,'milestones-lockup.svg')
+save(lockup(clipboard(**ON_DARK),CLOUD),*L,'milestones-lockup-light.svg')
 
 for f in sorted(os.listdir(os.path.join(OUT,*L))):
     t=open(os.path.join(OUT,*L,f)).read()
-    w,h=[float(v) for v in re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"',t).groups()]
+    w,h=[float(v) for v in re.search(r'viewBox="[\d.]+ [\d.]+ ([\d.]+) ([\d.]+)"',t).groups()]
     if abs(w-h)<1: png(t,P(*LP,f.replace('.svg','.png')),1024)
     else: png(t,P(*LP,f.replace('.svg','.png')),w*4,h*4)
 
 # ---- app icons
 I='icons'
-save(svg(fav),I,'favicon.svg')
-for s in (16,32,48,64,128,256,512,1024): png(svg(fav if s<=48 else icon),P(I,f'icon-{s}.png'),s)
-ims=[Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg(fav).encode(),output_width=s,output_height=s))).convert('RGBA') for s in (16,32,48)]
+save(fav_adaptive,I,'favicon.svg')
+for s in (16,32,48,64,128,256,512,1024):
+    png(small if s<=48 else bare,P(I,f'icon-{s}.png'),s)
+    png(svg(fav if s<=48 else icon),P(I,f'icon-square-{s}.png'),s)
+ims=[Image.open(io.BytesIO(cairosvg.svg2png(bytestring=small.encode(),output_width=s,output_height=s))).convert('RGBA') for s in (16,32,48)]
 ims[2].save(P(I,'favicon.ico'),format='ICO',sizes=[(16,16),(32,32),(48,48)],append_images=ims[:2])
 apple=save(svg(bleed()+clipboard(s=1.12)),I,'apple-touch-icon.svg'); png(apple,P(I,'apple-touch-icon-180.png'),180)
 for s in (192,512): png(svg(icon),P(I,f'android-chrome-{s}.png'),s)
@@ -110,7 +127,7 @@ ban=f'<rect width="1280" height="640" fill="{CLOUD}"/>{dots}'
 ban+=f'<g transform="translate(116 290)"><path transform="translate({r(-x0*1.12)} 0) scale(1.12)" d="{d}" fill="{SLATE}"/></g>'
 ban+=line(inter,'Management for long-term projects.',30,118,372,MUTED)
 ban+=f'<circle cx="124" cy="470" r="6" fill="{TANGERINE}"/>'+line(inter,'github.com/host39/milestones',22,140,478,MUTED)
-ban+=f'<g transform="translate(852 176) scale(0.5625)">{icon}</g>'
+ban+=f'<g transform="translate(852 176) scale({288/BOX[2]:.5f}) translate({r(-BOX[0])} {r(-BOX[1])})">{clipboard()}</g>'
 ban=save(svg(ban,1280,640),S,'banner-1280x640.svg'); png(ban,P(S,'banner-1280x640.png'),1280,640)
 
 # ---- colours
