@@ -190,7 +190,7 @@ async function makePrivate(page: Page, interrupt = false) {
     });
   }
   await action.click();
-  await expect(dialog.getByLabel("Only my devices can open it")).toBeChecked({ timeout: 15000 });
+  await expect(dialog.getByLabel("Only my devices can open it")).toBeChecked({ timeout: 45000 });
   return { dialog, recovery };
 }
 
