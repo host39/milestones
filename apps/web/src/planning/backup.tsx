@@ -1,9 +1,9 @@
 import type { BackupPreviewDto, ExportRequest, ProjectDto } from "@milestones/contracts";
 import { type Archive, BackupError } from "@web/api/backups";
-import { ApiError } from "@web/api/errors";
 import { readBackup, writeBackup } from "@web/encryption/backups";
+import { EncryptionError } from "@web/encryption/client";
 import { Download, Password, Preview, Selection } from "@web/planning/backup-controls";
-import { type PlanningConnection, unauthorized } from "@web/planning/data";
+import type { PlanningConnection } from "@web/planning/data";
 import { Modal } from "@web/workspace/controls";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
@@ -42,29 +42,9 @@ function isRestore(action?: keyof typeof progress) {
 const uncertain = "Couldn’t confirm the import. Check your workspace before trying again.";
 
 function failure(error: unknown) {
-  if (error instanceof BackupError) return error.message;
-  if (error instanceof ApiError) {
-    switch (error.code) {
-      case "BACKUPS_UNAVAILABLE":
-        return "Backup storage is unavailable on this server.";
-      case "BACKUP_DECRYPTION_FAILED":
-        return "The password is incorrect or the encrypted backup is damaged.";
-      case "BACKUP_IN_PROGRESS":
-        return "Another backup is running. Try again later.";
-      case "BACKUP_REPLACE_CONFLICT":
-        return "The workspace or backup changed, or records conflict. Preview the backup again.";
-      case "BACKUP_CONFLICT":
-        return "This backup overlaps existing records. Nothing was imported.";
-      case "UNSUPPORTED_BACKUP_VERSION":
-      case "UNSUPPORTED_BACKUP_CONTENT":
-        return "This server doesn’t support the backup version or its contents.";
-    }
-    if (error.status === 413) return "This backup exceeds the server’s size limit.";
-    if (error.status === 429) return "Backup processing is busy. Try again later.";
-    if (error.status === 400) return "Check the backup file and options, then try again.";
-    if (error.status === 422) return "Check the backup contents and available storage.";
-  }
-  return "Couldn’t complete the backup request. Try again.";
+  return error instanceof BackupError
+    ? error.message
+    : "Couldn’t complete the backup request. Try again.";
 }
 
 export function Backup({
@@ -132,17 +112,19 @@ export function Backup({
   }
 
   function failed(reason: unknown, merging: boolean) {
-    const response = reason instanceof ApiError ? reason : undefined;
-    if (unauthorized(reason) || response?.status === 412) {
+    if (
+      reason instanceof EncryptionError &&
+      ["ACCOUNT_CHANGED", "UNAUTHORIZED"].includes(reason.code)
+    ) {
       expire();
       return;
     }
-    const rejected =
-      merging && (reason instanceof BackupError || (response?.code && response.status < 500));
-    if (rejected || response?.code === "BACKUPS_UNAVAILABLE") return stop(failure(reason));
     if (merging) {
-      stop(uncertain);
-      refresh();
+      if (reason instanceof BackupError) stop(reason.message);
+      else {
+        stop(uncertain);
+        refresh();
+      }
       return;
     }
     if (!(reason instanceof DOMException && reason.name === "AbortError"))
@@ -185,10 +167,7 @@ export function Backup({
         return !error && <p role="status">Reconnect and reopen Backup.</p>;
       case "export":
         return (
-          <Selection
-            projects={projects}
-            prepare={(choice) => setStep({ kind: "write", choice })}
-          />
+          <Selection projects={projects} prepare={(choice) => setStep({ kind: "write", choice })} />
         );
       case "write":
         return (
