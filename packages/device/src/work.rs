@@ -118,23 +118,23 @@ impl Data {
             .work_in(edit.owner, parent, edit.id)
             .ok_or_else(|| not_found(edit.id))?;
         let current = *row.record();
-        let (record, links) = self.links_of(row).clone().apply(current, edit, change)?;
+        let (record, links) = self.links_of(row.id()).apply(current, edit, change)?;
         if record.revision() == current.revision() {
             return Ok(record.revision());
         }
         if let Some(row) = self.work.edit(edit.id) {
             row.item = with_record(&row.item, record)?;
-            row.links = AppLinks::default();
         }
         self.replace_links(edit.id, links);
         self.log(&record, edit.actor, &["links"]);
         Ok(record.revision())
     }
 
-    pub fn links_of<'a>(&'a self, row: &'a WorkRow) -> &'a AppLinks {
+    pub fn links_of(&self, id: Uuid) -> AppLinks {
         self.work_links
-            .get(row.id())
-            .map_or(&row.links, |private| &private.links)
+            .get(id)
+            .map(|row| row.links.clone())
+            .unwrap_or_default()
     }
 
     /// The parent of new or changed work, or that it is missing.
@@ -506,7 +506,7 @@ impl WorkRepository for Store {
     async fn links(&self, owner: Uuid, scope: WorkScope) -> DomainResult<(i64, AppLinks)> {
         self.read(|data| {
             data.live_work(owner, scope)
-                .map(|row| (row.record().revision(), data.links_of(row).clone()))
+                .map(|row| (row.record().revision(), data.links_of(row.id())))
                 .ok_or_else(|| not_found(scope.item_id))
         })
     }

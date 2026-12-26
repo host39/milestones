@@ -239,10 +239,6 @@ async fn every_record_destined_for_a_new_viewer_excludes_private_content() {
         ..own.clone()
     };
     device.store.set_spaces(vec![own, space], Vec::new());
-    device
-        .store
-        .separate_links(OWNER, std::iter::empty())
-        .expect("private links");
     let snapshot = |space| {
         let mut text = String::new();
         for row in device.store.placed() {
