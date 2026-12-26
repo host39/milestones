@@ -9,7 +9,6 @@ import { viewIds } from "./fixtures/views";
 const apiOrigin = "https://habits.example.com";
 const webOrigin = "https://habits-web.example.com";
 const foreign = "https://other.example.com";
-const origin = "http://127.0.0.1:4000";
 const username = "habits-account";
 const password = "test Habits account password";
 const token = "test-habits-session";
@@ -19,8 +18,12 @@ const taskPath = `${viewsPath.replace(/\/views$/, "")}/tasks/${task.id}`;
 test.use({ timezoneId: "Pacific/Honolulu" });
 
 test("links, reads and unlinks a habit using only the configured Habits server", async ({
+  baseURL,
   page,
 }) => {
+  test.setTimeout(90_000);
+  if (!baseURL) throw new Error("This fixture needs the Milestones browser origin.");
+  const origin = new URL(baseURL).origin;
   await page.clock.setFixedTime(new Date("2026-03-27T01:00:00Z"));
   const planning = await setup(page);
   const links: AppLinkDto[] = [{ app: "habits", server: foreign, id: "another-habit" }];
@@ -202,7 +205,12 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   async function connect() {
     await editor.getByLabel("Habits Username").fill(username);
     await editor.getByLabel("Habits Password").fill(password);
+    const listed = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.ok() && url.origin === apiOrigin && url.pathname === "/api/v1/habits";
+    });
     await editor.getByRole("button", { name: "Sign In to Habits" }).click();
+    await listed;
     await expect(picker).toBeVisible();
   }
   await connect();
@@ -226,7 +234,13 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   await expect(editor.getByText("7", { exact: true })).toBeVisible();
 
   deviceOnly = true;
+  const unavailable = page.waitForResponse(
+    (response) =>
+      response.url().startsWith(`${apiOrigin}/api/v1/habits/walk/summary?`) &&
+      response.status() === 403
+  );
   await editor.getByRole("button", { name: "Refresh Summary" }).click();
+  await unavailable;
   await expect(editor.getByText("This Habits account is set to Only My Devices")).toBeVisible();
   deviceOnly = false;
   denied = true;
