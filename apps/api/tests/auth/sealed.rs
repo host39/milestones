@@ -1273,7 +1273,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
                 json!({"account":"root"}),
             )
             .await,
-        "ACCOUNT_NOT_ENCRYPTED",
+        "VAULT_MISSING",
     );
     let outsider = Device::new(&router, &outsider).await;
 

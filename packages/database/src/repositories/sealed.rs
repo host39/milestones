@@ -16,6 +16,8 @@ use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::reserved;
 use crate::repositories::sharing::reserve_invitation;
 
+mod access;
+pub use access::{KeyWriteGuard, KeyWrites};
 mod cleanup;
 mod quota;
 mod replacement;
@@ -565,7 +567,7 @@ impl SealedRepository for PgSealedRepository {
             .map_err(failed)
     }
 
-    async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {
+    async fn is_initialized(&self, account: Uuid) -> DomainResult<bool> {
         sqlx::query_scalar(IS_ENCRYPTED)
             .bind(account)
             .fetch_one(&self.pool)

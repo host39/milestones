@@ -9,9 +9,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use milestones_contracts::sealed::IdDto;
 use milestones_contracts::{DetailsResponse, ErrorResponse};
-use milestones_core::domains::sealed::{
-    ObservedAccount, SEALED_HISTORY_CHANGED, SealedFile, history_changed,
-};
+use milestones_core::domains::sealed::{ObservedAccount, SEALED_HISTORY_CHANGED, SealedFile};
 use milestones_core::{DomainError, Role};
 use milestones_database::repositories::ATTACHMENT_QUOTA_EXCEEDED;
 use milestones_middleware::{Caller, HttpError};
@@ -153,12 +151,12 @@ async fn open(state: &AppState, owner: Uuid, id: Uuid, size: i64) -> Result<Resp
 #[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct UploadHistory {
-    /// The caller's private history. Omit only when staging a file before first enable.
-    account_history: Option<Uuid>,
+    /// The caller's private history.
+    account_history: Uuid,
 }
 
 /// Stores a sealed file for the owner of a space. It is removed after a day unless a record names
-/// it by then. The account's own space takes files before encryption is on.
+/// it by then.
 #[utoipa::path(
     post, path = "/api/v1/sealed/spaces/{spaceId}/files", tag = "encryption",
     operation_id = "uploadSealedFile", security(("bearerAuth" = [])),
@@ -170,7 +168,7 @@ struct UploadHistory {
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The caller only views the space", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "ENCRYPTION_OFF or SEALED_HISTORY_CHANGED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING or SEALED_HISTORY_CHANGED", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "Attachment storage limit exceeded", body = ErrorResponse),
@@ -199,10 +197,9 @@ async fn upload(
     let Query(input) = query.map_err(|_| {
         DomainError::validation("Check the private history.").with_field("accountHistory")
     })?;
-    let history = input.account_history.ok_or_else(history_changed)?;
     let account = ObservedAccount {
         id: caller.user_id,
-        history,
+        history: input.account_history,
     };
     store(&state, account, space, owner, request).await
 }

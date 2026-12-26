@@ -146,7 +146,7 @@ fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
     responses(
         (status = 200, body = DetailsResponse<SpacesDto>),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -220,7 +220,7 @@ async fn spaces(
     responses(
         (status = 200, body = ListResponse<SpaceInvitationDto>),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -229,7 +229,7 @@ async fn invitations(
     caller: Caller,
 ) -> Result<Json<ListResponse<SpaceInvitationDto>>, HttpError> {
     let service = &state.encryption.service;
-    service.require_encrypted(caller.user_id).await?;
+    service.require_initialized(caller.user_id).await?;
     let invitations = service.invitations(caller.user_id).await?;
     let people = state
         .people
@@ -268,7 +268,7 @@ async fn invitations(
         (status = 400, description = "A goal cannot be in a goal", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 404, description = "The caller does not manage this group", body = ErrorResponse),
-        (status = 409, description = "The goal or project has another space, SEALED_HISTORY_CHANGED or ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "The goal or project has another space, SEALED_HISTORY_CHANGED or VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -291,7 +291,10 @@ async fn save_space(
         },
     };
     let encryption = &state.encryption;
-    encryption.service.require_encrypted(caller.user_id).await?;
+    encryption
+        .service
+        .require_initialized(caller.user_id)
+        .await?;
     encryption.require_manager(caller.user_id, id).await?;
     let history = encryption
         .service
@@ -423,7 +426,7 @@ async fn records(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT for a stale version or shared space position, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT for a stale version or shared space position, ENCRYPTION_KEY_REPLACED for another key than the current one", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "FILE_MISSING, RECORD_ID_RESERVED or SEALED_QUOTA_EXCEEDED", body = ErrorResponse),
@@ -466,7 +469,7 @@ async fn save(
     responses(
         (status = 200, body = DetailsResponse<IdDto>),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 422, description = "ACCOUNT_NOT_FOUND", body = ErrorResponse),
         (status = 429, description = "INVITE_RATE_LIMITED: too many lookups in a short time", body = ErrorResponse)
@@ -478,7 +481,7 @@ async fn find_person(
     JsonBody(input): JsonBody<FindPersonRequest>,
 ) -> Result<Json<DetailsResponse<IdDto>>, HttpError> {
     let service = &state.encryption.service;
-    service.require_encrypted(caller.user_id).await?;
+    service.require_initialized(caller.user_id).await?;
     service.count_lookup(caller.user_id)?;
     let id = state
         .people
@@ -502,7 +505,7 @@ async fn find_person(
         (status = 200, description = "Visible account names", body = ListResponse<PersonDto>),
         (status = 400, description = "Too many accounts", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "VAULT_MISSING", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]

@@ -76,6 +76,12 @@ impl Hosted {
         })
         .await
         .map_err(|_| too_long())??;
+        let keys_guard = tokio::time::timeout(
+            JOB_TIMEOUT.saturating_sub(started.elapsed()),
+            state.encryption.guard_records(owner, &[]),
+        )
+        .await
+        .map_err(|_| too_long())??;
         let user = self
             .auth
             .user(owner.into())
@@ -101,6 +107,7 @@ impl Hosted {
                 let keys = Keys::new(DataKey::new(*key.bytes()), kid);
                 let task = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
+                    let _keys = keys_guard;
                     runtime.block_on(async {
                         tokio::time::timeout(remaining, async {
                             let transport = Transport {
@@ -276,7 +283,15 @@ impl Transport {
             ("POST", "/api/v1/sealed/changes" | "/api/v1/sealed/restore") => {
                 self.write_sealed(call).await
             }
-            ("GET", path) if path.starts_with("/api/v1/sealed/files/") => self.sealed(call).await,
+            ("GET", path) if path.starts_with("/api/v1/sealed/files/") => {
+                let id = Uuid::try_parse(path.trim_start_matches("/api/v1/sealed/files/"))
+                    .map_err(|_| AuthError::not_found("File"))?;
+                let file = self.state.encryption.service.file(owner, id).await?;
+                if file.owner != owner {
+                    return Err(AuthError::not_found("File").into());
+                }
+                self.sealed(call).await
+            }
             ("POST", path)
                 if path.starts_with("/api/v1/sealed/spaces/") && path.ends_with("/files") =>
             {

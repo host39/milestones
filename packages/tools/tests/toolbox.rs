@@ -1,64 +1,23 @@
-#[path = "../../database/tests/common/mod.rs"]
-mod common;
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use jiff::Timestamp;
-use milestones_core::SharingService;
 use milestones_core::domains::mcp::{McpGrant, McpOutcome};
 use milestones_core::domains::sharing::PersonNames;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentService, BackupProjects, DependencyService,
-    DomainResult, Edit, FieldService, FieldType, GoalService, LabelService, NewField,
-    ProjectService, SearchService, ViewService, WorkScope, WorkService,
+    Attachment, AttachmentFields, AttachmentService, DomainResult, Edit, FieldType, NewField,
+    WorkScope,
 };
-use milestones_database::repositories::{
-    PgAttachmentRepository, PgDependencyRepository, PgFieldRepository, PgGoalRepository,
-    PgLabelRepository, PgProjectRepository, PgSearchRepository, PgShareRepository, PgTaskiesPull,
-    PgViewRepository, PgWorkRepository,
-};
+use milestones_device::{Store, planning};
+use milestones_middleware::People;
 use milestones_tools::{
-    Access, BackupState, Backups, CallError, ChangeLog, Claimed, FileContent, Files, NewFile,
-    Services, Step, Toolbox,
+    Access, CallError, ChangeLog, Claimed, FileContent, Files, NewFile, Services, Step, Toolbox,
 };
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{TestResult, owners};
-
-/// Records the selection of each requested backup.
-#[derive(Default)]
-struct RequestedBackups(Mutex<Vec<Vec<Uuid>>>);
-
-#[async_trait]
-impl Backups for RequestedBackups {
-    async fn create(
-        &self,
-        _: Uuid,
-        projects: &BackupProjects,
-        include_attachments: bool,
-    ) -> DomainResult<BackupState> {
-        self.0
-            .lock()
-            .expect("backups")
-            .push(projects.ids().to_vec());
-        Ok(BackupState {
-            id: Uuid::now_v7(),
-            status: "queued".into(),
-            requested_at: "2027-01-01T00:00:00Z".into(),
-            size_bytes: None,
-            selected_projects: None,
-            include_attachments,
-        })
-    }
-
-    async fn current(&self, _: Uuid, _: &[Uuid]) -> DomainResult<Option<BackupState>> {
-        Ok(None)
-    }
-}
+type TestResult = Result<(), milestones_core::BoxError>;
 
 /// Keeps the steps of each change that can be undone.
 #[derive(Default)]
@@ -144,74 +103,43 @@ struct Fixture {
     owner: Uuid,
     other: Uuid,
     services: Services,
-    backups: Arc<RequestedBackups>,
     grant: McpGrant,
 }
 
 impl Fixture {
-    async fn new(pool: PgPool) -> Result<Self, milestones_core::BoxError> {
-        let (owner, other) = owners(&pool).await?;
-        let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-            pool.clone(),
-        ))));
-        let backups = Arc::new(RequestedBackups::default());
-        let projects = Arc::new(ProjectService::new(
-            Arc::new(PgProjectRepository::new(pool.clone())),
-            Arc::clone(&goals),
-        ));
-        let work = Arc::new(WorkService::new(Arc::new(PgWorkRepository::new(
-            pool.clone(),
-        ))));
-        let fields = Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
-            pool.clone(),
-        ))));
-        let views = Arc::new(ViewService::new(Arc::new(PgViewRepository::new(
-            pool.clone(),
-        ))));
-        let labels = Arc::new(LabelService::new(Arc::new(PgLabelRepository::new(
-            pool.clone(),
-        ))));
+    fn new() -> Self {
+        let store = Store::default();
+        let planning = planning(&store, People::new(Arc::new(store.clone())));
+        let files = Arc::new(MemoryFiles {
+            metadata: AttachmentService::new(Arc::new(store)),
+            contents: Mutex::default(),
+        });
         let services = Services {
-            sharing: Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
-                pool.clone(),
-            )))),
+            sharing: planning.sharing,
             people: Arc::new(DisplayNames),
-            projects,
-            goals,
-            work,
-            dependencies: Arc::new(DependencyService::new(Arc::new(
-                PgDependencyRepository::new(pool.clone()),
-            ))),
-            fields,
-            views,
-            labels,
-            search: Arc::new(SearchService::new(Arc::new(PgSearchRepository::new(
-                pool.clone(),
-            )))),
-            attachments: Some(Arc::new(AttachmentService::new(Arc::new(
-                PgAttachmentRepository::new(pool.clone()),
-            )))),
-            files: Some(Arc::new(MemoryFiles {
-                metadata: AttachmentService::new(Arc::new(PgAttachmentRepository::new(
-                    pool.clone(),
-                ))),
-                contents: Mutex::default(),
-            })),
-            taskies: Arc::new(PgTaskiesPull::new(pool)),
-            backups: Some(Arc::clone(&backups) as Arc<dyn Backups>),
+            projects: planning.projects,
+            goals: planning.goals,
+            work: planning.work,
+            dependencies: planning.dependencies,
+            fields: planning.fields,
+            views: planning.views,
+            labels: planning.labels,
+            search: planning.search,
+            attachments: planning.attachments.map(|files| files.service),
+            files: Some(files),
+            taskies: planning.taskies,
         };
-        Ok(Self {
+        Self {
             log: Log::default(),
-            owner,
-            other,
+            owner: Uuid::now_v7(),
+            other: Uuid::now_v7(),
             services,
-            backups,
             grant: McpGrant {
                 projects: Vec::new(),
                 every_project: true,
                 allow_destructive: true,
             },
-        })
+        }
     }
 
     fn toolbox(&self) -> Toolbox<'_> {
@@ -270,10 +198,9 @@ fn titles(page: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn plans_a_goal_from_project_to_subtask(pool: PgPool) -> TestResult {
-    let mut fixture = Fixture::new(pool).await?;
+#[tokio::test]
+async fn plans_a_goal_from_project_to_subtask() -> TestResult {
+    let mut fixture = Fixture::new();
     let goal = fixture
         .call(
             "create_goal",
@@ -399,10 +326,9 @@ async fn plans_a_goal_from_project_to_subtask(pool: PgPool) -> TestResult {
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn organizes_tasks_with_labels_fields_views_and_dependencies(pool: PgPool) -> TestResult {
-    let mut fixture = Fixture::new(pool).await?;
+#[tokio::test]
+async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResult {
+    let mut fixture = Fixture::new();
     let project = fixture.project("Launch").await?;
     let task = |title: &'static str, start: &'static str, end: &'static str| json!({"projectId": project, "title": title, "start": start, "end": end});
     let first = fixture
@@ -593,10 +519,9 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(pool: PgPool)
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_connection_stays_inside_its_grant(pool: PgPool) -> TestResult {
-    let mut fixture = Fixture::new(pool).await?;
+#[tokio::test]
+async fn a_connection_stays_inside_its_grant() -> TestResult {
+    let mut fixture = Fixture::new();
     let inside = fixture.project("Launch inside").await?;
     let outside = fixture.project("Launch orchard outside").await?;
     let hidden = fixture
@@ -666,7 +591,6 @@ async fn a_connection_stays_inside_its_grant(pool: PgPool) -> TestResult {
             "create_view",
             json!({"projectId": outside, "title": "No", "layout": "table"}),
         ),
-        ("create_backup", json!({"projectIds": [inside, outside]})),
         (
             "add_dependency",
             json!({"blocker": {"taskId": shown["id"]}, "blocked": {"taskId": task}}),
@@ -754,8 +678,12 @@ async fn a_connection_stays_inside_its_grant(pool: PgPool) -> TestResult {
         assert_eq!(page["nextOffset"], Value::Null, "{name}");
     }
 
-    fixture.call("create_backup", json!({})).await?;
-    assert_eq!(*fixture.backups.0.lock().expect("backups"), [vec![inside]]);
+    for removed in ["create_backup", "get_backup"] {
+        assert!(matches!(
+            fixture.toolbox().find(removed),
+            Err(CallError::UnknownTool)
+        ));
+    }
 
     // Another account's grant gives nothing of this account.
     let foreign = Toolbox {
@@ -769,10 +697,9 @@ async fn a_connection_stays_inside_its_grant(pool: PgPool) -> TestResult {
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn moves_tasks_and_copies_projects_within_reach(pool: PgPool) -> TestResult {
-    let mut fixture = Fixture::new(pool).await?;
+#[tokio::test]
+async fn moves_tasks_and_copies_projects_within_reach() -> TestResult {
+    let mut fixture = Fixture::new();
     let from = fixture.project("Launch").await?;
     let to = fixture.project("Later").await?;
     let hidden = id_of(
@@ -822,10 +749,9 @@ async fn moves_tasks_and_copies_projects_within_reach(pool: PgPool) -> TestResul
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn offers_only_permitted_tools_and_strict_arguments(pool: PgPool) -> TestResult {
-    let mut fixture = Fixture::new(pool).await?;
+#[tokio::test]
+async fn offers_only_permitted_tools_and_strict_arguments() -> TestResult {
+    let mut fixture = Fixture::new();
     let project = fixture.project("Launch").await?;
     let offered = |toolbox: &Toolbox<'_>| -> Vec<Access> {
         toolbox.tools().map(|tool| tool.access).collect()
@@ -888,10 +814,9 @@ async fn offers_only_permitted_tools_and_strict_arguments(pool: PgPool) -> TestR
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn takes_changes_back_while_nothing_else_changed(pool: PgPool) -> TestResult {
-    let mut fixture = Fixture::new(pool).await?;
+#[tokio::test]
+async fn takes_changes_back_while_nothing_else_changed() -> TestResult {
+    let mut fixture = Fixture::new();
     let home = fixture.project("Home").await?;
     let away = fixture.project("Away").await?;
     // Undoing a creation needs no access to the delete tools.
@@ -994,10 +919,9 @@ async fn takes_changes_back_while_nothing_else_changed(pool: PgPool) -> TestResu
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn reads_and_adds_files_and_links(pool: PgPool) -> TestResult {
-    let mut fixture = Fixture::new(pool).await?;
+#[tokio::test]
+async fn reads_and_adds_files_and_links() -> TestResult {
+    let mut fixture = Fixture::new();
     let project = fixture.project("Launch").await?;
     let task = fixture
         .call(

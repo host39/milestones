@@ -614,6 +614,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "copilot-plugin"
+version = "0.1.0"
+source = "git+https://github.com/host39/copilot?rev=476c9d5211aa70d998841d917f148b340cb53f2f#476c9d5211aa70d998841d917f148b340cb53f2f"
+dependencies = [
+ "base64 0.23.1",
+ "serde_json",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -628,12 +637,6 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
-
-[[package]]
-name = "core_detect"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cpubits"
@@ -976,20 +979,6 @@ dependencies = [
  "sec1 0.8.1",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "encoding_rs"
-version = "0.8.44"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
-dependencies = [
- "cfg-if",
- "core_detect",
- "multiversion_no_op",
- "rustversion",
- "scopeguard",
- "simdutf8",
 ]
 
 [[package]]
@@ -2112,7 +2101,6 @@ dependencies = [
  "milestones-middleware",
  "milestones-planning",
  "milestones-tools",
- "multer",
  "percent-encoding",
  "rsauth",
  "rustix",
@@ -2188,6 +2176,26 @@ dependencies = [
  "ts-rs",
  "utoipa",
  "uuid",
+]
+
+[[package]]
+name = "milestones-copilot"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "copilot-plugin",
+ "getrandom 0.2.17",
+ "getrandom 0.4.4",
+ "http",
+ "jiff 1.1.1",
+ "milestones-client",
+ "milestones-core",
+ "milestones-tools",
+ "rsauth",
+ "serde",
+ "serde_json",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2336,13 +2344,12 @@ dependencies = [
  "base64 0.23.1",
  "jiff 1.1.1",
  "milestones-core",
- "milestones-database",
+ "milestones-device",
+ "milestones-middleware",
  "milestones-planning",
- "rsauth",
  "schemars",
  "serde",
  "serde_json",
- "sqlx",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2453,29 +2460,6 @@ dependencies = [
  "num-traits",
  "pxfm",
 ]
-
-[[package]]
-name = "multer"
-version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
-dependencies = [
- "bytes",
- "encoding_rs",
- "futures-util",
- "http",
- "httparse",
- "memchr",
- "mime",
- "spin",
- "version_check",
-]
-
-[[package]]
-name = "multiversion_no_op"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nix"
@@ -3717,12 +3701,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
-name = "simdutf8"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4567,7 +4545,17 @@ dependencies = [
  "getrandom 0.4.4",
  "js-sys",
  "serde_core",
+ "uuid-rng-internal",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "uuid-rng-internal"
+version = "1.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d90d96a7f8195eef73b28dbfe2934da0b4c8b605407bf8c6abd58d7e00ed68cb"
+dependencies = [
+ "getrandom 0.4.4",
 ]
 
 [[package]]

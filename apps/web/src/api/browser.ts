@@ -1,4 +1,4 @@
-import { errorResponseSchema, REQUEST_ID_HEADER } from "@milestones/contracts";
+import { REQUEST_ID_HEADER } from "@milestones/contracts";
 import { checkClock } from "@web/api/clock";
 
 export type BrowserOptions = {
@@ -18,7 +18,6 @@ export type BrowserOptions = {
 export type Device = (path: string, options: BrowserOptions) => Promise<Response> | undefined;
 
 let device: Device | undefined;
-let refused: (() => void) | undefined;
 const local = new WeakSet<Response>();
 
 /** Use the source of this reply, even if the account changed while it was loading. */
@@ -31,14 +30,9 @@ export function answerWith(next: Device | undefined) {
   device = next;
 }
 
-/** Whether the planning data of this account is encrypted. */
-export function isEncrypted() {
+/** Whether this page has an unlocked device engine. */
+export function hasDevice() {
   return device !== undefined;
-}
-
-/** Calls `listener` when the server says that only a device with the key can read the account. */
-export function onEncrypted(listener: (() => void) | undefined) {
-  refused = listener;
 }
 
 export async function browserFetch(path: string, options: BrowserOptions = {}) {
@@ -49,15 +43,7 @@ export async function browserFetch(path: string, options: BrowserOptions = {}) {
     return response;
   }
   if (options.confirmedContact) throw new Error("Unlock the account to confirm this invitation.");
-  const response = await serverFetch(path, options);
-  if (response.status === 409 && refused && !device) {
-    const body: unknown = await response
-      .clone()
-      .json()
-      .catch(() => null);
-    if (errorResponseSchema.safeParse(body).data?.code === "ACCOUNT_ENCRYPTED") refused?.();
-  }
-  return response;
+  return serverFetch(path, options);
 }
 
 export async function serverFetch(

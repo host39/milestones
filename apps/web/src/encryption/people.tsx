@@ -1,4 +1,4 @@
-import { isEncrypted } from "@web/api/browser";
+import { hasDevice } from "@web/api/browser";
 import { ApiError } from "@web/api/errors";
 import { savePrevious } from "@web/encryption/backups";
 import { call, type KeyCheck, type Problem } from "@web/encryption/client";
@@ -212,7 +212,7 @@ export type KeyAccess = {
 };
 
 const browserKeys: KeyAccess = {
-  problems: async () => (isEncrypted() ? call("problems") : []),
+  problems: async () => (hasDevice() ? call("problems") : []),
   keyOf: async (account) => call("keyOf", account),
   async accept({ account, code }, verified, target) {
     if (target) await call("admit", target, account, code, verified);
