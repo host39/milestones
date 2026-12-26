@@ -203,7 +203,7 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
         let members = format!("{PROJECTS}/{beds}/members");
         let confirmed = confirm_private_invitation(&owner, &members, &invitation).await;
         interrupt_membership_invite(&owner, &lines[0], confirmed, them, interruption).await;
-        let space = space_of(&pool, beds).await;
+        let interrupted_space = space_of(&pool, beds).await;
 
         second
             .sync()
@@ -220,7 +220,7 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
                 .status,
             404
         );
-        assert!(!has_key(&pool, space, them).await);
+        assert!(!has_key(&pool, interrupted_space, them).await);
         match interruption {
             InvitationInterruption::Request => {
                 assert!(second.problems().await.is_empty());
@@ -251,6 +251,13 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
         assert_eq!(pending["kind"], "project");
         assert_eq!(pending["role"], "viewer");
         let invitation_id = pending["id"].as_str().expect("invitation ID");
+        let space = space_of(&pool, beds).await;
+        // An undelivered invite leaves an empty group that the next sync can retire.
+        match interruption {
+            InvitationInterruption::Request => assert_ne!(space, interrupted_space),
+            InvitationInterruption::Answer => assert_eq!(space, interrupted_space),
+        }
+        assert_eq!(invitation_id, space.to_string());
         let accept = format!("/api/v1/invitations/{invitation_id}/accept");
         ask(&friend, "POST", &accept, "", Value::Null).await;
         // Joining the project and taking its RSAuth seat are separate operations.
