@@ -253,13 +253,12 @@ impl Data {
             return Ok(true);
         }
         if let Some((link, summary)) = change.recurrence(current) {
-            let entry = self.taskies_detail(id, link)?;
-            if entry
-                .recurrence
-                .as_ref()
-                .is_none_or(|old| summary.version > old.version)
-            {
-                entry.recurrence = Some(summary);
+            let old = self
+                .details(owner, id)
+                .find(|entry| &entry.link == link)
+                .and_then(|entry| entry.recurrence.as_ref());
+            if old.is_none_or(|old| summary.version > old.version) {
+                self.taskies_detail(id, link)?.recurrence = Some(summary);
                 self.revise_links(edit, link)?;
             }
             return Ok(true);
@@ -396,8 +395,11 @@ impl Data {
                 "PAIRED_TIME_UNAVAILABLE",
             ));
         }
-        let entry = self.taskies_detail(input.task, &input.reference)?;
-        if let Some(old) = &entry.time {
+        let previous = self
+            .details(owner, input.task)
+            .find(|entry| entry.link == input.reference)
+            .and_then(|entry| entry.time.as_ref());
+        if let Some(old) = previous {
             if old.owner != input.source_owner || old.created != input.task_created_at {
                 return Err(DomainError::business_rule(
                     "Use the original Taskies task and account, or unlink the task before replacing the source.",
@@ -413,13 +415,10 @@ impl Data {
                 return Ok(());
             }
         }
-        let changed = entry
-            .time
-            .as_ref()
-            .map_or(!input.entries.is_empty(), |old| {
-                old.entries != input.entries
-            });
-        entry.time = Some(ImportedTime {
+        let changed = previous.map_or(!input.entries.is_empty(), |old| {
+            old.entries != input.entries
+        });
+        self.taskies_detail(input.task, &input.reference)?.time = Some(ImportedTime {
             owner: input.source_owner,
             created: input.task_created_at,
             generation: input.generation,

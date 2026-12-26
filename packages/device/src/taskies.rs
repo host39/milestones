@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use milestones_core::domains::taskies::{
     Accepted, Fields, Kind, MAX_PULL, PullPage, PullRecord, Rejected, SyncPage, TaskiesFeed, cursor,
 };
-use milestones_core::{AppLink, DomainResult, LabelScope, LinkApp, Record, TaskStatus, stale};
+use milestones_core::{AppLink, DomainResult, LabelScope, LinkApp, TaskStatus, stale};
 use uuid::Uuid;
 
 use crate::store::{Data, Store, is_live};
@@ -172,6 +172,7 @@ fn row(
     id: Uuid,
     seq: i64,
 ) -> Option<PullRecord> {
+    let mut assignment_time = None;
     let (record, kind, fields) = match kind {
         "project"
             if matches!(
@@ -209,12 +210,34 @@ fn row(
             let task = &row.item;
             let fields = task.fields();
             let schedule = fields.details.schedule;
-            let labels = data
-                .assignments
-                .values()
-                .filter(|item| item.scope().item_id == id && is_live(item.record(), owner))
-                .map(|item| item.label_id())
-                .collect();
+            let mut labels = Vec::new();
+            for item in data.assignments.values().filter(|item| {
+                item.record().owner() == owner
+                    && item.scope().item_id == id
+                    && item.scope().parent == row.parent
+            }) {
+                assignment_time =
+                    assignment_time.max(Some(item.record().updated_at().as_microsecond()));
+                let label = data.labels.get(item.label_id());
+                if !item.record().is_deleted()
+                    && label.is_some_and(|label| is_live(label.record(), owner))
+                {
+                    labels.push(item.label_id());
+                }
+            }
+            labels.sort_unstable();
+            labels.dedup();
+            let completed_at = (task.status() == TaskStatus::Done).then(|| {
+                data.events
+                    .values()
+                    .filter(|event| {
+                        event.record == id && event.fields.iter().any(|field| field == "status")
+                    })
+                    .map(|event| event.at)
+                    .max()
+                    .unwrap_or(task.record().created_at())
+                    .as_microsecond()
+            });
             (
                 task.record(),
                 Kind::Task,
@@ -226,8 +249,7 @@ fn row(
                     start: schedule.start().map(|day| day.to_string()),
                     due: schedule.end().map(|day| day.to_string()),
                     priority: fields.details.priority,
-                    completed_at: (task.status() == TaskStatus::Done)
-                        .then(|| task.record().updated_at().as_microsecond()),
+                    completed_at,
                     order: i64::from(fields.order),
                     labels,
                     links: data
@@ -245,7 +267,7 @@ fn row(
                 LabelScope::Project(id) => Some(id),
             };
             if !matches!(scope, TaskiesScope::Account)
-                && !matches!(scope, TaskiesScope::Labels(id) if project.is_none_or(|project| id == project))
+                && !matches!(scope, TaskiesScope::Labels(id) if !label.record().is_deleted() && project.is_none_or(|project| id == project))
             {
                 return None;
             }
@@ -261,16 +283,15 @@ fn row(
         }
         _ => return None,
     };
-    (record.owner() == owner).then(|| project_row(record, kind, fields, seq))
-}
-
-fn project_row(record: &Record, kind: Kind, fields: Fields, sequence: i64) -> PullRecord {
-    PullRecord {
+    (record.owner() == owner).then(|| PullRecord {
         id: record.id(),
         kind,
-        sequence,
+        sequence: seq,
         created_at: record.created_at().as_microsecond(),
-        updated_at: record.updated_at().as_microsecond(),
+        updated_at: record
+            .updated_at()
+            .as_microsecond()
+            .max(assignment_time.unwrap_or(i64::MIN)),
         fields: (!record.is_deleted()).then_some(fields),
-    }
+    })
 }

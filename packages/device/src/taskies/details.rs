@@ -77,7 +77,7 @@ impl Data {
         Ok(&mut private.details[index])
     }
 
-    fn details(&self, owner: Uuid, task: Uuid) -> impl Iterator<Item = &Details> {
+    pub(crate) fn details(&self, owner: Uuid, task: Uuid) -> impl Iterator<Item = &Details> {
         self.work
             .get(task)
             .and_then(|row| {
