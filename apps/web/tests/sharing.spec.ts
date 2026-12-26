@@ -235,7 +235,14 @@ test("a failed shared listing limits comparisons to verified private selections"
     expect(new URL(route.request().url()).searchParams.get("projectIds")).toBe(project.id);
     return route.fulfill(list([task]));
   });
-  await page.goto(`/#/selection?projectIds=${project.id},${companion.id}&mode=tasks`);
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.ok() && new URL(response.url()).pathname === "/web/api/v1/planning/tasks",
+      { timeout: 15000 }
+    ),
+    page.goto(`/#/selection?projectIds=${project.id},${companion.id}&mode=tasks`),
+  ]);
   await expect(page.getByText(task.title)).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry Shared Items" })).toBeEnabled();
 });
@@ -265,7 +272,13 @@ test("ambiguous shared IDs neither replace private roles nor hide other projects
       },
     })
   );
-  await page.goto(table);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && response.url().endsWith("/web/api/v1/shared"),
+      { timeout: 15000 }
+    ),
+    page.goto(table),
+  ]);
   await expect(page.getByText("Couldn’t display 3 items", { exact: false })).toBeVisible();
   await expect(page.getByText("Camping", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit Project" })).toBeEnabled();
