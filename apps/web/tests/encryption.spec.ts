@@ -35,14 +35,31 @@ function cacheCounts(page: Page) {
   });
 }
 
+function sealedSpaces(page: Page) {
+  return page.waitForResponse(
+    (response) => response.url().endsWith("/web/api/v1/sealed/spaces") && response.ok(),
+    { timeout: 30000 }
+  );
+}
+
 async function opened(page: Page) {
   const server = await encryption(page);
-  await page.goto("/");
-  await expect(menu(page)).toBeVisible({ timeout: 15000 });
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/web/api/auth/vault") &&
+        response.request().method() === "POST" &&
+        response.ok(),
+      { timeout: 30000 }
+    ),
+    sealedSpaces(page),
+    page.goto("/"),
+  ]);
+  await expect(menu(page)).toBeVisible();
   expect(server.vault?.slots.map((slot) => slot.kind)).toEqual(["server"]);
   await createProject(page, "Rhubarb shed");
-  await page.reload();
-  await expect(menu(page)).toBeVisible({ timeout: 15000 });
+  await Promise.all([sealedSpaces(page), page.reload()]);
+  await expect(menu(page)).toBeVisible();
   await expect.poll(() => cacheCounts(page)).toEqual([1, server.records.size]);
   expect(server.records.size).toBeGreaterThan(0);
   return server.records.size;
@@ -66,8 +83,13 @@ for (const restart of [false, true]) {
         },
       })
     );
-    if (restart) await page.reload();
-    else await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await Promise.all([
+      page.waitForResponse(
+        (response) => response.url().endsWith("/web/api/auth/me") && response.status() === 401,
+        { timeout: 30000 }
+      ),
+      restart ? page.reload() : page.evaluate(() => window.dispatchEvent(new Event("focus"))),
+    ]);
     await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
     expect(await cacheCounts(page)).toEqual([0, records]);
     await page.getByRole("button", { name: "Clear Encrypted Cache" }).click();
@@ -78,7 +100,13 @@ for (const restart of [false, true]) {
 test("a network error checking the session leaves the encrypted cache intact", async ({ page }) => {
   const records = await opened(page);
   await page.route("**/web/api/auth/me", (route) => route.abort("internetdisconnected"));
-  await page.reload();
+  await Promise.all([
+    page.waitForEvent("requestfailed", {
+      predicate: (request) => request.url().endsWith("/web/api/auth/me"),
+      timeout: 30000,
+    }),
+    page.reload(),
+  ]);
   await expect(page.getByRole("alert")).toContainText("sign-in service");
   expect(await cacheCounts(page)).toEqual([1, records]);
 });

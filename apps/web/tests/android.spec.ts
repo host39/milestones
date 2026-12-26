@@ -2924,12 +2924,14 @@ test("Android freezes visible projects and tasks and verifies before resuming a 
   const reload = Promise.withResolvers<void>();
   let restores = 0;
   let reads = 0;
+  let directoryRead = false;
   const writes: object[] = [];
   await bridge(page, async (name, args) => {
     switch (name) {
       case "plugin:reader|restore":
         return ++restores === 3 ? check.promise : account;
       case "plugin:reader|projects":
+        directoryRead = true;
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         expect(args).toEqual({ origin, owner, project: project.id, offset: 0 });
@@ -2943,6 +2945,7 @@ test("Android freezes visible projects and tasks and verifies before resuming a 
     }
   });
   await page.goto("/");
+  await expect.poll(() => directoryRead, { timeout: 15000 }).toBe(true);
   const card = page.getByRole("link", { name: /Lisbon/ });
   await expect(card).toBeVisible();
   await context.setOffline(true);
