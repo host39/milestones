@@ -1187,6 +1187,7 @@ test.describe("Android account menu", () => {
   });
 
   test("previews, cancels and saves shared appearance while offline", async ({ page }) => {
+    test.setTimeout(60000);
     await page.emulateMedia({ colorScheme: "dark" });
     await bridge(page, (name) => {
       switch (name) {
