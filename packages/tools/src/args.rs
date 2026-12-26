@@ -238,7 +238,7 @@ arguments! {
         start: Option<Date>,
         #[schemars(with = "Option<String>")]
         end: Option<Date>,
-        /// Copy the tasks and subtasks too. At most 500.
+        /// Copy the tasks and subtasks too. At most 1,200, within the atomic sync size limit.
         include_tasks: Option<bool>,
     }
 
