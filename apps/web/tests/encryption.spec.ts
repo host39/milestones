@@ -1,54 +1,56 @@
 import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
-import { setup } from "./fixtures/order";
 import { test, unshared } from "./fixtures/test";
+import { account, encryption, user } from "./fixtures/vault";
 
-const account = "01994860-38b2-7123-8316-78234be12230";
-const memory = `milestones.encryption.${account}`;
-const other = "milestones.encryption.01994860-38b2-7123-8316-78234be12299";
+test.describe.configure({ timeout: 90000 });
+
 const passphrase = "correct horse battery staple";
 
 const menu = (page: Page) => page.getByRole("button", { name: "Casey Chen menu" });
 
-/** Dummy cache entries let these session tests run without generating any keys. */
-function cacheCounts(page: Page, seed = false) {
-  return page.evaluate(
-    ({ account, seed }) =>
-      new Promise<number[]>((resolve, reject) => {
-        const request = indexedDB.open("milestones-encryption", 1);
-        request.onupgradeneeded = () => {
-          request.result.createObjectStore("keys");
-          request.result.createObjectStore("records");
-        };
+/** Read only counts, never key material. A lease is metadata, not a cached record. */
+function cacheCounts(page: Page) {
+  return page.evaluate(async () => {
+    async function count(database: string, store: string, field: string) {
+      return new Promise<number>((resolve, reject) => {
+        const request = indexedDB.open(database, 1);
         request.onerror = () => reject(request.error);
         request.onsuccess = () => {
           const db = request.result;
-          const tx = db.transaction(["keys", "records"], seed ? "readwrite" : "readonly");
-          const keys = tx.objectStore("keys");
-          const records = tx.objectStore("records");
-          if (seed) {
-            keys.put("saved", account);
-            records.put({ seq: 1, record: "{}" }, [account, account, "project", account]);
-          }
-          const counts = [keys.count(), records.count()];
-          tx.oncomplete = () => resolve(counts.map((count) => count.result));
-          tx.onabort = () => reject(tx.error);
+          const rows = db.transaction(store).objectStore(store).getAll();
+          rows.onerror = () => reject(rows.error);
+          rows.onsuccess = () => resolve(rows.result.filter((row) => row[field]).length);
           db.close();
         };
-      }),
-    { account, seed }
-  );
+      });
+    }
+    return Promise.all([
+      count("rsauth", "kept", "sealed"),
+      count("milestones-sealed", "records", "record"),
+    ]);
+  });
+}
+
+async function opened(page: Page) {
+  const server = await encryption(page);
+  await page.goto("/");
+  await expect(menu(page)).toBeVisible({ timeout: 15000 });
+  expect(server.vault?.slots.map((slot) => slot.kind)).toEqual(["server"]);
+  await createProject(page, "Rhubarb shed");
+  await page.reload();
+  await expect(menu(page)).toBeVisible({ timeout: 15000 });
+  await expect.poll(() => cacheCounts(page)).toEqual([1, server.records.size]);
+  expect(server.records.size).toBeGreaterThan(0);
+  return server.records.size;
 }
 
 for (const restart of [false, true]) {
   test(`session expiry forgets the key and offers to clear cached records ${restart ? "on reload" : "on focus"}`, async ({
     page,
   }) => {
-    await setup(page);
-    await page.goto("/");
-    await expect(menu(page)).toBeVisible();
-    expect(await cacheCounts(page, true)).toEqual([1, 1]);
+    const records = await opened(page);
     await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
     await page.route("**/web/api/auth/setup", (route) =>
       route.fulfill({
@@ -65,32 +67,28 @@ for (const restart of [false, true]) {
     if (restart) await page.reload();
     else await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
-    expect(await cacheCounts(page)).toEqual([0, 1]);
+    expect(await cacheCounts(page)).toEqual([0, records]);
     await page.getByRole("button", { name: "Clear Encrypted Cache" }).click();
     await expect.poll(() => cacheCounts(page)).toEqual([0, 0]);
   });
 }
 
 test("a network error checking the session leaves the encrypted cache intact", async ({ page }) => {
-  await setup(page);
-  await page.goto("/");
-  await expect(menu(page)).toBeVisible();
-  await cacheCounts(page, true);
+  const records = await opened(page);
   await page.route("**/web/api/auth/me", (route) => route.abort("internetdisconnected"));
   await page.reload();
   await expect(page.getByRole("alert")).toContainText("sign-in service");
-  expect(await cacheCounts(page)).toEqual([1, 1]);
+  expect(await cacheCounts(page)).toEqual([1, records]);
 });
 
 test("sign-out forgets local key and records before an unreachable logout request", async ({
   page,
 }) => {
-  await setup(page);
-  await page.goto("/");
+  await opened(page);
   await menu(page).click();
-  await cacheCounts(page, true);
   const release = Promise.withResolvers<void>();
   const logout = "**/web/api/auth/logout";
+  await page.route("**/web/api/auth/vault/open", (route) => route.abort("internetdisconnected"));
   await page.route(logout, async (route) => {
     await release.promise;
     await route.abort("internetdisconnected");
@@ -104,27 +102,18 @@ test("sign-out forgets local key and records before an unreachable logout reques
   } finally {
     release.resolve();
   }
-  await expect(page.getByRole("alert")).toContainText("sign-out");
+  await expect(page.getByRole("alert").filter({ hasText: "sign-out" })).toBeVisible({
+    timeout: 15000,
+  });
   expect(await cacheCounts(page)).toEqual([0, 0]);
 });
 
 test("a clock warning can be dismissed without blocking planning", async ({ page }) => {
-  await setup(page);
+  await encryption(page);
   await page.route("**/web/api/auth/me", (route) =>
     route.fulfill({
       headers: { Date: new Date(Date.now() - 3_600_000).toUTCString() },
-      json: {
-        data: {
-          id: account,
-          username: "casey",
-          displayName: "Casey Chen",
-          role: "administrator",
-          pending: false,
-          disabled: false,
-          createdAt: "2026-03-25T00:00:00Z",
-          updatedAt: "2026-03-25T00:00:00Z",
-        },
-      },
+      json: { data: user },
     })
   );
   await page.goto("/");
@@ -132,308 +121,176 @@ test("a clock warning can be dismissed without blocking planning", async ({ page
   await expect(notice).toBeVisible();
   await page.getByRole("button", { name: "Dismiss", exact: true }).click();
   await expect(notice).toHaveCount(0);
-  await expect(menu(page)).toBeVisible();
+  await expect(menu(page)).toBeVisible({ timeout: 15000 });
 });
-
-/** Browsers of one account share the server, but each has its own keys and cache. */
-async function encryption(
-  page: Page,
-  server = {
-    encrypted: false,
-    epoch: 1,
-    vault: undefined as { slots: object[] } | undefined,
-    sharing: undefined as object | undefined,
-    plain: [] as object[],
-    records: new Map<string, Change & { seq: number; fileId: null }>(),
-    seq: 0,
-    restoreSeq: undefined as number | undefined,
-    sent: [] as string[],
-  }
-) {
-  await setup(page);
-  page.on("request", (request) => server.sent.push(request.postData() ?? ""));
-  await page.route("**/web/api/v1/sealed", (route) =>
-    route.request().method() === "GET"
-      ? route.fulfill({ json: { data: { available: true, encrypted: server.encrypted } } })
-      : route.abort()
-  );
-  await page.route("**/web/api/v1/sealed/**", (route) => route.abort());
-  await page.route("**/web/api/auth/vault/next", (route) =>
-    route.fulfill({ json: { data: { epoch: server.epoch } } })
-  );
-  await page.route("**/web/api/auth/vault/disable", (route) => {
-    // The question before the end changes nothing.
-    if (route.request().method() === "GET") return route.fulfill({ status: 204 });
-    server.vault = undefined;
-    server.sharing = undefined;
-    server.epoch++;
-    return route.fulfill({ status: 204 });
-  });
-  await page.route("**/web/api/auth/vault", (route) => {
-    const request = route.request();
-    if (request.method() === "POST") {
-      const at = "2026-03-25T00:00:00Z";
-      const vault = request.postDataJSON();
-      const slots = vault.slots.map((slot: object) => ({ ...slot, stale: false, createdAt: at }));
-      server.vault = { ...vault, slots, createdAt: at, updatedAt: at };
-    }
-    return server.vault
-      ? route.fulfill({ json: { data: server.vault } })
-      : route.fulfill({ status: 404, json: { error: "Not found", code: "VAULT_NOT_FOUND" } });
-  });
-  await page.route("**/web/api/auth/vault/retired", (route) =>
-    route.fulfill({ json: { items: [], total: 0 } })
-  );
-  await page.route("**/web/api/auth/sharing/groups", (route) =>
-    route.fulfill({ json: { items: [], total: 0 } })
-  );
-  await page.route("**/web/api/auth/sharing", (route) => {
-    if (route.request().method() === "PUT") {
-      const { revision, kid, publicKey, sealed, trust } = route.request().postDataJSON();
-      server.sharing = { revision: revision + 1, kid, publicKey, sealed, trust };
-      return route.fulfill({ json: { data: { revision: revision + 1 } } });
-    }
-    return server.sharing
-      ? route.fulfill({ json: { data: server.sharing } })
-      : route.fulfill({ status: 404, json: { error: "Not found", code: "SHARING_NOT_FOUND" } });
-  });
-  return server;
-}
 
 async function openSettings(page: Page) {
   await menu(page).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Encryption", exact: true }).click();
-  return page.getByRole("dialog", { name: "Encryption" });
+  return page.getByRole("dialog", { name: "Data Encryption" });
 }
 
-/** Creates the key and turns encryption on. Answers the recovery key. */
-async function turnOn(page: Page) {
-  await page.goto("/");
+async function makePrivate(page: Page, interrupt = false) {
+  if (page.url() === "about:blank") await page.goto("/");
   const dialog = await openSettings(page);
-  await expect(dialog).toContainText("If you lose every way to unlock, your data is gone.");
-  await expect(dialog.getByRole("list")).toContainText("Backups on the server");
-  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(dialog.getByLabel("The server can open my data")).toBeChecked();
+  await dialog.getByLabel("Only my devices can open it").click();
   await dialog.getByLabel("Unlock with").selectOption("passphrase");
   await dialog.getByLabel("New Passphrase").fill(passphrase);
   await dialog.getByRole("button", { name: "Next" }).click();
   const recovery = (await dialog.locator("output").innerText()).trim();
   const ending = dialog.getByLabel("Last 4 Characters of Your Recovery Key");
-  const action = dialog.getByRole("button", { name: "Turn On Encryption" });
+  const action = dialog.getByRole("button", { name: "Only My Devices Can Open It" });
   await ending.fill("....");
   await action.click();
   expect(await ending.evaluate((input: HTMLInputElement) => input.validationMessage)).toBe(
     "Type the end of the key above."
   );
   await ending.fill(recovery.slice(-4));
-  await action.click();
-  return { dialog, recovery };
-}
-
-/** Creates the key and answers its recovery key. The server then goes away. */
-async function createKey(page: Page) {
-  const { dialog, recovery } = await turnOn(page);
-  await expect(dialog).toContainText("Encryption was interrupted");
-  return { dialog, recovery };
-}
-
-type Change = { kind: string; id: string; version: number; content: object; removed?: boolean };
-
-/** Keeps the sealed records of the account. */
-async function sealedRecords(page: Page, server: Awaited<ReturnType<typeof encryption>>) {
-  const { records } = server;
-  function save({ kind, id, version, content, removed = false }: Change) {
-    const row = { kind, id, version, content, removed, fileId: null, seq: ++server.seq };
-    records.set(`${kind} ${id}`, row);
-  }
-  await page.route("**/web/api/v1/sealed/**", (route) => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname.split("/sealed/")[1];
-    const owner = { id: account, name: "Casey Chen", username: "casey" };
-    const restored = server.restoreSeq !== undefined;
-    const space = {
-      id: account,
-      owner,
-      target: null,
-      role: "owner",
-      seq: server.seq,
-      history: restored ? "01994860-38b2-7123-8316-78234be12244" : account,
-      previousHistory: restored ? account : null,
-      restoreSeq: server.restoreSeq ?? 0,
-      members: [],
-    };
-    switch (path) {
-      case "plain":
-        return route.fulfill({ json: { data: { fingerprint: "fixture", records: server.plain } } });
-      case "enable":
-        for (const row of request.postDataJSON().records) save({ ...row, version: 1 });
-        server.plain = [];
-        server.encrypted = true;
-        return route.fulfill({ status: 204 });
-      case "disable":
-        server.plain = request.postDataJSON().records;
-        server.encrypted = false;
-        records.clear();
-        server.seq = 0;
-        return route.fulfill({ status: 204 });
-      case "spaces":
-        return route.fulfill({ json: { data: { spaces: [space] } } });
-      case "invitations":
-        return route.fulfill({ json: { items: [], total: 0 } });
-      case `spaces/${account}/records`: {
-        const after = Number(new URL(request.url()).searchParams.get("after"));
-        const items = [...records.values()].filter((record) => record.seq > after);
-        items.sort((one, two) => one.seq - two.seq);
-        return route.fulfill({ json: { items, total: items.length } });
-      }
-      case "changes":
-      case "restore":
-        for (const change of request.postDataJSON().changes) save(change);
-        return route.fulfill({ status: 204 });
-    }
-    return route.abort();
-  });
-  return () => {
-    records.clear();
-    server.restoreSeq = 0;
-    server.seq++;
-  };
-}
-
-test("turning on needs a saved recovery key and continues after an interruption", async ({
-  page,
-}) => {
-  const server = await encryption(page);
-  const { dialog, recovery } = await createKey(page);
-  expect(server.vault?.slots).toHaveLength(2);
-  for (const secret of [passphrase, recovery])
-    expect(server.sent.some((body) => body.includes(secret))).toBe(false);
-
-  await dialog.getByLabel("Passphrase").fill("not the right passphrase");
-  await dialog.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toHaveText(
-    "That didn’t unlock your data. Check it and try again."
-  );
-  await dialog.getByLabel("Passphrase").fill(passphrase);
-  await dialog.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "Finish Turning On" })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Leave Encryption Off" })).toBeVisible();
-});
-
-test("an encrypted account shows nothing until it is unlocked", async ({ page }) => {
-  const server = await encryption(page);
-  const { recovery } = await createKey(page);
-  server.encrypted = true;
-  await page.route(/\/web\/api\/v1\/(?!sealed)/, (route) =>
-    route.fulfill({
-      status: 409,
-      json: { error: "The account is encrypted.", code: "ACCOUNT_ENCRYPTED" },
-    })
-  );
-  await page.goto("/");
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible();
-  await expect(menu(page)).toHaveCount(0);
-  await expect(page.getByLabel("Stay Unlocked in This Browser")).not.toBeChecked();
-  const { violations } = await new AxeBuilder({ page }).analyze();
-  expect(violations).toEqual([]);
-
-  await page.route("**/web/api/auth/sessions", (route) => {
-    expect(route.request().headers()["x-milestones-owner"]).toBe(account);
-    return route.fulfill({ json: { items: [], total: 0 } });
-  });
-  await page.getByRole("button", { name: "Active Sessions" }).click();
-  const sessions = page.getByRole("dialog", { name: "Active Sessions" });
-  await expect(sessions.getByText("No active sessions.")).toBeVisible();
-  await sessions.getByRole("button", { name: "Close Active Sessions" }).click();
-  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible();
-  await page.getByRole("button", { name: "Use Your Recovery Key" }).click();
-  const typo = (recovery.startsWith("2") ? "3" : "2") + recovery.slice(1);
-  await page.getByLabel("Recovery Key", { exact: true }).fill(typo);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(page.getByRole("alert")).toHaveText(
-    "The recovery key has a typo. Check it and try again."
-  );
-});
-
-test("a server that says encryption is off while unlocking gets nothing", async ({ page }) => {
-  const server = await encryption(page);
-  await createKey(page);
-  let asked = 0;
-  await page.route("**/web/api/v1/sealed", (route) =>
-    route.fulfill({ json: { data: { available: true, encrypted: asked++ === 0 } } })
-  );
-  await page.evaluate(
-    (key) => localStorage.setItem(key, JSON.stringify({ username: "casey" })),
-    memory
-  );
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible();
-  const planning: string[] = [];
-  page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (/\/web\/api\/v1\/(?!sealed)/.test(path)) planning.push(path);
-  });
-  await page.getByLabel("Passphrase").fill(passphrase);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Encryption Is Off" })).toBeVisible();
-  await expect(menu(page)).toHaveCount(0);
-  expect(server.vault).toBeDefined();
-  expect(planning).toEqual([]);
-});
-
-for (const { name, key, username, typed } of [
-  { name: "the account", key: memory, username: "someone" },
-  { name: "its username under another ID", key: other, username: "casey" },
-  { name: "the name that was typed", key: other, username: "morgan", typed: "morgan" },
-])
-  test(`a server that says encryption is off has to be confirmed for ${name}`, async ({ page }) => {
-    await encryption(page);
-    await page.addInitScript(
-      ({ key, username, typed }) => {
-        if (!sessionStorage.getItem("seeded")) {
-          localStorage.setItem(key, JSON.stringify({ username }));
-          if (typed) localStorage.setItem("milestones.sign-in", typed);
-        }
-        sessionStorage.setItem("seeded", "yes");
-      },
-      { key, username, typed }
+  if (interrupt) {
+    await page.route(
+      "**/web/api/auth/vault/rotate",
+      (route) => route.abort("internetdisconnected"),
+      { times: 1 }
     );
-    await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Encryption Is Off" })).toBeVisible();
-    await expect(menu(page)).toHaveCount(0);
-    expect(await cacheCounts(page, true)).toEqual([1, 1]);
-    await page.getByRole("button", { name: "I Turned It Off" }).click();
-    await expect(menu(page)).toBeVisible();
-    expect(await cacheCounts(page)).toEqual([0, 0]);
-    await page.reload();
-    await expect(menu(page)).toBeVisible();
-  });
+    await action.click();
+    await expect(dialog.getByRole("alert")).toContainText("Can’t reach the server", {
+      timeout: 20000,
+    });
+  }
+  await action.click();
+  await expect(dialog.getByLabel("Only my devices can open it")).toBeChecked({ timeout: 15000 });
+  return { dialog, recovery };
+}
 
 async function createProject(page: Page, title: string) {
   await page.getByRole("button", { name: "New", exact: true }).click();
   await page.getByText("New Project", { exact: true }).click();
   await page.getByLabel("Project Name").fill(title);
   await page.getByRole("button", { name: "Create Project", exact: true }).click();
-  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 15000 });
+}
+
+test("Only my devices requires a saved recovery key and retries an interrupted rotation", async ({
+  page,
+}) => {
+  const server = await encryption(page);
+  const { recovery } = await makePrivate(page, true);
+  expect(server.vault?.slots).toHaveLength(2);
+  for (const secret of [passphrase, recovery])
+    expect(server.sent.some((body) => body.includes(secret))).toBe(false);
+  await page.reload();
+  await expect(menu(page)).toBeVisible({ timeout: 15000 });
+  expect((await cacheCounts(page))[0]).toBe(1);
+});
+
+async function closeSettings(page: Page) {
+  await page.getByRole("button", { name: "Close Data Encryption" }).click();
+  await page.getByRole("button", { name: "Close Settings" }).click();
+}
+
+test("a private account shows nothing on another browser until unlocked", async ({
+  page,
+  browser,
+}) => {
+  const server = await encryption(page);
+  const { recovery } = await makePrivate(page);
+  const second = await browser.newContext({ serviceWorkers: "block" });
+  const other = await second.newPage();
+  try {
+    await encryption(other, server);
+    await other.goto("/");
+    await expect(other.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(menu(other)).toHaveCount(0);
+    await expect(other.getByLabel("Stay Unlocked in This Browser")).toHaveCount(0);
+    const { violations } = await new AxeBuilder({ page: other }).analyze();
+    expect(violations).toEqual([]);
+
+    await other.route("**/web/api/auth/sessions", (route) => {
+      expect(route.request().headers()["x-milestones-owner"]).toBe(account);
+      return route.fulfill({ json: { items: [], total: 0 } });
+    });
+    await other.getByRole("button", { name: "Active Sessions" }).click();
+    const sessions = other.getByRole("dialog", { name: "Active Sessions" });
+    await expect(sessions.getByText("No active sessions.")).toBeVisible();
+    await sessions.getByRole("button", { name: "Close Active Sessions" }).click();
+    await expect(other.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible({
+      timeout: 15000,
+    });
+    await other.getByRole("button", { name: "Use Your Recovery Key" }).click();
+    const typo = (recovery.startsWith("2") ? "3" : "2") + recovery.slice(1);
+    await other.getByLabel("Recovery Key", { exact: true }).fill(typo);
+    await other.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(other.getByRole("alert")).toHaveText(
+      "The recovery key has a typo. Check it and try again."
+    );
+    await other.getByLabel("Recovery Key", { exact: true }).fill(recovery);
+    await other.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(menu(other)).toBeVisible({ timeout: 15000 });
+  } finally {
+    await second.close();
+  }
+});
+
+test("an earlier server slot cannot reopen a browser that saw private access", async ({ page }) => {
+  const server = await encryption(page);
+  await page.goto("/");
+  await expect(menu(page)).toBeVisible({ timeout: 15000 });
+  const earlier = server.vault;
+  await makePrivate(page);
+  server.vault = earlier;
+  const planning: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.includes("/auth/vault/open") || path.includes("/api/v1/")) planning.push(path);
+  });
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("older key", { timeout: 15000 });
+  await expect(menu(page)).toHaveCount(0);
+  expect(planning).toEqual([]);
+});
+
+for (const mode of ["missing", "replaced", "started over"] as const) {
+  test(`a private browser refuses a ${mode} vault until the account is verified`, async ({
+    page,
+  }) => {
+    const server = await encryption(page);
+    if (mode === "replaced")
+      await page.addInitScript(() => localStorage.setItem("milestones.vault.sign-in", "morgan"));
+    await makePrivate(page);
+    const vault = server.loseVault(mode === "started over");
+    if (mode === "replaced") {
+      const changed = { ...user, id: "01994860-38b2-7123-8316-78234be12299", username: "changed" };
+      await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: changed } }));
+    }
+    await page.reload();
+    if (mode === "started over") {
+      await expect(page.getByRole("heading", { name: "This Account Started Over" })).toBeVisible({
+        timeout: 15000,
+      });
+      expect(server.vault).toBeUndefined();
+      await page.getByRole("button", { name: "Open the New Vault" }).click();
+      await expect(menu(page)).toBeVisible({ timeout: 15000 });
+      expect(server.vault?.kid).toBeDefined();
+      expect(server.vault?.kid).not.toBe(vault.kid);
+    } else {
+      await expect(page.getByRole("alert")).toContainText("could not be verified", {
+        timeout: 15000,
+      });
+      await expect(menu(page)).toHaveCount(0);
+      expect(server.vault).toBeUndefined();
+    }
+  });
 }
 
 test("Replace Key says that the sharing code changes before creating a new key", async ({
   page,
 }) => {
-  test.slow();
-  const server = await encryption(page);
-  await sealedRecords(page, server);
-  const enabled = page.waitForResponse(
-    (response) => response.url().endsWith("/sealed/enable") && response.status() === 204,
-    { timeout: 45_000 }
-  );
-  const { dialog } = await turnOn(page);
-  await enabled;
-  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
-  await menu(page).click();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Encryption", exact: true }).click();
+  await encryption(page);
+  const { dialog } = await makePrivate(page);
   await dialog.getByRole("button", { name: "Replace Key" }).click();
   await expect(dialog).toContainText("Your sharing code changes.");
   await expect(dialog).toContainText("Everybody you share with has to compare it with you again.");
@@ -490,12 +347,9 @@ test("Replace Key says that the sharing code changes before creating a new key",
 test("Encryption settings shows when no files from deleted goals are available", async ({
   page,
 }) => {
-  test.slow();
-  const server = await encryption(page);
-  await sealedRecords(page, server);
-  const { dialog } = await turnOn(page);
-  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
-  await openSettings(page);
+  await encryption(page);
+  await page.goto("/");
+  const dialog = await openSettings(page);
   await dialog.getByRole("button", { name: "Files From Deleted Goals" }).click();
   await expect(dialog).toContainText("No files from deleted goals are available.");
   await expect(dialog.getByRole("button", { name: "Download a Copy" })).toHaveCount(0);
@@ -504,13 +358,11 @@ test("Encryption settings shows when no files from deleted goals are available",
 });
 
 test("an unavailable invitation inbox does not block encrypted planning", async ({ page }) => {
-  test.slow();
   const server = await encryption(page);
-  await sealedRecords(page, server);
   await page.route("**/web/api/v1/sealed/invitations", (route) => route.fulfill({ status: 503 }));
-  await turnOn(page);
+  await page.goto("/");
   await createProject(page, "Rhubarb shed");
-  expect(server.encrypted).toBe(true);
+  expect(server.records.size).toBeGreaterThan(0);
 });
 
 async function unlock(device: Page, recovery: string, projects: string[]) {
@@ -523,65 +375,55 @@ async function unlock(device: Page, recovery: string, projects: string[]) {
 
 async function showProjects(device: Page, projects: string[]) {
   const section = device.getByRole("button", { name: /^(Expand|Collapse) No Goal$/ });
-  await expect(section).toBeVisible();
+  await expect(section).toBeVisible({ timeout: 15000 });
   if (await device.getByRole("button", { name: "Expand No Goal" }).isVisible()) {
     await section.click();
   }
   for (const name of projects) await expect(device.getByRole("link", { name })).toBeVisible();
 }
 
-test("two browsers reload every project after encryption is turned off and on", async ({
+test("two browsers reload every project after server access reopens and closes", async ({
   page,
   browser,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(150000);
   const server = await encryption(page);
-  await sealedRecords(page, server);
-  const other = await browser.newPage({ serviceWorkers: "block" });
+  const second = await browser.newContext({ serviceWorkers: "block" });
+  const other = await second.newPage();
   await unshared(other);
   await encryption(other, server);
-  await sealedRecords(other, server);
-  for (const device of [page, other]) {
-    await device.route(/\/web\/api\/v1\/(?!sealed)/, (route) =>
-      server.encrypted
-        ? route.fulfill({
-            status: 409,
-            json: { error: "The account is encrypted.", code: "ACCOUNT_ENCRYPTED" },
-          })
-        : route.fallback()
-    );
-  }
   try {
-    const first = await turnOn(page);
+    const first = await makePrivate(page);
+    await closeSettings(page);
     await createProject(page, "Rhubarb shed");
     await page.getByRole("link", { name: "Home", exact: true }).click();
     await createProject(page, "Apple orchard");
-    await unlock(other, first.recovery, ["Rhubarb shed", "Apple orchard"]);
+    const projects = ["Rhubarb shed", "Apple orchard"];
+    await unlock(other, first.recovery, projects);
     expect((await cacheCounts(other))[1]).toBeGreaterThan(1);
-
     const dialog = await openSettings(page);
-    await dialog.getByRole("button", { name: "Turn Off", exact: true }).click();
-    await dialog.getByRole("button", { name: "Turn Off Encryption" }).click();
-    await expect(dialog).toHaveCount(0);
+    await dialog.getByLabel("The server can open my data").click();
+    await expect(dialog.getByLabel("The server can open my data")).toBeChecked();
+    await closeSettings(page);
     await other.reload();
-    await other.getByRole("button", { name: "I Turned It Off" }).click();
-    await expect(menu(other)).toBeVisible();
-    expect(await cacheCounts(other)).toEqual([0, 0]);
-
-    const second = await turnOn(page);
+    await showProjects(other, projects);
+    const renewed = await makePrivate(page);
+    await closeSettings(page);
+    await page.getByRole("link", { name: "Home", exact: true }).click();
     await createProject(page, "Pond");
-    for (const device of [page, other]) {
-      await unlock(device, second.recovery, ["Rhubarb shed", "Apple orchard", "Pond"]);
-    }
+    await unlock(other, renewed.recovery, [...projects, "Pond"]);
+    await page.goto("/");
+    await showProjects(page, [...projects, "Pond"]);
+    for (const title of [...projects, "Pond"])
+      expect(server.sent.some((body) => body.includes(title))).toBe(false);
   } finally {
-    await other.close();
+    await second.close();
   }
 });
 
 test("an encrypted project keeps its name out of the tab title", async ({ page }) => {
-  const server = await encryption(page);
-  await sealedRecords(page, server);
-  await turnOn(page);
+  await encryption(page);
+  await page.goto("/");
   await createProject(page, "Rhubarb shed");
   await expect(page).toHaveTitle("Milestones");
 });
@@ -612,13 +454,12 @@ async function cursors(page: Page) {
 
 test("reviewing an earlier private copy keeps it until explicit confirmation", async ({ page }) => {
   const server = await encryption(page);
-  const restore = await sealedRecords(page, server);
+  const restore = () => server.restore();
   const notify = await cursors(page);
-  await turnOn(page);
+  await page.goto("/");
   await createProject(page, "Rhubarb shed");
   await page.getByRole("link", { name: "Home", exact: true }).click();
   await notify("1");
-  // IndexedDB also stores one metadata row, which can exist before any records do.
   await expect.poll(async () => (await cacheCounts(page))[1]).toBeGreaterThan(1);
   const previous = await cacheCounts(page);
   restore();
@@ -649,7 +490,7 @@ function cachedRecords(page: Page) {
   return page.evaluate(
     () =>
       new Promise<string[]>((resolve, reject) => {
-        const request = indexedDB.open("milestones-encryption", 1);
+        const request = indexedDB.open("milestones-sealed", 1);
         request.onerror = () => reject(request.error);
         request.onsuccess = () => {
           const db = request.result;
@@ -668,13 +509,11 @@ test("two tabs show restored projects while one reviews the earlier copy", async
 }) => {
   test.setTimeout(120_000);
   const server = await encryption(page);
-  await sealedRecords(page, server);
   const other = await context.newPage();
   await encryption(other, server);
-  await sealedRecords(other, server);
   const refresh = await cursors(page);
   const refreshOther = await cursors(other);
-  const { recovery } = await turnOn(page);
+  await page.goto("/");
   const add = async (title: string) => {
     await createProject(page, title);
     await page.getByRole("link", { name: "Home", exact: true }).click();
@@ -688,7 +527,8 @@ test("two tabs show restored projects while one reviews the earlier copy", async
   await refresh("1");
   await expect.poll(() => cachedRecords(page)).toHaveLength(server.records.size);
   const projects = ["Rhubarb shed", "Apple orchard"];
-  await unlock(other, recovery, [...projects, "Earlier pond"]);
+  await other.goto("/");
+  await showProjects(other, [...projects, "Earlier pond"]);
   const previous = await cachedRecords(other);
   expect(previous).toHaveLength(server.records.size);
 
@@ -710,7 +550,8 @@ test("two tabs show restored projects while one reviews the earlier copy", async
   expect(await cachedRecords(page)).toEqual(previous);
 
   // Reading the current history again in the other tab must leave this review usable.
-  await unlock(other, recovery, projects);
+  await other.reload();
+  await showProjects(other, projects);
   await expect(review(other)).toBeVisible();
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download Earlier ZIP" }).click();
@@ -721,10 +562,9 @@ test("two tabs show restored projects while one reviews the earlier copy", async
 });
 
 test("the encrypted backup preview checks the file size before reading it", async ({ page }) => {
-  const server = await encryption(page);
-  await sealedRecords(page, server);
+  await encryption(page);
   const connecting = page.waitForEvent("worker");
-  await turnOn(page);
+  await page.goto("/");
   const worker = await connecting;
   await worker.evaluate(() => {
     const size = Object.getOwnPropertyDescriptor(Blob.prototype, "size")?.get;
@@ -751,7 +591,7 @@ test("the encrypted backup preview checks the file size before reading it", asyn
   });
   await page.getByLabel("Backup Password").fill("example key");
   await page.getByRole("button", { name: "Preview Backup", exact: true }).click();
-  await expect(page.getByRole("alert")).toHaveText(
+  await expect(page.getByRole("alert").filter({ hasText: "512 MiB" })).toHaveText(
     "A device can handle backups of up to 512 MiB. Select fewer projects or leave out the attachments."
   );
 });
@@ -760,11 +600,10 @@ test("an encrypted account writes and restores its backups on the device", async
   // The flow derives several password keys, including on slow browser workers.
   test.setTimeout(120_000);
   const server = await encryption(page);
-  await sealedRecords(page, server);
   await page.addInitScript(() =>
     Object.defineProperty(window, "showSaveFilePicker", { value: undefined })
   );
-  await turnOn(page);
+  await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const addProject = async (title: string) => {
     await createProject(page, title);
@@ -812,14 +651,14 @@ test("an encrypted account writes and restores its backups on the device", async
   await page.getByLabel("Backup File").setInputFiles(file);
   await page.getByLabel("Backup Password").fill("another key");
   await button("Preview Backup").click();
-  await expect(page.getByRole("alert")).toHaveText(
+  await expect(page.getByRole("alert").filter({ hasText: "password is incorrect" })).toHaveText(
     "The password is incorrect or the encrypted backup is damaged.",
     { timeout: 20_000 }
   );
   await page.getByLabel("Backup Password").fill("example key");
   await button("Preview Backup").click();
   await button("Merge Backup").click();
-  await expect(page.getByRole("alert")).toHaveText(
+  await expect(page.getByRole("alert").filter({ hasText: "overlaps" })).toHaveText(
     "The backup overlaps existing records. No records were imported.",
     { timeout: 20_000 }
   );
