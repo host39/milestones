@@ -70,7 +70,7 @@ async fn force(pool: &DbPool, keys: &Keys, space: Uuid, record: &Value) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn copies_never_take_the_place_of_what_is_mine(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
     let [(owner, own), (viewer, viewer_keys)] =

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::data;
 use crate::encrypted::{Line, PROJECTS, ask, code, create, get, line, me, start, titles, try_ask};
-use crate::resources::sessions_with_storage;
+use crate::resources::raw_sessions_with_storage;
 
 const ALL: BackupChoice = BackupChoice {
     projects: None,
@@ -48,7 +48,7 @@ impl Server for PartialServer {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_partly_saved_deletion_is_reported_and_left_intact(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
     let (first, keys) = start(&line(&router, &user, false), &user).await;
     let project = create(&first, PROJECTS, json!({"title":"Plants"})).await;
     let path = format!("{PROJECTS}/{project}");
@@ -125,7 +125,7 @@ impl Server for StreamEdit {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn the_streamed_edit_route_only_audits_device_archive_operations(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let device = Engine::connect(
         StreamEdit(line(&router, &user, false)),
         me(&user),

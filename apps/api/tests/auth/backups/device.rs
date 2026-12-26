@@ -16,7 +16,7 @@ use crate::backups::merge::independent;
 use crate::backups::replace::rows;
 use crate::backups::{IMAGE, PASSPHRASE};
 use crate::encrypted::{Line, ask, code, create, line, me, start, titles};
-use crate::resources::sessions_with_storage;
+use crate::resources::raw_sessions_with_storage;
 use crate::sealed::tables_with;
 use crate::{data, register};
 
@@ -31,7 +31,8 @@ const GOALS: &str = "/api/v1/goals";
 async fn a_damaged_project_yields_a_merge_only_archive(pool: DbPool) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await?;
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let source = line(&router, &user, false);
     let (engine, keys) = start(&source, &user).await;
     let projects = "/api/v1/projects";
@@ -106,7 +107,7 @@ async fn written(engine: &Engine<Line>) -> Vec<u8> {
 async fn crossed_links_converge_and_restore_on_another_device(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (router, user, admin) = raw_sessions_with_storage(pool, None).await;
     let (first, keys) = start(&line(&router, &user, false), &user).await;
     let projects = "/api/v1/projects";
     let labels = "/api/v1/labels";
@@ -203,7 +204,8 @@ async fn converted_text_crossing_a_new_value_yields_a_merge_only_backup(
     migrate::prepare(&pool, true).await?;
     let temp = tempfile::tempdir()?;
     let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
-    let (router, user, admin) = sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
     let (first, keys) = start(&line(&router, &user, false), &user).await;
     let project = create(&first, "/api/v1/projects", json!({"title":"Beds"})).await;
     let root = format!("/api/v1/projects/{project}");
@@ -355,7 +357,7 @@ async fn converted_text_crossing_a_new_value_yields_a_merge_only_backup(
 async fn retired_option_crosses_task_choices_and_board_limits(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (router, user, admin) = raw_sessions_with_storage(pool, None).await;
     let (first, keys) = start(&line(&router, &user, false), &user).await;
     let projects = "/api/v1/projects";
     let project = create(&first, projects, json!({"title":"Beds"})).await;
@@ -472,7 +474,8 @@ async fn option_retirement_crossing_an_editors_choice_yields_a_merge_only_backup
     migrate::prepare(&pool, true).await?;
     let temp = tempfile::tempdir()?;
     let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
-    let (router, user, admin) = sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let (editor, _) = start(&line(&router, &admin, false), &admin).await;
     let project = create(&owner, "/api/v1/projects", json!({"title":"Beds"})).await;
@@ -692,7 +695,7 @@ async fn option_retirement_crossing_an_editors_choice_yields_a_merge_only_backup
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn projects_stay_when_their_new_goal_was_deleted(pool: DbPool) -> Result<(), BoxError> {
-    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (router, user, admin) = raw_sessions_with_storage(pool, None).await;
     let (first, keys) = start(&line(&router, &user, false), &user).await;
     let projects = "/api/v1/projects";
     let removed = create(&first, GOALS, json!({"title":"Spring"})).await;
@@ -777,7 +780,7 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     let temp = tempfile::tempdir()?;
     let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1024))).await;
+        raw_sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1024))).await;
     let owner = me(&user).id;
     let (first, _) = start(&line(&router, &user, false), &user).await;
     let earlier_history: Uuid = sqlx::query_scalar("SELECT history FROM sealed_spaces WHERE id=$1")
@@ -1020,7 +1023,7 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
 async fn a_move_crossing_labels_keeps_only_account_wide_labels(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (router, user, admin) = raw_sessions_with_storage(pool, None).await;
     let (first, keys) = start(&line(&router, &user, false), &user).await;
     let projects = "/api/v1/projects";
     let labels = "/api/v1/labels";
@@ -1206,7 +1209,8 @@ fn file_path(rows: &Value) -> String {
 async fn device_archives_round_trip_without_server_plaintext(pool: DbPool) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await?;
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let (source, _) = start(&line(&router, &user, false), &user).await;
     let line = line(&router, &admin, false);
     let (engine, keys) = start(&line, &admin).await;
@@ -1275,7 +1279,8 @@ async fn device_archives_round_trip_without_server_plaintext(pool: DbPool) -> Re
 async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await?;
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let (source, _) = start(&line(&router, &user, false), &user).await;
     let line = line(&router, &admin, false);
     let (engine, keys) = start(&line, &admin).await;
@@ -1372,7 +1377,8 @@ async fn interrupted(pool: DbPool, is_answer_lost: bool) -> Result<(), BoxError>
     const MORE: u64 = 1200;
     migrate::prepare(&pool, true).await?;
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let (source, _) = start(&line(&router, &user, false), &user).await;
     let (original, _, _) = archives(&source).await?;
     let (archive, _) = independent(&original, |rows| {

@@ -128,18 +128,14 @@ fn app_with_storage(
         .layer(auth.guard())
         .layer(middleware::from_fn(request_id));
 
-    let app = create_app(AppDependencies {
+    create_app(AppDependencies {
         stream_shutdown: Default::default(),
         config,
-        db: db.clone(),
+        db,
         auth: auth.clone(),
         attachments,
     })
-    .merge(probe);
-    if device::is_selected() {
-        return device::over(db, auth, app);
-    }
-    app
+    .merge(probe)
 }
 
 struct Reply {
@@ -228,7 +224,7 @@ async fn mounts_public_and_guarded_provider_routes() {
         .await
         .expect("fake provider");
     let db = DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool");
-    let router = app(db, &auth);
+    let router = app(db.clone(), &auth);
 
     assert_eq!(read(&router, "/health", None).await.status, StatusCode::OK);
     assert_eq!(
@@ -261,6 +257,8 @@ async fn mounts_public_and_guarded_provider_routes() {
     unauthorized(&read(&router, PROBE, None).await);
 
     guarded_routes(&router, &openapi.body).await;
+    let devices = device::over(db, &auth, router.clone());
+    guarded_device_routes(&devices, &device::openapi()).await;
 
     let started = post(
         &router,
@@ -324,22 +322,25 @@ async fn rejects_malformed_requests(pool: DbPool) {
 }
 
 async fn guarded_routes(router: &Router, openapi: &Value) {
-    assignments::anonymous(router, openapi).await;
-    attachments::anonymous(router, openapi).await;
     backups::anonymous(router, openapi).await;
     changes::anonymous(router, openapi).await;
+    jobs::anonymous(router, openapi).await;
+    providers::anonymous(router, openapi).await;
+    sealed::anonymous(router, openapi).await;
+    stream::anonymous(router, openapi).await;
+}
+
+async fn guarded_device_routes(router: &Router, openapi: &Value) {
+    assignments::anonymous(router, openapi).await;
+    attachments::anonymous(router, openapi).await;
     dependencies::anonymous(router, openapi).await;
     fields::anonymous(router, openapi).await;
     goals::anonymous(router, openapi).await;
-    jobs::anonymous(router, openapi).await;
     labels::anonymous(router, openapi).await;
     links::anonymous(router, openapi).await;
     ordering::anonymous(router, openapi).await;
-    providers::anonymous(router, openapi).await;
     projects::anonymous(router, openapi).await;
-    sealed::anonymous(router, openapi).await;
     search::anonymous(router, openapi).await;
-    stream::anonymous(router, openapi).await;
     tasks::anonymous(router, openapi).await;
     views::anonymous(router, openapi).await;
     subtasks::anonymous(router, openapi).await;

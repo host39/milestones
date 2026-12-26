@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::oneshot;
 
-use crate::resources::sessions_with_config;
+use crate::resources::raw_sessions_with_config;
 use crate::{
     ME, PASSWORD, Reply, config, data, goals, projects, read, request, send, stream, unauthorized,
 };
@@ -437,7 +437,7 @@ async fn vault_creation_waits_for_account_change_capacity(pool: DbPool) {
         .expect("two-connection app pool");
     let mut settings = config();
     settings.web_origin = Some(SITE.parse().expect("browser origin"));
-    let (router, user, admin) = sessions_with_config(pool.clone(), None, settings).await;
+    let (router, user, admin) = raw_sessions_with_config(pool.clone(), None, settings).await;
 
     let pause_body = |builder: Builder| {
         let (reading, arrived) = oneshot::channel();
@@ -594,7 +594,7 @@ async fn denied_home_lists_do_not_identify_an_owner(pool: DbPool) {
 async fn home_pages_identify_the_authenticated_caller(pool: DbPool) {
     let mut config = config();
     config.web_origin = Some(SITE.parse().expect("origin"));
-    let (router, user, admin) = sessions_with_config(pool, None, config).await;
+    let (router, user, admin) = raw_sessions_with_config(pool, None, config).await;
     assert_ne!(user["data"]["user"]["id"], admin["data"]["user"]["id"]);
     for (account, other) in [(&user, &admin), (&admin, &user)] {
         let token = data(account, "token");

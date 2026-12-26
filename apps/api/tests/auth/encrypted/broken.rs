@@ -83,7 +83,7 @@ fn mutations(value: &Value) -> Vec<Value> {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn thousands_of_broken_records_do_not_keep_the_app_from_opening(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
-    let (router, user, root) = sessions_with_storage(pool, Some((files, 1 << 20))).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, Some((files, 1 << 20))).await;
     let (owner, keys) = start(&line(&router, &user, false), &user).await;
     let content = fill(&DeviceFixture {
         device: &owner,
@@ -168,7 +168,8 @@ async fn repair(owner: &Engine<Line>, kind: &str, id: &str, tasks: &str, list: &
 /// write again.
 async fn check_stuck(pool: DbPool, kind: &str, change: impl Fn(&mut Value, &Forger<'_>)) {
     let (_folder, files) = storage(&pool).await;
-    let (router, user, root) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
+    let (router, user, root) =
+        raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
     let (owner, keys) = start(&line(&router, &user, false), &user).await;
     let (_, private) = project(&owner, "Diary", "Secret").await;
     let (beds, tasks) = project(&owner, "Beds", "Dig").await;

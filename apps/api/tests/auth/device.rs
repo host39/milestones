@@ -1,9 +1,5 @@
-//! Runs these tests with encrypted accounts.
-//!
-//! `MILESTONES_PLANNING=device` opens every account as it registers and answers the planning
-//! routes on two unlocked devices of the account, in turn. They only meet through the server, so
-//! nothing may get lost on the way, and the answers must be those of an account without
-//! encryption. People accept each other's keys without comparing them.
+//! Runs planning tests on two unlocked devices for each account. Each device changes through the
+//! real server so the next one has to synchronize. People confirm each other's keys in the harness.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -32,8 +28,9 @@ use tokio::sync::{mpsc, oneshot};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-pub fn is_selected() -> bool {
-    std::env::var("MILESTONES_PLANNING").is_ok_and(|value| value == "device")
+pub fn openapi() -> Value {
+    serde_json::to_value(milestones_planning::router().into_openapi())
+        .expect("planning OpenAPI document")
 }
 
 /// Keys with a recovery key, which is all that an account needs.

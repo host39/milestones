@@ -439,15 +439,13 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
     hidden(&owner, &path).await;
     assert_eq!(owner.get(&collection).await.body["total"], 1);
     assert_eq!(owner.get(&parent).await.headers[ETAG], "\"6\"");
-    if !crate::device::is_selected() {
-        let tombstone: bool =
-            sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM records WHERE id=$1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .expect("task record");
-        assert!(tombstone);
-    }
+    let tombstone: bool =
+        sqlx::query_scalar("SELECT removed FROM sealed_records WHERE id=$1 AND kind='work'")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("task record");
+    assert!(tombstone);
     let removed = owner
         .write("DELETE", &parent, Some("\"6\""), Value::Null)
         .await;

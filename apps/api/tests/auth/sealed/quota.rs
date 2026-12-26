@@ -5,7 +5,7 @@ use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::resources::{failure, sessions_with_config};
+use crate::resources::{failure, raw_sessions_with_config};
 use crate::sealed::{Device, SEALED, done, seal, send_file};
 use crate::{config, request};
 
@@ -14,7 +14,7 @@ use crate::{config, request};
 async fn atomic_restore_refuses_oversized_records_before_saving_any(pool: DbPool) {
     let mut settings = config();
     settings.sealed_owner_max_bytes = 1;
-    let (router, user, _) = sessions_with_config(pool, None, settings).await;
+    let (router, user, _) = raw_sessions_with_config(pool, None, settings).await;
     let device = Device::new(&router, &user).await;
     let before = device.records(&device.account).await;
     let restore = super::restore_body(&device, "Quota").await;
@@ -35,7 +35,7 @@ async fn atomic_restore_refuses_oversized_records_before_saving_any(pool: DbPool
 async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usage(pool: DbPool) {
     let mut settings = config();
     settings.sealed_owner_max_bytes = 1024;
-    let (router, user, _) = sessions_with_config(pool.clone(), None, settings).await;
+    let (router, user, _) = raw_sessions_with_config(pool.clone(), None, settings).await;
     let device = Device::new(&router, &user).await;
     let space = &device.account;
     let id = Uuid::now_v7().to_string();
@@ -125,7 +125,7 @@ async fn sealed_files_reserve_their_announced_size_before_polling_the_body(pool:
     let mut settings = config();
     settings.attachment_owner_max_bytes = Some(8);
     let (router, user, _) =
-        sessions_with_config(pool.clone(), Some((storage, 100)), settings).await;
+        raw_sessions_with_config(pool.clone(), Some((storage, 100)), settings).await;
     let device = Device::new(&router, &user).await;
     let path = device
         .observed(&format!("{SEALED}/spaces/{}/files", device.account))

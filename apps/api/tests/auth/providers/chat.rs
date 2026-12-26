@@ -14,7 +14,7 @@ use tokio::time::timeout;
 use tower::ServiceExt;
 
 use crate::providers::{CHAT, MODEL, SECRET, SETTINGS, configured};
-use crate::resources::{Client, sessions_with_config};
+use crate::resources::{Client, raw_sessions_with_config};
 use crate::{data, request, send, unauthorized};
 
 const OK: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n";
@@ -213,7 +213,7 @@ async fn isolated_prompt_streams_and_cancels_without_replay(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let config = configured(Some(&base));
-    let (router, user, admin) = sessions_with_config(pool, None, config).await;
+    let (router, user, admin) = raw_sessions_with_config(pool, None, config).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -260,7 +260,7 @@ async fn logout_during_prompt_upload_prevents_provider_connection(pool: DbPool) 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let config = configured(Some(&base));
-    let (router, user, _) = sessions_with_config(pool, None, config).await;
+    let (router, user, _) = raw_sessions_with_config(pool, None, config).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -320,7 +320,7 @@ async fn excluded_turn(owner: &Client<'_>, path: &str, consent: Value, listener:
 async fn project_chat_requires_owner_and_consent_and_sends_only_the_summary(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (router, user, admin) = sessions_with_config(pool, None, configured(Some(&base))).await;
+    let (router, user, admin) = raw_sessions_with_config(pool, None, configured(Some(&base))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -448,7 +448,7 @@ async fn project_chat_requires_owner_and_consent_and_sends_only_the_summary(pool
 async fn goal_chat_requires_owner_and_consent_and_sends_only_title_and_counts(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (router, user, admin) = sessions_with_config(pool, None, configured(Some(&base))).await;
+    let (router, user, admin) = raw_sessions_with_config(pool, None, configured(Some(&base))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -572,7 +572,7 @@ async fn goal_chat_requires_owner_and_consent_and_sends_only_title_and_counts(po
 async fn task_chat_requires_consent_and_the_exact_owner_and_ancestors(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (router, user, admin) = sessions_with_config(pool, None, configured(Some(&base))).await;
+    let (router, user, admin) = raw_sessions_with_config(pool, None, configured(Some(&base))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -698,7 +698,7 @@ async fn task_chat_requires_consent_and_the_exact_owner_and_ancestors(pool: DbPo
 async fn view_chat_requires_consent_and_sends_only_saved_view_metadata(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (router, user, admin) = sessions_with_config(pool, None, configured(Some(&base))).await;
+    let (router, user, admin) = raw_sessions_with_config(pool, None, configured(Some(&base))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),

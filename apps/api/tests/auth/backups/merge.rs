@@ -25,7 +25,9 @@ use crate::backups::{
     AUDIT, ENCRYPTION_FIXTURE, IMAGE, PATH, app_link, inspect_fields, project_id, run_export,
     sprints, team_options,
 };
-use crate::resources::{Client, FIRST, hidden, sessions_with_config, sessions_with_storage};
+use crate::resources::{
+    Client, FIRST, hidden, raw_sessions_with_config, raw_sessions_with_storage,
+};
 use crate::sealed::Device;
 use crate::sharing::{account, join};
 use crate::tasks::{SECOND, create_item};
@@ -389,7 +391,7 @@ async fn published_archive_at_the_attachment_limit_restores_each_file(
     let root = tempfile::tempdir()?;
     let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 4096))).await;
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 4096))).await;
     let source = Client {
         router: &router,
         token: data(&user, "token"),
@@ -827,7 +829,7 @@ async fn encrypted_planning_ids_survive_import_attempts_by_other_accounts(
 ) -> Result<(), BoxError> {
     let (folder, storage) = crate::sealed::storage(&pool).await;
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
     let owner = Device::new(&router, &user).await;
     let viewer = Client {
         router: &router,
@@ -902,7 +904,7 @@ async fn transfer_keeps_the_private_graph_and_its_staged_attachment(
 ) -> Result<(), BoxError> {
     let (folder, storage) = crate::sealed::storage(&pool).await;
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
     let source = Client {
         router: &router,
         token: data(&user, "token"),
@@ -963,7 +965,7 @@ async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxErr
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
     let source = Client {
         router: &router,
         token: data(&user, "token"),
@@ -1023,7 +1025,7 @@ async fn a_moved_and_assigned_task_is_restored_with_its_history(
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
     let client = |session| Client {
         router: &router,
         token: data(session, "token"),
@@ -1073,7 +1075,7 @@ async fn merge_preserves_records_relations_history_and_search(
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
     let source = Client {
         router: &router,
         token: data(&user, "token"),
@@ -1361,7 +1363,7 @@ async fn files_follow_only_committed_keys_on_download_export_and_delete(
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -1461,9 +1463,12 @@ async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let mut config = crate::config();
     config.attachment_owner_max_bytes = Some(IMAGE.len() as u64);
-    let (router, _, admin) =
-        crate::resources::sessions_with_config(pool.clone(), Some((storage.clone(), 1024)), config)
-            .await;
+    let (router, _, admin) = crate::resources::raw_sessions_with_config(
+        pool.clone(),
+        Some((storage.clone(), 1024)),
+        config,
+    )
+    .await;
     let owner = Client {
         router: &router,
         token: data(&admin, "token"),
@@ -1548,7 +1553,7 @@ async fn taskies_paired_creation_and_deletion_survive_published_backup_restore(
     config.taskies_task_creates_enabled = true;
     config.taskies_task_deletions_enabled = true;
     let (router, session, _) =
-        sessions_with_config(pool.clone(), Some((storage.clone(), 1024)), config).await;
+        raw_sessions_with_config(pool.clone(), Some((storage.clone(), 1024)), config).await;
     let owner = Client {
         router: &router,
         token: data(&session, "token"),

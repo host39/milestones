@@ -13,7 +13,7 @@ use crate::encrypted::{create, line, start};
 async fn full_history_at_the_row_limit_restores_into_an_empty_store(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, _) = crate::resources::sessions(pool).await;
+    let (router, user, _) = crate::resources::raw_sessions(pool).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let id = create(&owner, "/api/v1/goals", json!({"title":"History"})).await;
     let goal = id.parse::<Uuid>()?;

@@ -23,7 +23,7 @@ async fn codes(engine: &Engine<Line>) -> Vec<&'static str> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_server_that_keeps_a_member_does_not_keep_their_key(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (beds, tasks) = project(&owner, "Beds", "Dig").await;
@@ -64,7 +64,7 @@ async fn a_server_that_keeps_a_member_does_not_keep_their_key(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn leaving_a_goal_is_not_undone_by_an_invented_project_invitation(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
@@ -129,7 +129,7 @@ async fn leaving_a_goal_is_not_undone_by_an_invented_project_invitation(pool: Db
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_server_cannot_remove_a_private_record(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
     let (owner, keys) = start(&line, &user).await;
     let (_, tasks) = project(&owner, "Diary", "Secret").await;
