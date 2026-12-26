@@ -32,14 +32,15 @@ function fieldCell(page: Page, taskId: string, fieldId: string) {
     .locator(`[data-view-field="${fieldId}"]`);
 }
 
+function projection(page: Page, viewId: string, timeout = 15000) {
+  return page.waitForRequest(
+    (request) => new URL(request.url()).pathname === `${viewsPath}/${viewId}/field-values`,
+    { timeout }
+  );
+}
+
 async function openProjection(page: Page, url: string, viewId: string, timeout = 15000) {
-  await Promise.all([
-    page.waitForRequest(
-      (request) => new URL(request.url()).pathname === `${viewsPath}/${viewId}/field-values`,
-      { timeout }
-    ),
-    page.goto(url),
-  ]);
+  await Promise.all([projection(page, viewId, timeout), page.goto(url)]);
 }
 
 async function fixture(page: Page, layout: "table" | "board" = "table", custom = false) {
@@ -571,7 +572,7 @@ test("saves Table column visibility and order with aligned widths and grouping",
     tableColumnWidths: { priority: 146, [team.id]: 210 },
   };
   const headings = page.locator(".project-table .dashboard-labels > span");
-  await page.goto(url);
+  await openProjection(page, url, state.view.id);
   await expect(headings).toHaveText(["Task", "Priority", "Status", "Due", "Team", "Notes"]);
   const dialog = await editor(page);
   const fields = dialog.getByRole("group", { name: "Visible Fields" });
@@ -604,7 +605,7 @@ test("saves Table column visibility and order with aligned widths and grouping",
   await expect(headings.first()).toHaveCSS("width", "210px");
   await expect(page.getByLabel("Group Rows By")).toHaveValue("status");
 
-  await page.reload();
+  await Promise.all([projection(page, state.view.id), page.reload()]);
   await expect(headings).toHaveText(["Team", "Task", "Status", "Due"]);
   await editor(page);
   await checkbox("Priority").press("Space");
