@@ -220,6 +220,14 @@ test("a private account shows nothing on another browser until unlocked", async 
     await expect(other.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible({
       timeout: 15000,
     });
+    const wrong = "not the right passphrase";
+    await other.getByLabel("Passphrase").fill(wrong);
+    await other.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(other.getByRole("alert")).toHaveText(
+      "That didn’t unlock your data. Check it and try again.",
+      { timeout: 20_000 }
+    );
+    expect(server.sent.some((body) => body.includes(wrong))).toBe(false);
     await other.getByRole("button", { name: "Use Your Recovery Key" }).click();
     const typo = (recovery.startsWith("2") ? "3" : "2") + recovery.slice(1);
     await other.getByLabel("Recovery Key", { exact: true }).fill(typo);
@@ -253,21 +261,28 @@ test("an earlier server slot cannot reopen a browser that saw private access", a
   expect(planning).toEqual([]);
 });
 
-for (const mode of ["missing", "replaced", "started over"] as const) {
-  test(`a private browser refuses a ${mode} vault until the account is verified`, async ({
-    page,
-  }) => {
+for (const mode of [
+  "the same account",
+  "a new account ID",
+  "the typed name",
+  "starting over",
+] as const) {
+  test(`a missing private vault blocks automatic setup for ${mode}`, async ({ page }) => {
     const server = await encryption(page);
-    if (mode === "replaced")
+    if (mode === "the typed name")
       await page.addInitScript(() => localStorage.setItem("milestones.vault.sign-in", "morgan"));
     await makePrivate(page);
-    const vault = server.loseVault(mode === "started over");
-    if (mode === "replaced") {
-      const changed = { ...user, id: "01994860-38b2-7123-8316-78234be12299", username: "changed" };
+    const vault = server.loseVault(mode === "starting over");
+    if (mode === "a new account ID" || mode === "the typed name") {
+      const changed = {
+        ...user,
+        id: "01994860-38b2-7123-8316-78234be12299",
+        username: mode === "the typed name" ? "changed" : user.username,
+      };
       await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: changed } }));
     }
     await page.reload();
-    if (mode === "started over") {
+    if (mode === "starting over") {
       await expect(page.getByRole("heading", { name: "This Account Started Over" })).toBeVisible({
         timeout: 15000,
       });
