@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::encrypted::{ask, create, line, start};
-use crate::resources::sessions_with_config;
+use crate::resources::raw_sessions_with_config;
 use crate::sealed::Device;
 use crate::{Reply, config, data, request, send};
 
@@ -45,7 +45,7 @@ async fn taskies_edits_use_the_owner_vault_and_exact_sequences(pool: DbPool) {
         taskies_task_deletions_enabled: true,
         ..config()
     };
-    let (router, session, private) = sessions_with_config(pool.clone(), None, config).await;
+    let (router, session, private) = raw_sessions_with_config(pool.clone(), None, config).await;
     let (device, _) = start(&line(&router, &session, false), &session).await;
     let project = create(&device, "/api/v1/projects", json!({"title":"School"})).await;
     let paired = json!({"pairedCreate":{

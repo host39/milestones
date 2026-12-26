@@ -135,9 +135,9 @@ fn file_provider_is_opt_in() {
 async fn saved_assistant_replies_are_private_bounded_and_clearable(
     pool: milestones_database::DbPool,
 ) {
-    use crate::resources::sessions_with_config;
+    use crate::resources::raw_sessions_with_config;
 
-    let (router, member, admin) = sessions_with_config(pool, None, configured(None)).await;
+    let (router, member, admin) = raw_sessions_with_config(pool, None, configured(None)).await;
     let owner = Client {
         router: &router,
         token: crate::data(&member, "token"),

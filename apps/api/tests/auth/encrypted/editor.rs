@@ -50,7 +50,7 @@ impl Forger<'_> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_editor_changes_the_work_and_not_what_the_project_is(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let owner_line = line(&router, &user, false);
     let (owner, keys) = start(&owner_line, &user).await;
     let title = json!({"title":"Beds"});

@@ -17,7 +17,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::encrypted::{ask, create, line, me, titles};
-use crate::resources::{Client, sessions, sessions_with_storage};
+use crate::resources::{Client, raw_sessions, raw_sessions_with_storage};
 use crate::sealed::{Device, files as stored, open, seal, seal_file, storage};
 use crate::sharing::account;
 use crate::{PASSWORD, data, login, unauthorized};
@@ -108,7 +108,7 @@ async fn hold_edits(
 async fn signing_out_while_a_sealed_write_waits_for_the_session_cancels_the_write(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, _) = sessions(pool.clone()).await;
+    let (router, user, _) = raw_sessions(pool.clone()).await;
     let device = Device::new(&router, &user).await;
     let owner = device.account.parse::<Uuid>()?;
     let mut blocker = pool.begin().await?;
@@ -157,7 +157,7 @@ async fn signing_out_while_a_sealed_write_waits_for_the_session_cancels_the_writ
 async fn access_must_still_hold_when_the_body_arrives(pool: DbPool) -> Result<(), BoxError> {
     let (root, storage) = storage(&pool).await;
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
+        raw_sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (stop, stopped) = oneshot::channel();
@@ -354,7 +354,7 @@ async fn prepared_edit(
 async fn large_sealed_bodies_need_a_session_when_they_end(pool: DbPool) -> Result<(), BoxError> {
     let (folder, storage) = storage(&pool).await;
     let files = Some((storage, 1 << 24));
-    let (router, user, _) = sessions_with_storage(pool.clone(), files).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), files).await;
     let owner = Device::new(&router, &user).await;
     let space = account(&user);
     let file = owner

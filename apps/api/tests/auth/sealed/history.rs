@@ -6,7 +6,7 @@ use super::*;
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn file_staging_requires_the_current_private_history(pool: DbPool) {
     let (folder, storage) = storage(&pool).await;
-    let (router, user, _) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
     let owner = Device::new(&router, &user).await;
     let path = format!("{SEALED}/spaces/{}/files", owner.account);
     let observed = owner.observed(&path).await;
@@ -40,7 +40,7 @@ async fn file_staging_requires_the_current_private_history(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn stale_membership_actions_leave_the_restored_invitation_untouched(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
+    let (router, user, root) = raw_sessions(pool.clone()).await;
     let mut owner = Device::new(&router, &user).await;
     let recipient = Device::new(&router, &root).await;
     let space = new_id(&mut OsRandom);
