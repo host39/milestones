@@ -288,6 +288,21 @@ function Manage({
         </label>
       </fieldset>
       {alert}
+      {server && vault.slots.some(({ kind, stale }) => kind === "server" && stale) && (
+        <button
+          type="button"
+          className="control"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              await call("restoreServerKey");
+              await reload();
+            })
+          }
+        >
+          Restore Server Access
+        </button>
+      )}
       {!server && (
         <>
           <p>Ways to unlock your data</p>

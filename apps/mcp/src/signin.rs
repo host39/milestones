@@ -30,7 +30,11 @@ pub async fn sign_in(
     password: &str,
     device: Option<&str>,
 ) -> Result<SignedIn> {
-    let wrong = |_| Error::refused("Wrong username or password.");
+    let wrong = |_| {
+        Error::refused(
+            "Check the username and password. If this is a new device, try a device you have signed in on, reset your password by mail, or ask your administrator.",
+        )
+    };
     let (login, request) = Login::start(password).map_err(wrong)?;
     let body = json!({
         "username": username,

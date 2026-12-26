@@ -127,7 +127,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `packages/logger` | `milestones-logger` | tracing subscriber (readable locally, JSON elsewhere) |
 | `packages/backup` | `milestones-backup` | The backup archive: writing, checking and reading it, on the server and on a device |
 | `packages/planning` | `milestones-planning` | Planning routes over the core services, for the server and for a device with an encrypted account ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
-| `packages/client` | `milestones-client` | An unlocked encrypted account: keys, synchronization, sharing, files, and turning encryption on and off ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
+| `packages/client` | `milestones-client` | An unlocked encrypted account: keys, synchronization, sharing, files, and vault access settings ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
 | `packages/device` | `milestones-device` | The records of an unlocked encrypted account in memory, behind the same ports as the database ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
 | `packages/wasm` | `milestones-wasm` + `@milestones/wasm` | `packages/client` as WebAssembly, for the web app. `make wasm` builds it |
 | `packages/tools` | `milestones-tools` | MCP protocol, tools, resources and prompts on core services |

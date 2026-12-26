@@ -26,6 +26,7 @@ pub mod spaces;
 mod status_updates;
 mod store;
 mod table;
+mod taskies;
 mod undo;
 mod upkeep;
 mod views;
@@ -47,6 +48,8 @@ use crate::outside::{NoTaskies, ServerRemoves};
 pub use crate::store::{Change, Store};
 
 /// The services behind the planning routes, over the records of `store`.
+pub use taskies::TaskiesScope;
+
 pub fn planning(store: &Store, people: People) -> Planning {
     let store = Arc::new(store.clone());
     let goals = Arc::new(GoalService::new(store.clone()));

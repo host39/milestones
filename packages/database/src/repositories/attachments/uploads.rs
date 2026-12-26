@@ -34,8 +34,7 @@ const USED: &str = "SELECT (
         COALESCE((SELECT SUM(a.byte_size) FROM attachments a
             JOIN records r USING(owner_id, id, kind)
             WHERE a.owner_id=$1 AND r.deleted_at IS NULL), 0)
-      ELSE COALESCE((SELECT SUM(byte_size) FROM sealed_files
-            WHERE owner_id=$1 AND plain=($2='plain')), 0)
+      ELSE COALESCE((SELECT SUM(byte_size) FROM sealed_files WHERE owner_id=$1), 0)
       END
 )::bigint";
 

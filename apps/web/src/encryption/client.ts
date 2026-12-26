@@ -57,7 +57,7 @@ export function isUnlocked(account: string) {
 /** Whether the path is about the account's records, which only a device can answer. */
 function isPlanning(path: string) {
   const route = path.split("?")[0];
-  return route.startsWith("/v1/") && !serverPaths.includes(route);
+  return route.startsWith("/v1/") && !route.startsWith("/v1/mcp/") && !serverPaths.includes(route);
 }
 
 /** Keeps what the page still sends from the server, which could read it. */
@@ -291,6 +291,12 @@ export async function unlock(
   unlocked = account;
   answerWith(deviceOf(account.id));
   return true;
+}
+
+export async function startOver(account: Account, kid: string) {
+  await call("startOver", account, nameOf(account), kid);
+  await dropKept(account.id);
+  lock();
 }
 
 export async function replaceKey(ways: Way[]) {

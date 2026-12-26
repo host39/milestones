@@ -5,26 +5,24 @@ use milestones_core::BoxError;
 use milestones_core::domains::jobs::{Job, JobFailure};
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgAuditRepository, PgFieldRepository, PgJobRepository, PgMcpRepository,
-    PgNotificationRepository, PgProjectRepository, PgVaultCleanup,
+    PgAuditRepository, PgJobRepository, PgMcpRepository, PgVaultCleanup,
 };
 use rsauth::{AuthService, RsAuth};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
-use crate::LocalAttachments;
+use crate::hosted::{Write, hosted_fault};
+use crate::{AppState, LocalAttachments};
 
 pub struct Runner(JoinHandle<()>);
 
 struct Maintenance {
     audit: PgAuditRepository,
-    fields: PgFieldRepository,
     mcp: PgMcpRepository,
-    notifications: PgNotificationRepository,
-    projects: PgProjectRepository,
     vault: PgVaultCleanup,
     storage: Option<Arc<LocalAttachments>>,
+    app: Option<AppState>,
     audit_retention_days: u16,
 }
 
@@ -34,16 +32,40 @@ impl Runner {
         auth: &RsAuth,
         storage: Option<Arc<LocalAttachments>>,
         audit_retention_days: u16,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        Self::start_inner(db, auth, storage, None, audit_retention_days, shutdown)
+    }
+
+    pub(crate) fn start_hosted(
+        app: AppState,
+        auth: &RsAuth,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        Self::start_inner(
+            app.db.clone(),
+            auth,
+            app.attachments.clone(),
+            Some(app.clone()),
+            app.config.audit_retention_days,
+            shutdown,
+        )
+    }
+
+    fn start_inner(
+        db: DbPool,
+        auth: &RsAuth,
+        storage: Option<Arc<LocalAttachments>>,
+        app: Option<AppState>,
+        audit_retention_days: u16,
         mut shutdown: watch::Receiver<bool>,
     ) -> Self {
         let maintenance = Maintenance {
             audit: PgAuditRepository::new(db.clone()),
-            fields: PgFieldRepository::new(db.clone()),
             mcp: PgMcpRepository::new(db.clone(), crate::operator_sealer(auth)),
-            notifications: PgNotificationRepository::new(db.clone()),
-            projects: PgProjectRepository::new(db.clone()),
             vault: PgVaultCleanup(db.clone()),
             storage,
+            app,
             audit_retention_days,
         };
         let jobs = PgJobRepository::new(db);
@@ -83,8 +105,7 @@ async fn poll(jobs: PgJobRepository, auth: Arc<AuthService>, maintenance: Mainte
     tokio::join!(
         worker(Job::PurgeAuth),
         worker(Job::PurgeAudit),
-        worker(Job::GenerateIterations),
-        worker(Job::CaptureProjectProgress),
+        worker(Job::MaintainPlanning),
         worker(Job::VaultCleanup),
     );
 }
@@ -101,17 +122,10 @@ async fn run(
     };
     let handler = async {
         match job {
-            Job::GenerateIterations => maintenance
-                .fields
-                .generate_iterations()
-                .await
-                .map(|_| ())
-                .map_err(|_| JobFailure::Handler),
-            Job::CaptureProjectProgress => maintenance
-                .projects
-                .capture_progress()
-                .await
-                .map_err(|_| JobFailure::Handler),
+            Job::MaintainPlanning => maintain_planning(maintenance).await.map_err(|error| {
+                tracing::warn!(%error, "api.planning.maintain.failed");
+                JobFailure::Handler
+            }),
             Job::VaultCleanup => clean_vaults(maintenance, auth).await.map_err(|error| {
                 tracing::warn!(%error, "api.vault.cleanup.failed");
                 JobFailure::Handler
@@ -119,7 +133,6 @@ async fn run(
             Job::PurgeAudit => tokio::try_join!(
                 maintenance.audit.purge(maintenance.audit_retention_days),
                 maintenance.mcp.purge(maintenance.audit_retention_days),
-                maintenance.notifications.purge(),
             )
             .map(|_| ())
             .map_err(|_| JobFailure::Handler),
@@ -142,6 +155,36 @@ async fn run(
     }
     if !claim.finish(result).await? {
         tracing::warn!(job = job.name(), "api.jobs.claim.stale");
+    }
+    Ok(())
+}
+
+async fn maintain_planning(maintenance: &Maintenance) -> Result<(), BoxError> {
+    let Some(app) = &maintenance.app else {
+        return Ok(());
+    };
+    for id in app.encryption.due_accounts().await? {
+        if !app.encryption.server_can_open(id).await? {
+            app.encryption.schedule_next(id, true).await?;
+            continue;
+        }
+        let result = app
+            .hosted
+            .run(
+                app.clone(),
+                id,
+                "milestones.planning.upkeep",
+                Write::Maintenance,
+                async move |engine| match engine.maintain().await {
+                    Ok(()) => Ok(()),
+                    Err(fault) => Err(hosted_fault(fault).await),
+                },
+            )
+            .await;
+        if result.is_err() {
+            tracing::warn!(user_id = %id, "api.planning.account-upkeep.failed");
+        }
+        app.encryption.schedule_next(id, result.is_ok()).await?;
     }
     Ok(())
 }
@@ -196,8 +239,7 @@ mod tests {
         let expected = [
             Job::PurgeAudit.name(),
             Job::PurgeAuth.name(),
-            Job::GenerateIterations.name(),
-            Job::CaptureProjectProgress.name(),
+            Job::MaintainPlanning.name(),
             Job::VaultCleanup.name(),
         ];
         timeout(Duration::from_secs(5), async {
@@ -221,7 +263,6 @@ mod tests {
         timeout(Duration::from_secs(1), &mut runner.0).await??;
         assert!(jobs.claim(Job::PurgeAuth).await?.is_none());
         assert!(jobs.claim(Job::PurgeAudit).await?.is_none());
-        assert!(jobs.claim(Job::CaptureProjectProgress).await?.is_none());
         Ok(())
     }
 

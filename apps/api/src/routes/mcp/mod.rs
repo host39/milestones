@@ -211,6 +211,7 @@ impl Connection for ConnectionOf<'_> {
 async fn call(
     state: AppState,
     caller: TokenCaller,
+    headers: HeaderMap,
     request: milestones_tools::rpc::Request,
 ) -> Value {
     if !request.needs_records() {
@@ -224,7 +225,13 @@ async fn call(
         Err(error) => return RpcError::internal(error).response(&id),
     };
     let write = if caller.writable {
-        Write::Mcp(caller.token_id)
+        match state
+            .hosted
+            .mcp_write(caller.token_id, caller.user_id, headers)
+        {
+            Ok(write) => write,
+            Err(_) => return RpcError::failed("Sign in again.").response(&id),
+        }
     } else {
         Write::ReadOnly
     };
@@ -295,6 +302,7 @@ async fn call(
 async fn receive(
     State(state): State<AppState>,
     caller: TokenCaller,
+    headers: HeaderMap,
     request: Result<Json<Value>, JsonRejection>,
 ) -> Response {
     match state
@@ -321,7 +329,9 @@ async fn receive(
         Err(error) => return error.into_response(),
     };
     match message {
-        Ok(Message::Request(request)) => Json(call(state, caller, request).await).into_response(),
+        Ok(Message::Request(request)) => {
+            Json(call(state, caller, headers, request).await).into_response()
+        }
         // Streamable HTTP acknowledges these without a body.
         Ok(Message::Notification) => StatusCode::ACCEPTED.into_response(),
         Err(error) => (StatusCode::BAD_REQUEST, Json(error.response(&Value::Null))).into_response(),

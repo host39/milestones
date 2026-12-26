@@ -181,8 +181,16 @@ impl<T: Terminal> Commands<T> {
             Some(username) => username,
             None => self.terminal.ask("Username")?,
         };
-        let password = self.terminal.secret("Password")?;
         let username = username.trim().to_owned();
+        // Another account in this place would make this computer forget what it knows.
+        if let Some(known) = &known
+            && !known.is_for(http.base(), &username)
+        {
+            return Err(Error::refused(
+                "This profile belongs to another encrypted account. Use --profile NAME for this one.",
+            ));
+        }
+        let password = self.terminal.secret("Password")?;
         let device = self.location.device(&http.origin(), &username);
         let signed = signin::sign_in(&http, &username, &password, device.as_deref()).await?;
         if let Some(device) = &signed.device
@@ -192,14 +200,6 @@ impl<T: Terminal> Commands<T> {
         }
         let http = http.with_token(&signed.token);
 
-        // Another account in this place would make this computer forget what it knows.
-        if let Some(known) = &known
-            && !known.is_for(http.base(), &username)
-        {
-            return Err(Error::refused(
-                "This profile belongs to another encrypted account. Use --profile NAME for this one.",
-            ));
-        }
         let mut profile = Profile {
             server: http.base().to_owned(),
             username,
@@ -218,6 +218,11 @@ impl<T: Terminal> Commands<T> {
             self.end_login_session(&http).await;
         }
         opened?;
+        if let Some(previous) = known.as_ref().and_then(|known| known.token.as_deref())
+            && previous != signed.token.as_str()
+        {
+            self.end_login_session(&http.with_token(previous)).await;
+        }
         self.terminal
             .say("Signed in. Add this to your AI client:\n");
         let config = self.config();

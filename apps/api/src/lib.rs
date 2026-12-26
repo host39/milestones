@@ -26,7 +26,7 @@ use axum::{Extension, Router};
 use milestones_core::domains::mcp::McpService;
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgAuditRepository, PgChangeRepository, PgJobRepository, PgMcpRepository, PgTaskiesPull,
+    PgAuditRepository, PgChangeRepository, PgJobRepository, PgMcpRepository,
 };
 use milestones_middleware::{
     BrowserAuth, Connections, CorsOptions, People, browser_only_forward, browser_session,
@@ -61,6 +61,10 @@ pub(crate) fn operator_sealer(auth: &RsAuth) -> rsauth::Sealer {
 }
 
 pub fn create_app(dependencies: AppDependencies) -> Router {
+    assemble_app(dependencies).0
+}
+
+pub(crate) fn assemble_app(dependencies: AppDependencies) -> (Router, AppState) {
     let AppDependencies {
         stream_shutdown,
         config,
@@ -96,7 +100,6 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         mcp,
         changes: Arc::new(PgChangeRepository::new(db.clone())),
         people: People::new(auth.service().clone()),
-        taskies: Arc::new(PgTaskiesPull::new(db.clone())),
         db,
     };
 
@@ -119,7 +122,11 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
     let router = router
         .method_not_allowed_fallback(method_not_allowed)
-        .layer(from_fn_with_state(account::service(&auth), account::guard));
+        .layer(from_fn_with_state(account::service(&auth), account::guard))
+        .layer(from_fn_with_state(
+            (Arc::clone(&encryption), Arc::clone(auth.service())),
+            sealed::guard_provider_writes,
+        ));
 
     // Share the provider, rate limits and guarded handlers. Only native routes use CORS.
     let web = state.config.web_origin.clone().map(|origin| {
@@ -157,9 +164,11 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         app = app.merge(logged(mcp));
     }
     let trusted_proxies: Arc<[IpRange]> = auth.config().trusted_proxies().into();
-    app.with_state(state)
+    let app = app
+        .with_state(state.clone())
         .layer(from_fn_with_state(trusted_proxies, warn_untrusted_proxy))
-        .layer(from_fn(security_headers))
+        .layer(from_fn(security_headers));
+    (app, state)
 }
 
 async fn warn_untrusted_proxy(

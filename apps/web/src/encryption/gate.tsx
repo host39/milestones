@@ -6,8 +6,10 @@ import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import {
   type Account,
   EncryptionError,
+  forgetSeen,
   isUnlocked,
   readVault,
+  startOver,
   unlock,
   type Vault,
   whenSaving,
@@ -26,6 +28,7 @@ type State =
   | { kind: "asking" }
   | { kind: "locked"; vault: Vault }
   | { kind: "older"; vault: Vault }
+  | { kind: "startedOver" }
   | { kind: "failed"; message: string };
 
 type Props = {
@@ -67,6 +70,8 @@ async function ask(account: Account): Promise<State> {
     }
     return { kind: "locked", vault };
   } catch (error) {
+    if (error instanceof EncryptionError && error.code === "ENCRYPTION_STARTED_OVER")
+      return { kind: "startedOver" };
     return { kind: "failed", message: explain(error) };
   }
 }
@@ -77,6 +82,7 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
   const [state, setState] = useState<State>(() => ({ kind: isUnlocked(id) ? "open" : "asking" }));
   const [round, setRound] = useState(0);
   const [sessions, showSessions] = useState(false);
+  const [starting, setStarting] = useState(false);
   const again = useCallback(() => {
     setState({ kind: "asking" });
     setRound((round) => round + 1);
@@ -116,8 +122,44 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
           Milestones
         </div>
         {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
-        {state.kind === "locked" && (
-          <Unlock account={account} vault={state.vault} opened={() => setState({ kind: "open" })} />
+        {state.kind === "locked" &&
+          (starting ? (
+            <ConfirmStartOver
+              title="Start Over"
+              action="Delete Data and Start Over"
+              end={() => setStarting(false)}
+              confirm={async () => {
+                await startOver(account, state.vault.kid);
+                setStarting(false);
+                again();
+              }}
+            >
+              <p>
+                This deletes the account’s planning records and ends its outgoing shares on this
+                server. Keep a backup before you start over.
+              </p>
+            </ConfirmStartOver>
+          ) : (
+            <Unlock
+              account={account}
+              vault={state.vault}
+              opened={() => setState({ kind: "open" })}
+            />
+          ))}
+        {state.kind === "startedOver" && (
+          <ConfirmStartOver
+            title="This Account Started Over"
+            action="Open the New Vault"
+            confirm={async () => {
+              await forgetSeen(account);
+              again();
+            }}
+          >
+            <p>
+              Continue if you started over on another device. This browser can then open the new
+              vault.
+            </p>
+          </ConfirmStartOver>
         )}
         {state.kind === "older" && (
           <>
@@ -152,8 +194,11 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
             </button>
           </>
         )}
-        {state.kind === "locked" && (
+        {state.kind === "locked" && !starting && (
           <>
+            <button type="button" className="text-button" onClick={() => setStarting(true)}>
+              Start Over
+            </button>
             <button type="button" className="control" onClick={() => showSessions(true)}>
               Active Sessions
             </button>
@@ -269,6 +314,49 @@ export function UnlockForm({
           ))}
       </fieldset>
     </form>
+  );
+}
+
+function ConfirmStartOver({
+  title,
+  action,
+  confirm,
+  end,
+  children,
+}: {
+  title: string;
+  action: string;
+  confirm: () => Promise<void>;
+  end?: () => void;
+  children: ReactNode;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  return (
+    <>
+      <PageTitle page={title} />
+      <h1>{title}</h1>
+      {children}
+      {failure && <p role="alert">{failure}</p>}
+      <button
+        className="control"
+        type="button"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void confirm()
+            .catch((error: unknown) => setFailure(explain(error)))
+            .finally(() => setBusy(false));
+        }}
+      >
+        {action}
+      </button>
+      {end && (
+        <button className="text-button" type="button" disabled={busy} onClick={end}>
+          Cancel
+        </button>
+      )}
+    </>
   );
 }
 

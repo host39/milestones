@@ -181,8 +181,24 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         state.reseal(&self.api(), &self.store).await?;
-        let upkeep = self.commit_in(&mut state, Upload::Action, async |state| {
-            // Daily upkeep writes project records. Recheck paused projects on every retry.
+        let upkeep = self.upkeep(&mut state).await;
+        match upkeep {
+            Err(fault) if fault.is_refusal() => {
+                tracing::warn!(code = fault.code(), "client.upkeep.refused");
+                self.update(&mut state).await
+            }
+            result => result.map(drop),
+        }
+    }
+
+    /// Runs scheduled iterations and progress sampling through the same encrypted write path.
+    pub async fn maintain(&self) -> Result<(), Fault> {
+        let mut state = self.lock().await;
+        self.upkeep(&mut state).await
+    }
+
+    async fn upkeep(&self, state: &mut State) -> Result<(), Fault> {
+        self.commit_in(state, Upload::Action, async |state| {
             let paused = state
                 .spaces
                 .values()
@@ -194,14 +210,9 @@ impl<S: Server> Engine<S> {
             Ok(self
                 .store
                 .catch_up(self.account, Timestamp::now(), &paused)?)
-        });
-        match upkeep.await {
-            Err(fault) if fault.is_refusal() => {
-                tracing::warn!(code = fault.code(), "client.upkeep.refused");
-                self.update(&mut state).await
-            }
-            result => result.map(drop),
-        }
+        })
+        .await
+        .map(drop)
     }
 
     /// Reads what other devices and people changed.
@@ -338,6 +349,17 @@ impl<S: Server> Engine<S> {
     /// [`Engine::change`].
     pub fn services(&self) -> &Planning {
         &self.services
+    }
+
+    /// Projects a linked-app view from the same authorized planning snapshot.
+    pub fn taskies_page(
+        &self,
+        scope: milestones_device::TaskiesScope,
+        after: i64,
+        positions: &[(String, Uuid, i64)],
+    ) -> milestones_core::DomainResult<milestones_core::domains::taskies::PullPage> {
+        self.store
+            .taskies_page(self.account, scope, after, positions)
     }
 
     /// The account's own projects that assistants may read, ordered by ID.

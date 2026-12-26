@@ -51,7 +51,7 @@ export type Slot = {
   /** The sign-in password changed since. */
   stale?: boolean;
 };
-export type Vault = { epoch: number; slots: Slot[] };
+export type Vault = { kid: string; epoch: number; slots: Slot[] };
 
 /** `credential.toJSON()` with the PRF result in base64url. */
 export type Credential = {
@@ -182,6 +182,10 @@ export class Device {
         reviewRestore
       )
     );
+  }
+
+  static startOver(host: Host, kid: string) {
+    return Engine.startOver(host, kid);
   }
 
   keys() {

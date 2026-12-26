@@ -449,6 +449,7 @@ async fn save(
         .collect::<DomainResult<Vec<_>>>()?;
     let encryption = &state.encryption;
     let spaces = encryption.service.check(caller.user_id, &changes).await?;
+    let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
     encryption.admit(caller.user_id, &spaces, &changes).await?;
     encryption
         .service

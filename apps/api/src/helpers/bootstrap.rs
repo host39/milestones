@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use crate::config::AppConfig;
 use crate::helpers::jobs::Runner;
 use crate::helpers::serve::Limits;
-use crate::{AppDependencies, LocalAttachments, create_app};
+use crate::{AppDependencies, AppState, LocalAttachments, assemble_app};
 
 pub struct ApiContext {
     pub stream_shutdown: watch::Sender<bool>,
@@ -24,6 +24,7 @@ pub struct ApiContext {
     pub db: DbPool,
     pub oidc_issuer: Option<String>,
     auth: RsAuth,
+    state: AppState,
     attachments: Option<Arc<LocalAttachments>>,
 }
 
@@ -64,7 +65,7 @@ impl ApiContext {
                 Some(Arc::new(storage))
             }
         };
-        let app = create_app(AppDependencies {
+        let (app, state) = assemble_app(AppDependencies {
             stream_shutdown: stream_shutdown.clone(),
             attachments: attachments.clone(),
             config: config.clone(),
@@ -77,6 +78,7 @@ impl ApiContext {
             attachments,
             config,
             app,
+            state,
             db,
             auth,
             oidc_issuer,
@@ -91,11 +93,9 @@ impl ApiContext {
     }
 
     pub fn start_jobs(&self) -> Runner {
-        Runner::start(
-            self.db.clone(),
+        Runner::start_hosted(
+            self.state.clone(),
             &self.auth,
-            self.attachments.clone(),
-            self.config.audit_retention_days,
             self.stream_shutdown.subscribe(),
         )
     }

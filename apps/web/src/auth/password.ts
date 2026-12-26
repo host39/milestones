@@ -15,7 +15,7 @@ import { AuthError, enroll, request, sessionBody } from "@web/auth/api";
 import { deviceToken, keepDevice } from "@web/auth/device";
 import { messages } from "@web/auth/messages";
 import type { Command, Reply } from "@web/auth/worker";
-import { rememberName } from "@web/encryption/client";
+import { call, rememberName } from "@web/encryption/client";
 
 type Registration = { displayName: string; setupToken?: string };
 
@@ -238,6 +238,10 @@ function browserPassword(owner: string): PasswordTransport {
       if (!response.ok) throw await readError(response);
       if (response.status !== 200) throw new Error("Unexpected password change response");
     },
+    async updateSlot(exportKey) {
+      const slot = (await call("vault")).slots.find(({ kind }) => kind === "password");
+      if (slot) await call("addWay", { kind: "password", label: slot.label, exportKey }, slot.id);
+    },
   };
 }
 
@@ -282,7 +286,7 @@ export async function changePassword(
         await transport.updateSlot(key);
       } catch {
         throw new ApiError(
-          "Password changed. Your phone couldn’t update its password unlock method.",
+          "Password changed. This device couldn’t update the password unlock method.",
           409,
           "PASSWORD_SLOT_REFRESH_FAILED"
         );

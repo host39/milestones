@@ -1,107 +1,38 @@
-# End-to-End Encryption
+# Data Encryption
 
-An account can choose that the server stores nothing it can read. It is off by default and covers the whole account. The operator offers it with [`AUTH_VAULT`](./env.md). [ADR-006](./adr/006-end-to-end-encryption.md) explains the design.
+Milestones encrypts every account’s planning records and files. **Settings → Encryption** lets you choose who can open them. [ADR-006](./adr/006-end-to-end-encryption.md) describes the design.
 
-## Turn It On
+## Who Can Open My Data
 
-1. Sign in, open **Settings**, then **Encryption**. Creating a key needs a recent sign-in.
-2. Choose your sign-in password or a separate passphrase. With the password, signing in also unlocks your data.
-3. Save the recovery key. It is shown once.
+- **The server can open my data** is the default. Signing in creates or opens the vault automatically. The server holds a copy of the account key, so another device can sign in and open your data without a separate secret. A password reset keeps access to the data while the server still has its copy.
+- **Only my devices can open it** gives the key to your devices. To choose it, save a recovery key and another way to unlock. The device replaces the account and sharing keys and renews the groups you manage. Give other devices one of your unlock methods. People who share your work may need to verify your updated sharing identity.
 
-**Losing every way to unlock loses the data.** Neither the operator nor Milestones can recover it. The same page adds passphrases and security keys, replaces the key and turns encryption off again. If it is interrupted, open it again to finish.
+When only your devices can open the account, losing every way to unlock it can make the data unrecoverable. Save the recovery key somewhere you can access independently of your Milestones devices. The password slot becomes stale after some password resets. Unlock with a different method and replace the stale slot in Settings.
 
-Resetting a forgotten sign-in password does not unlock the data. Unlock with another way, then add the new password.
+To give the server access again, open the account on a trusted device and choose **The server can open my data**. The device gives RSAuth a copy of the current data key. Your records stay in the same encrypted format.
 
-**Change Password** in Settings is available for accounts without an encryption vault. On Android, sign in with a Milestones password. Use the web app when RSAuth requires a second factor, or your sign-in provider to manage a provider password. RSAuth checks the current password, keeps the current session signed in, and revokes other sessions and access tokens. With vaults enabled, password changes from Settings require a database pool of at least two connections. Accounts with a vault need an unlock flow that can rewrap the password slot under the new password.
+## Sharing
 
-## Replace an Account Key
+A shared project or goal has its own encryption key. The server still enforces the membership and role. Your device also checks the group’s signed membership. People using **Only my devices can open it** review changes to sharing identities and can compare a code over another channel. If a member allows their server to open their data, that server may be able to open the share through that member’s key.
 
-**Replace Key** changes the key for your private records. Save the new recovery key, unlock your other devices again and add your security keys again.
+Removing a member closes their server access. The owner’s device updates the group key so newer records use the new key. A member can keep copies they already opened. See [Data on the Server](./server-data.md) for what the installation can still see.
 
-Your sharing code changes in the same step. Everybody you share with has to compare the new code with you before sharing goes on. Shared goals and projects of yours get a new key when your device next synchronizes, and those of others when their owner accepted your new code. After that, a lost device cannot open new shared work. It can still open what was shared before. Choose **Review and End Sessions** before you create the key. End the lost device’s session or choose **End Other Sessions** to keep only your current session. If the server does not offer session management, contact its administrator. Signing a device out cannot erase copies it already has.
+## Backup and Restore
 
-## What the Server Still Sees
+Open **Settings → Download Backup** to export from your device. A whole-account backup can include attachments, and an export can be protected with a password. The device reports records or files it could not include. Keep a complete backup before replacing your account’s contents.
 
-Your name and username, how many records of which kind you have, their sizes, when they change, and who you share with. One of these records remembers which notifications you read, so the server sees when you read them, but not when you are told something or what it is about. Questions to the assistant pass through the server to the AI provider, and both can read them with the summary that is sent along.
+**Settings → Import Backup** shows the archive before applying it. A merge stops if the IDs already belong to your destination account. A transfer to another account on the same server can reassign only IDs owned by other accounts after you confirm the conflict preview. The device preserves references inside the archive, including attachments and external Taskies IDs. A whole-account replacement removes outgoing shares and keeps incoming shares.
 
-The server also delivers the app. Whoever controls it could deliver a changed one, so encryption protects against a stolen database, disk or backup and a curious operator, not against an operator who attacks you.
+### After an Installation Restore
 
-The server reserves each planning record’s ID, kind and owner across encryption changes and deletions. A task and a subtask both count as work. A backup can restore the same IDs to the original account. An ordinary import of those IDs into another account fails without saving changes. For a destination account without end-to-end encryption, [confirm a transfer](./deployment-container.md#account-exports) to assign new IDs where needed.
+A server restore may bring back older records, keys or shares. An account the server can open opens automatically. If this browser remembers a newer private vault, ask the administrator to confirm the restore before reviewing and unlocking the older vault. The device still needs one of that vault’s unlock methods.
 
-If two encrypted accounts already used the same ID before reservations were added, both copies can still sync. Neither can turn encryption off while the ID is ambiguous. If one copy was already in an unencrypted account, that account keeps its reservation.
+When the app reports missing work or conflicts, review the server’s current records. You can save the available earlier private planning copy from the recovery notice. Earlier shared copies can stay on the device for recovery work. This release offers no automatic shared replay and no way to open or export an earlier shared copy. **Signing out clears the copies kept by this browser.** Read the recovery notice before signing out or clearing site data.
 
-Conversion failure logs retain stable error codes. PostgreSQL validation failures log SQLSTATE. These entries omit record contents and database error messages.
+## Devices and Account Recovery
 
-## What Doesn’t Work
+A browser keeps its key until sign-out or session expiry using RSAuth’s browser storage. The Android app keeps the key behind the device’s secure storage. Sign out on a shared device when you finish. Review and end sessions you no longer recognize in **Settings → Active Sessions**.
 
-| Feature | Why |
-| --- | --- |
-| Backups that the server writes | It cannot read the data. [Your device writes them](#back-up-and-restore). A copy of the database still holds the sealed records. |
-| Hosted AI apps (MCP) | They read through the server. AI apps on your computer work with [`milestones-mcp`](./mcp.md#ai-clients-on-your-computer). |
-| The link with Taskies on the server | Both apps would need the same key. |
-| Sharing with people who don’t use encryption | They have no key. |
+If you lose every private unlock method, use **Start Over** only when you are ready to delete the account’s planning records and outgoing shares. A recent sign-in is required. Start over from an approved device, then open a fresh vault. A backup you exported independently can be imported again.
 
-## Share Encrypted Projects and Goals
-
-Both people need encryption. Before inviting someone or joining their project or goal, check the account and compare the key code over a call or in person, including when you have shared work before. Each shared project has a key of its own.
-
-The first name you confirm for a key stays in your encrypted account. **People**, invitations and inbox notifications show the saved name alongside the current name and username when the device can match the key. An open invitation hides the recipient’s username until they join.
-
-Removing someone from a goal ends their access through that goal. A separate project invitation can still give them access. For older projects you may need to confirm who has direct access. When someone loses their last way into a project, your device changes its key. They can still have copies of what they read earlier.
-
-If a sharing change is unfinished, refresh and check **People** for a pending key update. If the person you removed is still listed, remove them again. A task that is too large or an attachment whose file is missing can also hold a change up. Shorten or delete it in the project that you stopped sharing. Everything else keeps working meanwhile, and people who left have no key. To give them access again later, send a new invitation.
-
-Someone who left a project or goal gets its key again only after they accept a new invitation and open Milestones. Until then the app tells the owner that they gave up the key.
-
-- The encrypted copy contains the project’s labels and any account labels assigned to live tasks or subtasks. The viewer’s label picker shows labels in use.
-- A task’s links to other apps stay private. Deleting a task removes its text and comments from the shared copy. People who already had access may have saved them.
-- You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
-- Only the owner can change the details of a shared goal or project. Editors can add, edit and delete tasks in its projects. The server refuses an editor who changes the project itself: its title, goal, settings, archive state or deletion. An editor with a changed app can still write anything into tasks, comments and the project’s progress, and the server cannot verify the author named in a comment.
-
-Encrypted comments retain the author’s account ID after the person leaves. The server resolves a name only while the two accounts share a space. A comment can still be read when its author’s name is unavailable.
-
-If a task moves while you’re writing a comment and the thread becomes unavailable, use **Select Comment Text** and copy your draft before closing the task. The draft stays in the open task on this device. The app won’t post it to the task’s new location.
-
-## Back Up and Restore
-
-When a device reports older data or an unverified removal, check the affected projects before editing. Every deletion leaves a sealed proof, so a record that is missing without one may have been withheld by the server. Compare your recent work with another device or a backup.
-
-**Download Backup** and **Import Backup** in **Settings** work on your device. The server gets nothing of the file, and only sealed records of what you import. The archive is the same as that of [any other account](./deployment-container.md#account-exports), so it also restores into an account without encryption, and the other way round.
-
-If a server restore brings back only part of a deleted project, tasks can be left without their project. They stay encrypted in the account and Milestones warns you. Full backups and turning encryption off wait until another device has them again. You can still back up individual intact projects.
-
-- The app suggests an archive protected by a password. Without one, anybody who gets the file can read all of it. Nobody can recover the password.
-- The backup preview lists missing data by kind, count and an example ID. You can merge the readable data from an incomplete backup. If another device converts a text field to single select while you add a text value, the backup keeps the task and its history and lists the missing value under work items. Open the task’s **Custom Fields** to copy the earlier text. **Clear Earlier Text** removes that value when you’re ready to make a complete backup or turn encryption off. If a saved choice is no longer available, **Clear Earlier Choice** in the task’s **Custom Fields** removes that value. Until then, a backup reports the missing choice with the affected task. A file uploaded after another device deletes its goal stays encrypted in the account, and a backup that includes attachments lists it as missing. In the browser or PWA, open **Settings**, **Encryption**, then **Files From Deleted Goals**. Use **Download a Copy** to save an unencrypted copy. The original file stays encrypted in the account until you confirm **Remove Retained Copy**. Confirm that you have saved any copies you need before removing the retained files to turn encryption off. Keep the original account and any other device copies until you have recovered the rest.
-- **Replace All Planning Data** needs a full backup with attachments. Stop sharing your own goals and projects before replacing the data.
-- Your device holds the whole archive in memory, so it can have at most 512 MiB. Select fewer projects or leave out the attachments of a larger account.
-- A backup does not have your keys. Keep the recovery key as well.
-
-## Devices
-
-If a project or goal shared with you is temporarily unavailable, Milestones keeps the rest of your workspace open and shows a notice for that share. Refresh to try again.
-
-When devices edit the same links at once, an owner's device checks them after synchronization. It keeps one copy of each label assignment and dependency, choosing the lowest ID. A deleted label cannot be applied again. When a task moves, account-wide labels follow the task and its subtasks. Project labels stay in their project. The device checks dependencies in a consistent order and removes links that lead back to a predecessor on the same path.
-
-**Stay Unlocked in This Browser** saves the key across reloads. Scripts running on the Milestones site can use the browser’s saved key to unlock your data. Leave this off on a shared computer.
-
-- **Sign Out** clears this account’s saved key and encrypted records from this browser before contacting the server. If sign-out fails, retry when connected to end the server session.
-- When the server confirms the session ended, the browser clears the saved key. It keeps encrypted records to speed up your next sign-in. Choose **Clear Encrypted Cache** on the sign-in page to remove these copies for all accounts in this browser. Losing the connection alone leaves the saved key and records in place.
-- Each browser clears its readable Home cache when it learns that encryption is on. Encrypted workspaces use the tab title **Milestones**. Turning on encryption cannot erase titles already saved in your browser’s history.
-
-The Android app opens encrypted accounts too. Signing in with your password unlocks them, or enter your passphrase or recovery key. **Stay Unlocked on This Phone** keeps the key behind the Android Keystore. Turn it off in the app’s settings to be asked at each start. Security keys, turning encryption on or off, replacing keys, backups and sharing need the browser.
-
-Turning encryption off ends it for the device you do it on. Each other device stops and asks once.
-
-A browser or phone remembers that it saw your account encrypted, also after you sign out. It asks you before it continues when:
-
-| Message | What happened |
-| --- | --- |
-| **Encryption Is Off** | The server says that the account is not encrypted. Continue only if you turned encryption off yourself. |
-| **The Server Is Behind** | The server sent older keys than this device has seen. Continue only if its administrator restored a backup. |
-| **Let Them In** | The server names someone in a shared project whom none of your devices let in. Compare the code of their key first. |
-
-After a server restore, check tasks, files and sharing on each device before clearing its saved records. A device can resend changes from a private account when no one has edited the restored copy yet. If two histories have diverged, the device shows the server’s current records and preserves its older encrypted copy. Matching version numbers do not prove the contents match. Keep that device’s storage until you have checked what is missing. Recovery notices can show the names of missing attachments from your earlier private work and projects you own and still share. If an earlier copy contains many missing attachments, more names can appear after the next sync. Attach the originals again when the backup predates the files.
-
-If the server and your browser both changed after a restore, the current server version opens. Choose **Recover Earlier Copy** before signing out or clearing the encrypted cache. **Download Earlier ZIP** saves this browser’s older private planning records. Anyone with the ZIP can read it. Compare its `data.json` with your current work and copy across the changes you want to keep. This ZIP excludes shared spaces, attachments, comments and status updates. It cannot replace all planning data.
-
-**Keep Both for Now** leaves the earlier copy in the browser. After checking the file and recovering what you need, confirm **Keep Server Version** to delete only the reviewed private copy. If another tab changed it, download it again. Recovery supports up to 100,000 cached records and 64 MiB each for local records and the ZIP. If a record no longer opens or the export fails, leave the encrypted cache in place and check another device.
+If the server lost its configuration key, the operator can restore it from the separate secret backup. A device that can still open the affected account can repair the server’s copy from Encryption settings.

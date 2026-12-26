@@ -26,11 +26,11 @@ Open `~/.config/milestones/.env` in a private editor. Add `WEB_ORIGIN=https://mi
 | --- | --- |
 | `DB_PASSWORD` | Password for the Milestones PostgreSQL role |
 | `POSTGRES_ADMIN_PASSWORD` | Separate password for PostgreSQL initialization and administration |
-| `AUTH_ENCRYPTION_KEY` | RSAuth key that encrypts display names |
+| `AUTH_ENCRYPTION_KEY` | RSAuth key for server-readable fields and server-held vault keys |
 | `AUTH_OPAQUE_SETUP` | RSAuth server setup for password sign-in |
 | `AUTH_SETUP_TOKEN` | First administrator registration token |
 
-Keep both database passwords and the RSAuth keys stable across restarts. Store a secure copy with your backups. The API uses the Milestones role, which can create and update the application schemas. Only the PostgreSQL container receives the administration password. [Environment Variables](./env.md) lists the accepted formats.
+Keep both database passwords and the RSAuth keys stable across restarts. Store the RSAuth encryption key in a separate secret backup. The API uses the Milestones role, which can create and update the application schemas. Only the PostgreSQL container receives the administration password. [Environment Variables](./env.md) lists the accepted formats.
 
 Forward that origin through your reverse proxy to `http://127.0.0.1:3000`. Terminate TLS at the proxy, preserve the `Origin` header and request paths, and disable buffering for event streams.
 
@@ -185,31 +185,7 @@ The server refuses to start when Taskies writes are enabled without links, or wh
 
 ## Account Exports
 
-Use **Download Backup** from Settings to export the signed-in account or selected projects. You can include attachments and protect the download with a password. A password-protected export uses the `.zip.age` extension. Keep its password so it can be opened during import.
-
-An account export can contain up to 100,000 planning and history rows and 256 attachments. The archive can contain up to 64 MiB of uncompressed `data.json` and 1 MiB of `manifest.json`. The server caps the ZIP at 1 GiB. An encrypted account’s device caps its archive at 512 MiB. If an export exceeds the file limit, omit attachments or select fewer projects. Keep installation backups for accounts that exceed the limits of an account export.
-
-The server stages up to 64 MiB of planning rows per active export in a private temporary file on the attachment volume. Allow this much free space in addition to the ZIP. A single stored row plus the attachment list must fit in 16 MiB. Formatting and timestamp conversion count toward the final `data.json` limit. Preview and import verify the `data.json` checksum, then read the collections in dependency order without holding a separate copy of the full JSON entry in memory.
-
-Planning edits allow up to 64 KiB of UTF-8 per description, README, icon or label name. The planning API also limits the whole JSON request to 64 KiB. Backup restores preserve longer existing values within the archive limits. You can shorten these values or edit other fields without losing them.
-
-| ZIP Entry | Contents |
-| --- | --- |
-| `manifest.json` | The `milestones-backup` format identifier, version, app version, creation time, project selection, record counts, and file sizes and SHA-256 checksums. The current format version is 1. |
-| `data.json` | Readable JSON with arrays of planning records. References between records use their IDs. Comments and status updates are not included. |
-| `attachments/` | Original file contents when included in the export. The manifest maps archive paths to attachment IDs, display names, media types, sizes, and checksums. |
-
-The server cannot read an [encrypted account](./encryption.md#back-up-and-restore). There the device writes and restores the same archives.
-
-Use **Import Backup** in the destination account and preview the archive. **Merge Backup** adds records and stops if any record ID already exists.
-
-When moving to another account that has end-to-end encryption turned off, select **Use new IDs only where another account already uses them** and choose **Confirm Transfer**. This works with regular and password-protected backup files. The server changes only IDs reserved by other accounts, keeps external Taskies IDs and excludes the imported projects from assistants. Existing records in the destination still stop the entire merge. Check the result before repeating a transfer, because fresh IDs can create duplicate copies. This option is unavailable for replacement and for accounts that process their imports on the encrypted device.
-
-For a full account backup that includes attachments, you can select **Replace All Planning Data**. Check the destination account, type `REPLACE`, then choose **Replace Planning Data**. This replaces planning records, history and attachments. It clears comments, status updates, assignees, notifications and progress samples for your records. You can still sign in through the same provider and access projects that other people shared with you. If your planning data changes after preview, preview the file again.
-
-For an account without end-to-end encryption, members lose access to your goals and projects as soon as the replacement commits, even when a restored record has the same ID. Pending invitations you sent end at that commit. Before replacing data in an encrypted account, stop sharing your own goals and projects. Invite people again to share the restored data.
-
-Both modes validate the archive and commit the import in one transaction. If the connection drops during import, check the workspace before retrying. Keep space for the staged files alongside the current attachments until cleanup runs. For installation recovery including RSAuth accounts and server configuration, use the procedure below.
+Use **Settings → Download Backup** from a device with the account unlocked. A device export is separate from the operator’s installation backup. The installation stores encrypted attachment bytes, so copying a file from its volume does not reproduce the original document.
 
 ## Backups and Upgrades
 

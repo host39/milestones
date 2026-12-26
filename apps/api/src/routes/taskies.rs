@@ -1,5 +1,7 @@
 //! Owner-scoped planning projection and optional reciprocal reference writes.
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::{Extension, Json};
@@ -9,6 +11,7 @@ use milestones_core::domains::taskies::{
     ReferencePush, Rejected, SyncPage, cursor,
 };
 use milestones_core::{AppLink, DomainError, LinkApp};
+use milestones_device::TaskiesScope;
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,6 +20,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::{Builder, Uuid, Variant, Version};
 
+use crate::hosted::Write;
 use crate::{AppConfig, AppState, BrowserRequest};
 
 const LINK_HEADER: HeaderName = HeaderName::from_static("x-taskies-link");
@@ -65,19 +69,17 @@ async fn capability(
         enabled: true,
         mode: "pull",
         project_previews: true,
-        time_writes: state.config.taskies_reference_writes_enabled,
-        label_links: state.config.taskies_reference_writes_enabled,
-        reference_writes: state.config.taskies_reference_writes_enabled,
-        completion_writes: state.config.taskies_reference_writes_enabled,
-        leaf_completion_writes: state.config.taskies_reference_writes_enabled,
-        recurrence_writes: state.config.taskies_reference_writes_enabled,
-        title_writes: state.config.taskies_reference_writes_enabled,
-        notes_writes: state.config.taskies_reference_writes_enabled,
-        planning_writes: state.config.taskies_reference_writes_enabled,
-        deletion_writes: state.config.taskies_task_deletions_enabled
-            && state.config.taskies_reference_writes_enabled,
-        paired_task_creates: state.config.taskies_task_creates_enabled
-            && state.config.taskies_reference_writes_enabled,
+        time_writes: false,
+        label_links: false,
+        reference_writes: false,
+        completion_writes: false,
+        leaf_completion_writes: false,
+        recurrence_writes: false,
+        title_writes: false,
+        notes_writes: false,
+        planning_writes: false,
+        deletion_writes: false,
+        paired_task_creates: false,
     }))
 }
 
@@ -337,19 +339,6 @@ impl WireAccepted {
     }
 }
 
-impl SyncResponse {
-    /// The answer to one paired edit.
-    fn accepted(kind: &'static str, value: Accepted) -> Self {
-        Self {
-            cursor: value.sequence,
-            accepted: vec![WireAccepted::new(kind, value)],
-            rejected: Vec::new(),
-            pull: Vec::new(),
-            more: false,
-        }
-    }
-}
-
 #[derive(Serialize, ToSchema)]
 struct WireRejected {
     kind: String,
@@ -481,51 +470,31 @@ async fn pull(
     )?;
     let after = cursor(request.cursor)?;
     let owner = caller.user_id;
-    let service = &state.taskies;
+    if !state.encryption.server_can_open(owner).await? {
+        return Err(unavailable("TASKIES_LINK_UNAVAILABLE"));
+    }
     let flags = &state.config;
     let writes = flags.taskies_reference_writes_enabled;
-    let reply = match request.action()? {
-        SyncAction::Labels(project) => {
-            require(
-                writes,
-                "Taskies label links are disabled.",
-                "TASKIES_LABEL_DISABLED",
-            )?;
-            service.pull_labels(owner, after, project).await?.into()
-        }
+    let scope = match request.action()? {
+        SyncAction::Labels(project) => TaskiesScope::Labels(project),
+        SyncAction::Project(project, task) => TaskiesScope::Project(project, task),
+        SyncAction::Pull(Some(task)) => TaskiesScope::Task(task),
+        SyncAction::Pull(None) => TaskiesScope::Account,
         SyncAction::PairLabel(label) => {
-            require(
-                writes,
-                "Taskies label links are disabled.",
-                "TASKIES_LABEL_DISABLED",
-            )?;
-            let kind = match label.assign_project_id {
-                Some(_) => "tasks",
-                None => "labels",
-            };
-            let accepted = service.pair_label(owner, label.try_into()?).await?;
-            SyncResponse::accepted(kind, accepted)
+            let _: milestones_core::domains::taskies::PairedLabel = label.try_into()?;
+            return Err(unavailable("TASKIES_LABEL_UNAVAILABLE"));
         }
         SyncAction::ImportTime(time) => {
-            require(
-                writes,
-                "Taskies time import is disabled.",
-                "TASKIES_TIME_DISABLED",
-            )?;
-            let accepted = service.import_time(owner, time.try_into()?).await?;
-            SyncResponse::accepted("tasks", accepted)
-        }
-        SyncAction::Project(project, task) => {
-            let page = service.pull_project(owner, after, project, task).await?;
-            page.into()
+            let _: milestones_core::domains::taskies::TimeImport = time.try_into()?;
+            return Err(unavailable("TASKIES_TIME_UNAVAILABLE"));
         }
         SyncAction::DeletionState(target) => {
             require_deletions(flags)?;
-            let reference = AppLink::new(LinkApp::Taskies, target.server, target.id)?;
-            let page = service
-                .paired_deletion_state(owner, target.task_id, &reference)
-                .await?;
-            page.into()
+            let _target = (
+                target.task_id,
+                AppLink::new(LinkApp::Taskies, target.server, target.id)?,
+            );
+            return Err(unavailable("TASKIES_DELETION_UNAVAILABLE"));
         }
         SyncAction::Create(create) => {
             require(
@@ -533,25 +502,40 @@ async fn pull(
                 "Creating tasks from Taskies is disabled on this server.",
                 "TASKIES_CREATE_DISABLED",
             )?;
-            let accepted = service.create_task(owner, create.bind(owner)?).await?;
-            SyncResponse::accepted("tasks", accepted)
+            create.bind(owner)?;
+            return Err(unavailable("TASKIES_CREATE_UNAVAILABLE"));
         }
-        SyncAction::Pull(Some(task)) => service.pull_task(owner, after, task).await?.into(),
-        SyncAction::Pull(None) => service.pull(owner, after).await?.into(),
         SyncAction::Push(changes, task) => {
             if changes.iter().any(|change| change.deletion_for.is_some()) {
                 require_deletions(flags)?;
             }
-            let changes = references(changes, writes)?;
-            let task =
-                task.ok_or_else(|| DomainError::validation("Select the Milestones task to link."))?;
-            let result = service
-                .push_references(owner, after, changes, Some(task))
-                .await?;
-            result.into()
+            references(changes, writes)?;
+            task.ok_or_else(|| DomainError::validation("Select the Milestones task to link."))?;
+            return Err(unavailable("TASKIES_WRITE_UNAVAILABLE"));
         }
     };
-    Ok(Json(reply))
+    let positions = state.encryption.taskies_positions(owner, after).await?;
+    let hosted = Arc::clone(&state.hosted);
+    hosted
+        .run(
+            state,
+            owner,
+            "milestones.taskies.pull",
+            Write::ReadOnly,
+            async move |engine| {
+                let page = engine.taskies_page(scope, after, &positions)?;
+                Ok(Json(page.into()))
+            },
+        )
+        .await
+}
+
+fn unavailable(code: &'static str) -> HttpError {
+    HttpError::Status {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message: "This Taskies operation is unavailable with the account’s current link and vault settings.",
+        code,
+    }
 }
 
 fn gate(enabled: bool, browser: bool, headers: &HeaderMap) -> Result<(), HttpError> {

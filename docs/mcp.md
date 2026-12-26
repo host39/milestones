@@ -92,7 +92,7 @@ Signing in again to the same unencrypted account from the same profile retires t
 
 The session and the key are in the secret store of your system: Keychain, Credential Manager or Secret Service. Set `MILESTONES_MCP_STORE=file` on a computer without one, and they are in a file that only your user can read. The log of changes is in the data folder of your user, with the undo data encrypted. It keeps the last 500 changes.
 
-The program stops when the server says that the account is not encrypted any more. If you turned encryption off yourself, sign in again with `--encryption-off`. It also stops when the server sends older keys than before. Run `milestones-mcp unlock --server-restored` only if the administrator restored a backup.
+The program refuses an unproven vault change. For an older private vault, run `milestones-mcp unlock --server-restored` only after the administrator confirms the restore.
 
 Accounts that need a second sign-in step or have no password cannot use it. Backup tools do not work with an encrypted account; the web app writes its backups. The [decision record](./adr/007-ai-apps-and-taskies-for-encrypted-accounts.md) has the reasons, and why the link with Taskies stays off.
 
@@ -115,6 +115,10 @@ Turn off **Let AI Apps Connect** and save to pause access while keeping the conn
 
 `get_goal` and `get_project` show who can open the item and whether anyone has a pending invitation. Comments show the author's display name and whether the author owns the project. Ask the owner before retrying `update_project` or `move_task` with `confirmSharing: true` when a move would give new people access.
 
+## Backups
+
+Use **Settings** on a device with the account open to create or import a backup. Backup export through AI clients is tracked in [#402](https://github.com/host39/milestones/issues/402).
+
 ## Tools
 
 | Area | Read | Write | Destructive |
@@ -128,7 +132,6 @@ Turn off **Let AI Apps Connect** and save to pause access while keeping the conn
 | Dependencies | `list_dependencies`, `list_schedule_warnings` | `add_dependency`, `remove_dependency` | |
 | Fields | `list_fields`, `list_iterations`, `get_field_value` | `set_field_value` | |
 | Views | `list_views`, `run_view` | `create_view` | `delete_view` |
-| Backups | `get_backup` | `create_backup` | |
 | Earlier changes | | `undo_change` | |
 
 The resources are `milestones://projects`, `milestones://open-tasks`, `milestones://projects/{projectId}` and `milestones://goals/{goalId}`. The prompts are `weekly_status_report` and `plan_goal`.

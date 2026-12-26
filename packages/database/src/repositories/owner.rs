@@ -54,13 +54,9 @@ async fn lock_mcp_write(tx: &mut Write, owner: Uuid, token: Uuid) -> DomainResul
     sqlx::query(
         "SELECT c.token_id FROM mcp_connections c
          JOIN mcp_settings s USING (owner_id)
-         JOIN auth.access_tokens t ON t.id=c.token_id AND t.user_id=c.owner_id
-         JOIN auth.users u ON u.id=c.owner_id
          WHERE c.owner_id=$1 AND c.token_id=$2 AND NOT c.disconnected AND s.enabled
-           AND c.expires_at > now() AND t.expires_at > now() AND 'write' = ANY(t.scopes)
-           AND u.pending_since IS NULL AND u.disabled_at IS NULL
-           AND (u.access_ended_at IS NULL OR t.created_at > u.access_ended_at)
-         FOR SHARE OF c,s,t,u",
+           AND c.expires_at > now()
+         FOR SHARE OF c,s",
     )
     .bind(owner)
     .bind(token)
