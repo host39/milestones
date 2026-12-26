@@ -1,8 +1,13 @@
-import type { ProjectProgressDto, SearchHitDto } from "@milestones/contracts";
+import type { GoalDto, ProjectDto, ProjectProgressDto, SearchHitDto } from "@milestones/contracts";
 import { readProgress } from "@web/planning/data";
-import type { HomeDirectory } from "@web/planning/home-cache";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { useEffect, useState } from "react";
+
+/** The in-memory directory used by navigation and search. */
+export type HomeDirectory = {
+  goals: Pick<GoalDto, "id" | "title" | "color">[];
+  projects: Pick<ProjectDto, "id" | "title" | "goalId" | "status" | "archived">[];
+};
 
 export type ProgressMap = ReadonlyMap<string, ProjectProgressDto>;
 

@@ -1,6 +1,5 @@
 import type { ProjectDto } from "@milestones/contracts";
-import { colorValue, type ProgressMap } from "@web/planning/directory";
-import type { HomeDirectory } from "@web/planning/home-cache";
+import { colorValue, type HomeDirectory, type ProgressMap } from "@web/planning/directory";
 import { LatestState, LatestUpdates, UpdateState } from "@web/planning/status-updates";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { Progress, StatusPill } from "@web/workspace/controls";

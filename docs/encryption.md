@@ -31,6 +31,8 @@ When the app reports missing work or conflicts, review the server’s current re
 
 ## Devices and Account Recovery
 
+Milestones keeps the Home directory in memory while the workspace is open. It asks the browser to delete the retired plaintext Home cache when the app starts and when the workspace closes. Milestones never creates, reads or migrates that cache.
+
 A browser keeps its key until sign-out or session expiry using RSAuth’s browser storage. The Android app keeps the key behind the device’s secure storage. Sign out on a shared device when you finish. Review and end sessions you no longer recognize in **Settings → Active Sessions**.
 
 If you lose every private unlock method, use **Start Over** only when you are ready to delete the account’s planning records and outgoing shares. A recent sign-in is required. Start over from an approved device, then open a fresh vault. A backup you exported independently can be imported again.
