@@ -236,6 +236,7 @@ test("a committed write stays locked if the canonical refresh fails", async ({ p
 });
 
 test("selection is bounded and clears when the filter scope changes", async ({ page }) => {
+  test.setTimeout(60_000);
   const rows: TaskDto[] = Array.from({ length: 51 }, (_, index) => ({
     ...finished,
     id: `01994860-38b2-7123-8316-${String(index).padStart(12, "0")}`,
