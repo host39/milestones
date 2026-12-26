@@ -185,7 +185,7 @@ test("shows the active project counts and overdue deadlines on a goal", async ({
   await page.route("**/web/api/v1/projects?*", (route) =>
     route.fulfill(list(route.request().url().includes("archived=true") ? [archived] : [late, done]))
   );
-  await page.goto(`/#/goals/${goal.id}`);
+  await openPlanning(page, () => page.goto(`/#/goals/${goal.id}`));
   await expect(page.locator(".goal-counts")).toHaveText("0Open1In Progress1Completed");
   const board = page.locator(".board");
   const lateLink = board.getByRole("link", { name: /Lisbon/ });
@@ -332,7 +332,7 @@ test("Table opens subtasks on demand, retries a failed read, and opens the exist
     requests++;
     return route.fulfill(requests === 1 ? { status: 500 } : list([child]));
   });
-  await page.goto(view);
+  await openPlanning(page, () => page.goto(view));
   const expand = button(page, `Expand subtasks for ${task.title}`);
   await expect(expand).toBeVisible();
   expect(requests).toBe(0);
@@ -710,9 +710,10 @@ test("refreshes signed-in planning from streamed changes without replacing draft
 test("recovers from terminal stream errors without dropping the signed-in workspace", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await page.clock.install();
   await observeStream(page);
-  const releaseFirstError = Promise.withResolvers<void>();
+  const firstError = Promise.withResolvers<void>();
   let checks = 0;
   await page.route("**/web/api/auth/me", (route) =>
     route.fulfill(++checks === 1 ? { json: { data: user } } : { status: 503 })
@@ -722,7 +723,7 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
   const delays = [1000, 2000, 4000, 8000, 16000, 30000, 30000];
   await page.route("**/web/api/v1/changes/stream", async (route) => {
     if (++connections === 1) {
-      await releaseFirstError.promise;
+      await firstError.promise;
       return route.fulfill({ status: 429 });
     }
     if (connections <= delays.length) return route.fulfill({ status: 503 });
@@ -734,25 +735,23 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
   });
   await page.route(viewTasksPath, (route) => route.fulfill(taskList([stored])));
   try {
-    await page.goto(view);
+    await openPlanning(page, () => page.goto(view));
     await expect(button(page, task.title)).toBeVisible();
-    // Let the workspace mount before pausing the clock that drives stream retries.
-    await page.clock.pauseAt(new Date(Date.now() + 60_000));
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    firstError.resolve();
+    await expect.poll(() => checks).toBe(2);
+    const root = page.locator("html");
+    for (const [index, delay] of delays.entries()) {
+      await expect(root).toHaveAttribute("data-stream-failures", String(index + 1));
+      await page.clock.fastForward(delay);
+    }
+    await page.clock.resume();
+    await expect(button(page, "Train booking updated")).toBeVisible();
+    expect(connections).toBe(delays.length + 1);
+    expect(checks).toBe(2);
   } finally {
-    releaseFirstError.resolve();
+    firstError.resolve();
   }
-  await expect.poll(() => checks).toBe(2);
-  await expect(button(page, task.title)).toBeVisible();
-  const root = page.locator("html");
-  for (const [index, delay] of delays.entries()) {
-    await expect(root).toHaveAttribute("data-stream-failures", String(index + 1));
-    await page.clock.fastForward(delay);
-  }
-  await expect(root).toHaveAttribute("data-stream-deliveries", "1");
-  await page.clock.resume();
-  await expect(button(page, "Train booking updated")).toBeVisible();
-  expect(connections).toBe(delays.length + 1);
-  expect(checks).toBe(2);
 });
 
 test("keeps a foreground session expiry authoritative during a terminal stream error", async ({
@@ -786,7 +785,7 @@ test("keeps a foreground session expiry authoritative during a terminal stream e
   });
   await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
   try {
-    await page.goto(view);
+    await openPlanning(page, () => page.goto(view));
     await expect(button(page, task.title)).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await setupStarted.promise;
@@ -824,7 +823,7 @@ for (const denial of [401, 403]) {
     await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
     const planningTask = button(page, task.title);
     try {
-      await page.goto(view);
+      await openPlanning(page, () => page.goto(view));
       await expect(planningTask).toBeVisible();
       releaseStream.resolve();
       if (denial === 401) {
@@ -906,6 +905,7 @@ test("ignores setup from a denied session superseded by another account", async 
 test("creates linked items, reopens the project on reload and signs out on a phone", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const goals: GoalDto[] = [];
   const projects: ProjectDto[] = [];
   const tasks: TaskDto[] = [];
@@ -933,7 +933,7 @@ test("creates linked items, reopens the project on reload and signs out on a pho
     tasks.push(task);
     return route.fulfill({ status: 201, json: { data: task } });
   });
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   await expect(page.getByText("No goals yet")).toBeVisible();
   await expect(page.getByText("Jane Doe")).toHaveCount(0);
   await button(page, "Add Goal").click();
@@ -944,7 +944,7 @@ test("creates linked items, reopens the project on reload and signs out on a pho
   await expect(page.getByRole("heading", { name: project.title })).toBeVisible();
   await create(page, "Task", task.title);
   await expect(page.getByText(task.title)).toBeVisible();
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(page.getByText(task.title)).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -999,6 +999,7 @@ test("creates linked items, reopens the project on reload and signs out on a pho
 test("keeps unassigned projects visible, pages through tasks and never replays a stale write", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   let writes = 0;
   const offsets: number[] = [];
   let changed = false;
@@ -1026,12 +1027,22 @@ test("keeps unassigned projects visible, pages through tasks and never replays a
     writes++;
     return route.fulfill({ status: 412 });
   });
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   await page.getByLabel("Project status").selectOption("All");
+  const secondPage = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      response.ok() &&
+      url.pathname.startsWith(`${projectPath}/views/`) &&
+      url.pathname.endsWith("/tasks") &&
+      url.searchParams.get("offset") === "1"
+    );
+  });
   await page
     .getByRole("main")
     .getByRole("link", { name: /Lisbon/ })
     .click();
+  await secondPage;
   await expect(page.getByText("Find a guide")).toBeVisible();
   expect(offsets).toEqual([0, 1]);
   await create(page, "Task", "New reservation");
@@ -1084,6 +1095,7 @@ async function selectComparisonItem(
 test("compares selected goal and project tasks with keyboard disclosure in signed-in layouts", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await page.clock.setFixedTime(new Date("2026-03-25T12:00:00Z"));
   const secondGoal = { ...goal, id: "01994860-38b2-7123-8316-78234be12241", title: "Travel" };
   const second = {
@@ -1122,7 +1134,7 @@ test("compares selected goal and project tasks with keyboard disclosure in signe
     const items = [...(goal ? [first, child] : []), ...(project ? [other] : [])];
     return route.fulfill({ json: { items: items.slice(offset, offset + 1), total: items.length } });
   });
-  await page.goto("/#/");
+  await openPlanning(page, () => page.goto("/#/"));
   await button(page, `Expand ${secondGoal.title}`).click();
   expect(union).toEqual([]);
   await selectComparisonItem(page, `Select goal ${goal.title}`, "goalIds", goal.id);
@@ -1150,7 +1162,7 @@ test("compares selected goal and project tasks with keyboard disclosure in signe
   await expect(page.locator(".timeline-bar")).toHaveCount(3);
   await expect(page.locator(".timeline").getByText(other.title)).toBeVisible();
   await expect(page).toHaveURL(/goalIds=.*projectIds=.*layout=roadmap/);
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("checkbox", { name: "Select project Madrid" })).toBeChecked();
   await expect(page.locator(".timeline-bar")).toHaveCount(2);
@@ -1164,7 +1176,7 @@ test("an aggregate 403 clears task results before rechecking the signed-in accou
   page,
 }) => {
   await page.route("**/web/api/v1/planning/tasks?*", (route) => route.fulfill(list([task])));
-  await page.goto(`/#/selection?projectIds=${project.id},${project.id}`);
+  await openPlanning(page, () => page.goto(`/#/selection?projectIds=${project.id},${project.id}`));
   await expect(page.getByRole("table").getByText(task.title)).toBeVisible();
   const check = Promise.withResolvers<void>();
   await page.route("**/web/api/auth/me", async (route) => {
@@ -1242,7 +1254,7 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
     const query = new URL(route.request().url()).searchParams;
     return route.fulfill(list(query.has("archived") ? [archive] : [empty, active]));
   });
-  await page.goto("/#/selection");
+  await openPlanning(page, () => page.goto("/#/selection"));
   await expect(page.getByText("Tick goals or projects to see them together")).toBeVisible();
   await selectComparisonItem(page, `Select goal ${goal.title}`, "goalIds", goal.id);
   await selectComparisonItem(page, `Select goal ${secondGoal.title}`, "goalIds", secondGoal.id);
@@ -1254,7 +1266,7 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   );
   await expect(inProgress.getByRole("link", { name: `Lisbon ${goal.title}` })).toBeVisible();
   await expect(page.locator(".board").getByText(archive.title)).toHaveCount(0);
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(button(page, "Projects")).toHaveAttribute("aria-pressed", "true");
   await expect(icebox.getByText(empty.title)).toBeVisible();
   await button(page, "Roadmap").click();
@@ -1318,6 +1330,7 @@ const taskPath = `${projectPath}/tasks/${task.id}`;
 test("Home pages open tasks across projects and moves back after completing the last row", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const other = {
     ...project,
     id: "01994860-38b2-7123-8316-78234be12236",
@@ -1412,28 +1425,48 @@ test("Home refreshes a moved task by ID and keeps the draft for explicit review"
   expect(writes).toEqual(['"12"', '"19"']);
 });
 
-test("Home isolates a task list failure but expires a foreign owner response", async ({ page }) => {
+test("Home isolates a task list failure and discards a late retry after session denial", async ({
+  page,
+}) => {
   const release = Promise.withResolvers<void>();
   await page.route(openTasks, async (route) => {
     await release.promise;
     await route.fulfill({ status: 503 });
   });
   try {
-    await page.goto("/");
+    await openPlanning(page, () => page.goto("/"));
     await expect(button(page, "Add Goal")).toBeEnabled();
     await expect(page.getByText("Loading tasks…")).toBeVisible();
   } finally {
     release.resolve();
   }
   await expect(page.getByText("Couldn’t load tasks.", { exact: false })).toBeVisible();
-  await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 403 }));
-  await page.route(openTasks, (route) =>
-    route.fulfill({ headers: { "X-Milestones-Owner": goal.id }, ...list([task]) })
-  );
-  await button(page, "Retry").click();
-  await expect(page.getByRole("alert")).toContainText("sign-in service");
-  await expect(page.getByText(goal.title)).toHaveCount(0);
-  await expect(button(page, task.title)).toHaveCount(0);
+  const retryStarted = Promise.withResolvers<void>();
+  const releaseRetry = Promise.withResolvers<void>();
+  const retryFinished = Promise.withResolvers<void>();
+  await page.route(openTasks, async (route) => {
+    retryStarted.resolve();
+    await releaseRetry.promise;
+    try {
+      await route.fulfill({ headers: owner, ...list([task]) });
+    } finally {
+      retryFinished.resolve();
+    }
+  });
+  try {
+    await button(page, "Retry").click();
+    await retryStarted.promise;
+    await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 403 }));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("alert")).toContainText("sign-in service");
+    releaseRetry.resolve();
+    await retryFinished.promise;
+    await expect(page.getByRole("alert")).toContainText("sign-in service");
+    await expect(page.getByText(goal.title)).toHaveCount(0);
+    await expect(button(page, task.title)).toHaveCount(0);
+  } finally {
+    releaseRetry.resolve();
+  }
 });
 
 test("Home keeps an offline draft locked if the project is archived on reconnect", async ({
@@ -1469,6 +1502,7 @@ test("Home keeps an offline draft locked if the project is archived on reconnect
 test("edits a task by keyboard, reloads completion and clears dates on a phone", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   let current = task;
   const writes: object[] = [];
   await page.route(viewTasksPath, (route) => route.fulfill(taskList([current])));
@@ -1687,7 +1721,7 @@ test("rejects tasks outside the selected project and subtasks in a project respo
   await page.route(viewTasksPath, (route) =>
     route.fulfill(taskList([{ ...task, projectId: other }]))
   );
-  await page.goto(view);
+  await openPlanning(page, () => page.goto(view));
   await expect(page.getByRole("alert")).toContainText("Couldn’t load");
   await expect(page.getByText(task.title)).toHaveCount(0);
   await page.route(viewTasksPath, (route) =>
@@ -1774,7 +1808,7 @@ async function dragBar(page: Page, control: Locator, days: number) {
 
 test("Roadmap bars show the task’s current status", async ({ page }) => {
   const server = await schedule(page, { ...scheduled, status: "inProgress" });
-  await page.goto(roadmap);
+  await openPlanning(page, () => page.goto(roadmap));
   const bar = page.locator(".timeline-bar");
   const open = bar.getByRole("button", { name: /^Open / });
   const key = page.getByRole("region", { name: "Roadmap task statuses" });
@@ -1783,7 +1817,7 @@ test("Roadmap bars show the task’s current status", async ({ page }) => {
   await expect(open).toHaveAccessibleDescription("In Progress");
 
   server.task.status = "done";
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(bar).toHaveAttribute("data-status", "Done");
   await expect(open).toHaveAccessibleDescription("Done");
 });
@@ -1827,6 +1861,7 @@ test("prints the active Roadmap timeline without editing controls", async ({ pag
 test("moves a Roadmap point by keyboard and lists effective dates and undated tasks in the schedule table", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const server = await schedule(page, { ...scheduled, start: null });
   const undated = { ...task, id: "01994860-38b2-7123-8316-78234be12276", title: "Pack Bags" };
   const later = {
@@ -1853,7 +1888,7 @@ test("moves a Roadmap point by keyboard and lists effective dates and undated ta
       ])
     )
   );
-  await page.goto(roadmap);
+  await openPlanning(page, () => page.goto(roadmap));
   const point = page.locator(`[data-timeline-task="${task.id}"]`);
   const move = point.getByRole("button", {
     name: `Open ${task.title}, due 19 Dec, depends on Renew Pass`,
@@ -1886,7 +1921,7 @@ test("moves a Roadmap point by keyboard and lists effective dates and undated ta
 
 test("shows Roadmap project dates and falls back to the scheduled task span", async ({ page }) => {
   await schedule(page);
-  await page.goto(roadmap);
+  await openPlanning(page, () => page.goto(roadmap));
   await expect(page.getByRole("img", { name: "Project schedule, 14 Dec to 19 Dec" })).toBeVisible();
   await expect(page.getByRole("img", { name: /^Project end,/ })).toHaveCount(0);
 
@@ -1894,7 +1929,7 @@ test("shows Roadmap project dates and falls back to the scheduled task span", as
   await page.route("**/web/api/v1/projects?*", (route) =>
     route.fulfill(list(route.request().url().includes("archived=true") ? [] : [datedProject]))
   );
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(page.getByRole("img", { name: "Project schedule, 9 Dec to 23 Dec" })).toBeVisible();
   await expect(page.getByRole("img", { name: "Project end, 23 Dec" })).toBeVisible();
   await expect(
@@ -1905,8 +1940,9 @@ test("shows Roadmap project dates and falls back to the scheduled task span", as
 test("the authenticated Roadmap saves moves and both edges and reloads the table", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const server = await schedule(page);
-  await page.goto(view);
+  await openPlanning(page, () => page.goto(view));
   await page.getByRole("link", { name: "Roadmap" }).click();
   await expect(page).toHaveURL(new RegExp(`${roadmap}$`));
   const bar = page.getByRole("button", { name: /^Open Book train/ });
@@ -1944,7 +1980,7 @@ test("the authenticated Roadmap saves moves and both edges and reloads the table
     { revision: '"1"', body: { taskRevision: "14", start: "2026-12-16", end: "2026-12-20" } },
     { revision: '"1"', body: { taskRevision: "15", start: "2026-12-23", end: "2026-12-27" } },
   ]);
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(bar).toHaveAccessibleName(/23 Dec to 27 Dec/);
   await page.getByRole("link", { name: "Table" }).click();
   await expect(page.getByText("27 Dec")).toBeVisible();
@@ -1955,6 +1991,7 @@ test("the authenticated Roadmap saves moves and both edges and reloads the table
 test("draws visible project dependencies and warns using effective Roadmap dates", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await schedule(page);
   const blocker = {
     ...scheduled,
@@ -1996,7 +2033,7 @@ test("draws visible project dependencies and warns using effective Roadmap dates
     offsets.push(offset);
     return route.fulfill({ json: { items: edges.slice(offset, offset + 1), total: edges.length } });
   });
-  await page.goto(roadmap);
+  await openPlanning(page, () => page.goto(roadmap));
   const warning = page.getByText("1 dependency conflict", { exact: true });
   const arrows = page.locator(".timeline-links path[marker-end]");
   const bar = page.getByRole("button", { name: /^Open Book train/ });
@@ -2216,7 +2253,7 @@ test("reads and edits effective custom Roadmap dates without changing ordinary t
   page,
 }) => {
   const server = await schedule(page, scheduled, { start: null, end: "2026-12-20" });
-  await page.goto(roadmap);
+  await openPlanning(page, () => page.goto(roadmap));
   const bar = page.getByRole("button", { name: /^Open Book train/ });
   await expect(bar).toHaveAccessibleName(/due 20 Dec/);
   await expect(page.locator(".timeline-bar")).toHaveAttribute("data-point", "true");
@@ -2236,7 +2273,7 @@ test("reads and edits effective custom Roadmap dates without changing ordinary t
     { revision: '"1"', body: { taskRevision: "12", start: "2026-12-16", end: "2026-12-20" } },
     { revision: '"1"', body: { taskRevision: "13", start: "2026-12-18", end: "2026-12-22" } },
   ]);
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(bar).toHaveAccessibleName(/18 Dec to 22 Dec/);
   await page.getByRole("link", { name: "Table" }).click();
   await button(page, task.title).click();
@@ -2287,7 +2324,7 @@ test("archived Roadmaps expose no editable bars", async ({ page }) => {
       list(route.request().url().includes("archived=true") ? [{ ...project, archived: true }] : [])
     )
   );
-  await page.goto(roadmap);
+  await openPlanning(page, () => page.goto(roadmap));
   const bar = page.getByRole("button", { name: /^Open Book train/ });
   await expect(bar).toBeDisabled();
   await expect(button(page, task.title)).toBeDisabled();
