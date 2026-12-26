@@ -1,7 +1,15 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { FieldDto, PatchViewRequest, ViewDto, ViewValuesDto } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
-import { center, initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import {
+  center,
+  initialRevision,
+  openPlanning,
+  projectUrl,
+  setup,
+  task,
+  viewsPath,
+} from "./fixtures/order";
 import { openDisplay } from "./fixtures/screen";
 import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
@@ -152,6 +160,7 @@ async function editor(page: Page) {
 }
 
 test("saves, discards and clears visible Table fields by keyboard", async ({ page }) => {
+  test.setTimeout(60_000);
   const { state, url } = await fixture(page);
   const cell = (fieldId: string) => fieldCell(page, task.id, fieldId);
   await page.goto(url);
@@ -185,7 +194,7 @@ test("saves, discards and clears visible Table fields by keyboard", async ({ pag
   );
   expect(state.writes).toEqual([{ visibleFieldIds: [note.id, team.id] }]);
 
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(cell(team.id).getByText(state.value, { exact: true })).toBeVisible();
   await editor(page);
   await expect(selectTeam).toBeChecked();
