@@ -250,7 +250,8 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
         assert_eq!(pending["title"], "Beds");
         assert_eq!(pending["kind"], "project");
         assert_eq!(pending["role"], "viewer");
-        let accept = format!("/api/v1/invitations/{}/accept", data(pending, "id"));
+        let invitation_id = pending["id"].as_str().expect("invitation ID");
+        let accept = format!("/api/v1/invitations/{invitation_id}/accept");
         ask(&friend, "POST", &accept, "", Value::Null).await;
         // Joining the project and taking its RSAuth seat are separate operations.
         second
