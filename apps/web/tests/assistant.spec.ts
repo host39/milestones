@@ -358,7 +358,7 @@ test("a project exclusion persists and leaves plain prompts available", async ({
   const writes: unknown[] = [];
   await page.route(`**/web/api/v1/ai/projects/${project.id}/privacy`, async (route) => {
     if (route.request().method() === "PUT") {
-      expect(await route.request().headerValue("x-milestones-csrf")).toBe("1");
+      expect(await route.request().headerValue("x-milestones-csrf")).toBeNull();
       const input = route.request().postDataJSON();
       writes.push(input);
       excluded = input.excluded;

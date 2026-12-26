@@ -4,6 +4,8 @@ import { expect, type Page } from "@playwright/test";
 import { test, unshared } from "./fixtures/test";
 import { account, encryption, user } from "./fixtures/vault";
 
+test.use({ deviceFixture: false });
+
 test.describe.configure({ timeout: 90000 });
 
 const passphrase = "correct horse battery staple";
