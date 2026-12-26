@@ -60,6 +60,29 @@ const projectPath = `/web/api/v1/projects/${project.id}`;
 export const viewsPath = `${projectPath}/views`;
 export const initialRevision = "9007199254740993";
 
+/** Wait for the unlocked device's directory before asserting on the rendered workspace. */
+export async function openPlanning(page: Page, open: () => Promise<unknown>) {
+  const reads = [
+    { path: "/web/api/v1/goals", archived: false },
+    { path: "/web/api/v1/projects", archived: false },
+    { path: "/web/api/v1/projects", archived: true },
+  ].map(({ path, archived }) =>
+    page.waitForResponse(
+      (response) => {
+        const url = new URL(response.url());
+        return (
+          response.ok() &&
+          response.request().headers()["x-milestones-ui-test-device"] === "1" &&
+          url.pathname === path &&
+          (url.searchParams.get("archived") === "true") === archived
+        );
+      },
+      { timeout: 15000 }
+    )
+  );
+  await Promise.all([...reads, open()]);
+}
+
 export async function setup(page: Page, layout: "board" | "table" = "board") {
   const viewId = viewIds[layout];
   const path = `${viewsPath}/${viewId}`;

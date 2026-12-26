@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
-import { setup } from "./fixtures/order";
+import { openPlanning, setup } from "./fixtures/order";
 import { bound } from "./fixtures/server";
 import { test } from "./fixtures/test";
 
@@ -80,7 +80,7 @@ test("requires a recent factor and changes the password without sending it from 
     return route.fulfill({ json: { data: { passkeysEnded: 0 } } });
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   await page.getByRole("button", { name: "Casey Chen menu" }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Change Password", exact: true }).click();
