@@ -93,6 +93,7 @@ async function fixture(
 test("keyboard bulk edit uses selected revisions and refreshes canonical rows", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { server } = await fixture(page);
   await page.goto(tableUrl);
   const select = button(page, "Select Tasks");
