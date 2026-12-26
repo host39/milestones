@@ -46,6 +46,7 @@ export function Session() {
   const [error, setError] = useState(false);
   const [cached, setCached] = useState(false);
   const [cleanupFailed, setCleanupFailed] = useState(false);
+  const [workspaceDenied, setWorkspaceDenied] = useState(false);
   const verifiedOwner = useRef<string | undefined>(undefined);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
@@ -152,8 +153,14 @@ export function Session() {
   );
   const recheck = useCallback(() => {
     clearHome();
+    setWorkspaceDenied(false);
+    setState({ kind: "loading" });
     void refresh();
   }, [clearHome, refresh]);
+  const recheckWorkspace = useCallback(() => {
+    recheck();
+    setWorkspaceDenied(true);
+  }, [recheck]);
   const recheckStream = useCallback(() => {
     if (foreground.current === undefined) void refresh({ background: true });
   }, [refresh]);
@@ -180,7 +187,6 @@ export function Session() {
         verifiedOwner.current = undefined;
         discardExportKey();
       }
-      setState({ kind: "loading" });
       recheck();
     };
     function freeze(event: PageTransitionEvent) {
@@ -218,6 +224,7 @@ export function Session() {
 
   function changed(action: "login" | "logout") {
     channel.current?.postMessage("changed");
+    setWorkspaceDenied(false);
     setState({ kind: "loading" });
     void refresh({ confirm: action === "login" });
   }
@@ -250,6 +257,21 @@ export function Session() {
   );
   if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
     const { id, displayName, username, email } = state.user;
+    if (workspaceDenied)
+      return (
+        <main className="auth">
+          <div className="auth-panel">
+            {warning}
+            <p role="alert">Couldn’t load your workspace.</p>
+            <button type="button" className="control" onClick={() => setWorkspaceDenied(false)}>
+              {messages.retry}
+            </button>
+            <button type="button" className="control" onClick={() => void signOut()}>
+              {messages.signOut}
+            </button>
+          </div>
+        </main>
+      );
     return (
       <>
         {warning}
@@ -270,7 +292,7 @@ export function Session() {
               signOut={signOut}
               logoutFailed={error}
               lease={!encrypted && lease?.owner === id ? lease : undefined}
-              recheck={recheck}
+              recheck={recheckWorkspace}
               recheckStream={recheckStream}
             />
           )}
