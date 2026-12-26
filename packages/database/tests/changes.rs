@@ -139,7 +139,7 @@ async fn displacing_the_last_reference_retires_only_the_file_used_by_that_write(
 ) -> TestResult {
     let (owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let records = PgSealedRepository::new(pool.clone(), None, 1024);
+    let records = PgSealedRepository::new(pool.clone(), sealer(), None, 1024);
     let account = records.spaces(owner).await?[0];
     let [old, replacement, staged] = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
     sqlx::query("INSERT INTO sealed_files (id,owner_id,byte_size) SELECT id,$1,8 FROM unnest($2::uuid[]) AS id")
