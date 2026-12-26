@@ -37,7 +37,10 @@ async fn full_history_at_the_row_limit_restores_into_an_empty_store(
         .expect("seed archive");
     let sample = rows(&sample)?;
     let mut record = sample["goals"][0].clone();
-    let occurred = record["createdAt"].as_i64().expect("timestamp");
+    // The exported ZIP has RFC 3339 timestamps. The writer takes microseconds.
+    let created: jiff::Timestamp = record["createdAt"].as_str().expect("timestamp").parse()?;
+    let occurred = created.as_microsecond();
+    record["createdAt"] = json!(occurred);
     let revisions = i64::try_from(MAX_BACKUP_ROWS - 1)?;
     record["revision"] = json!(revisions.to_string());
     record["updatedAt"] = json!(occurred + revisions - 1);
