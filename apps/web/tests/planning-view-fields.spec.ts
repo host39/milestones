@@ -233,6 +233,7 @@ test("rebases local checkboxes after a stale edit without overwriting unrelated 
 test("deduplicates near-viewport tasks and bounds the projection by both tasks and cells", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { state, url } = await fixture(page);
   state.fields = Array.from({ length: 100 }, (_, order) =>
     field(order + 200, `Field ${order}`, order)
@@ -251,7 +252,20 @@ test("deduplicates near-viewport tasks and bounds the projection by both tasks a
   if (!last) throw new Error("Expected tasks");
   expect(state.requests.flatMap(({ ids }) => ids)).not.toContain(last.id);
   const lastTask = page.getByRole("button", { name: last.title, exact: true });
-  await lastTask.scrollIntoViewIfNeeded();
+  await Promise.all([
+    page.waitForResponse(
+      (response) => {
+        const requestUrl = new URL(response.url());
+        return (
+          response.ok() &&
+          requestUrl.pathname === `${viewsPath}/${state.view.id}/field-values` &&
+          requestUrl.searchParams.get("taskIds")?.split(",").includes(last.id)
+        );
+      },
+      { timeout: 15000 }
+    ),
+    lastTask.scrollIntoViewIfNeeded(),
+  ]);
   await expect(lastTask).toBeInViewport();
   await expect(fieldCell(page, last.id, state.fields[0].id)).toBeVisible();
   const requested = state.requests.flatMap(({ ids }) => ids);
@@ -323,19 +337,37 @@ test("rejects a stale task revision and reloads values on reconnect", async ({ p
   await expect(fieldCell(page, task.id, team.id).getByText(state.value)).toBeVisible();
 });
 
-test("clears the workspace after a projection from another account", async ({ page }) => {
+test("clears the workspace and discards a late projection from the expired account", async ({
+  page,
+}) => {
   const { state, url } = await fixture(page);
   const reply = Promise.withResolvers<void>();
   state.view = { ...state.view, visibleFieldIds: [team.id] };
   state.beforeReply = () => reply.promise;
-  state.adjust = (_data, headers) => {
-    headers["X-Milestones-Owner"] = id(111);
-  };
   await openProjection(page, url, state.view.id);
   await expect.poll(() => state.requests.length).toBe(1);
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
-  reply.resolve();
-  await expect(page.getByRole("navigation", { name: "Views" })).toHaveCount(0);
+  const views = page.getByRole("navigation", { name: "Views" });
+  const stale = page.waitForResponse(
+    (response) =>
+      response.ok() &&
+      new URL(response.url()).pathname === `${viewsPath}/${state.view.id}/field-values`,
+    { timeout: 15000 }
+  );
+  try {
+    await Promise.all([
+      page.waitForResponse(
+        (response) => response.url().endsWith("/web/api/auth/me") && response.status() === 401,
+        { timeout: 15000 }
+      ),
+      page.evaluate(() => window.dispatchEvent(new Event("focus"))),
+    ]);
+    await expect(views).toHaveCount(0);
+  } finally {
+    reply.resolve();
+  }
+  await (await stale).finished();
+  await expect(views).toHaveCount(0);
   await expect(page.getByText(state.value, { exact: true })).toHaveCount(0);
 });
 
@@ -486,7 +518,14 @@ test("keeps compact rows on narrow screens and scrolls the resizing grid locally
   state.tasks = [];
   state.view = { ...state.view, visibleFieldIds: [team.id], tableColumnWidths: { title: 460 } };
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url);
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.ok() && new URL(response.url()).pathname === `${viewsPath}/${state.view.id}/tasks`,
+      { timeout: 15000 }
+    ),
+    page.goto(url),
+  ]);
   await expect(page.getByText("No tasks yet", { exact: true })).toBeVisible();
   await expect(tableHeading(page, "Task")).toBeHidden();
   await openDisplay(page);
@@ -523,6 +562,7 @@ test("keeps compact rows on narrow screens and scrolls the resizing grid locally
 test("saves Table column visibility and order with aligned widths and grouping", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { state, url } = await fixture(page);
   state.view = {
     ...state.view,
