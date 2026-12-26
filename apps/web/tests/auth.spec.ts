@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 import { calculatePKCECodeChallenge } from "oauth4webapi";
+import { openPlanning } from "./fixtures/order";
 import { bound } from "./fixtures/server";
 import { test, unshared } from "./fixtures/test";
 
@@ -287,7 +288,9 @@ test("first administrator setup, session restoration and logout stay on the cook
         throw new Error(endpoint);
     }
   });
-  await page.route("**/web/api/v1/**", (route) => route.fulfill({ json: { items: [], total: 0 } }));
+  await page.route("**/web/api/v1/{goals,projects}?*", (route) =>
+    route.fulfill({ json: { items: [], total: 0 } })
+  );
   await unshared(page);
   const completed = (endpoint: string, status: number) =>
     page.waitForResponse(
@@ -515,12 +518,15 @@ test("another tab rechecks the account after sign-out", async ({ context, page }
     active = false;
     return route.fulfill({ status: 401 });
   });
-  await context.route("**/web/api/v1/**", (route) =>
+  await context.route("**/web/api/v1/{goals,projects}?*", (route) =>
     route.fulfill({ json: { items: [], total: 0 } })
   );
   await unshared(context);
   const other = await context.newPage();
-  await Promise.all([page.goto("/"), other.goto("/")]);
+  await Promise.all([
+    openPlanning(page, () => page.goto("/")),
+    openPlanning(other, () => other.goto("/")),
+  ]);
   for (const tab of [page, other])
     await expect(tab.getByRole("button", { name: `${user.displayName} menu` })).toBeVisible();
   await other.getByRole("button", { name: `${user.displayName} menu` }).click();
