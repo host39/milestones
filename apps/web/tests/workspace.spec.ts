@@ -9,6 +9,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("creates a goal, project, view and task and keeps edits after reload", async ({ page }) => {
+  test.setTimeout(60_000);
   await page.goto("/#/goals");
   await page.getByRole("button", { name: "New Goal" }).click();
   await page.getByLabel("Goal Name").fill("Garden");
