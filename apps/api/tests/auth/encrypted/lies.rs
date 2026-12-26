@@ -1313,6 +1313,99 @@ async fn a_tab_cannot_overwrite_a_restored_history_before_its_first_pull(pool: D
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_missing_shared_file_does_not_block_reopening_after_revocation(pool: DbPool) {
+    let (folder, files) = storage(&pool).await;
+    let (router, user, root) =
+        raw_sessions_with_storage(pool.clone(), Some((files.clone(), 1 << 20))).await;
+    let wire = line(&router, &user, false);
+    let [(owner, _), (editor, _)] = verify_friends(
+        start(&wire, &user).await,
+        start(&line(&router, &root, false), &root).await,
+    )
+    .await;
+    let (_, private) = project(&owner, "Diary", "Secret").await;
+    let (beds, tasks) = project(&owner, "Beds", "Plant").await;
+    share(&owner, beds, "root", &editor).await;
+    let space = space_of(&pool, beds).await;
+    let them = editor.account();
+    assert!(has_key(&pool, space, them).await);
+    assert_eq!(titles(&editor, &tasks).await, ["Plant"]);
+
+    let work = get(&owner, &tasks).await;
+    let task = work["items"][0]["id"].as_str().expect("task ID");
+    let list = format!("{tasks}/{task}/attachments");
+    let added = owner
+        .upload(&list, "notes.txt", "text/plain", b"notes")
+        .await;
+    assert_eq!(added.status, 201);
+    let added: Value = serde_json::from_slice(&added.body).expect("new attachment");
+    let id: Uuid = data(&added, "id").parse().expect("attachment ID");
+    let path = format!("{list}/{id}");
+    assert_eq!(owner.download(&path).await.expect("file").bytes, b"notes");
+
+    // Recover a repository with one missing file. The encrypted attachment metadata is intact.
+    let mut tx = pool.begin().await.expect("storage transaction");
+    let file: Uuid = sqlx::query_scalar(
+        "SELECT file_id FROM sealed_records WHERE space_id=$1 AND kind='attachment' AND id=$2",
+    )
+    .bind(space)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("stored file");
+    sqlx::query("UPDATE sealed_records SET file_id=NULL WHERE file_id=$1")
+        .bind(file)
+        .execute(&mut *tx)
+        .await
+        .expect("remove missing file reference");
+    sqlx::query("DELETE FROM sealed_files WHERE id=$1")
+        .bind(file)
+        .execute(&mut *tx)
+        .await
+        .expect("remove missing file from storage catalog");
+    tx.commit().await.expect("restore storage catalog");
+    files
+        .reconcile()
+        .await
+        .expect("reconcile disposable storage");
+    assert!(!folder.join(format!("{}.{file}", owner.account())).exists());
+
+    let member = format!("{PROJECTS}/{beds}/members/{them}");
+    ask(&owner, "DELETE", &member, "", Value::Null).await;
+    assert!(!has_key(&pool, space, them).await);
+    editor.sync().await.expect("editor sees revoked access");
+    let denied = try_ask(&editor, "GET", &tasks, "", Value::Null).await;
+    assert_eq!(denied.status, 404);
+
+    let (fresh, _) = start(&line(&router, &user, false), &user).await;
+    assert_eq!(titles(&fresh, &private).await, ["Secret"]);
+    assert_eq!(titles(&fresh, &tasks).await, ["Plant"]);
+    assert_eq!(get(&fresh, &list).await["items"][0]["id"], id.to_string());
+    assert!(fresh.key_renewal_pending().await);
+    assert!(
+        fresh
+            .problems()
+            .await
+            .iter()
+            .any(|issue| issue.code == "UNFINISHED")
+    );
+    create(&fresh, PROJECTS, json!({"title":"Next"})).await;
+    assert_eq!(titles(&fresh, &private).await, ["Secret"]);
+    ask(&fresh, "DELETE", &path, "1", Value::Null).await;
+    fresh.sync().await.expect("finish renewal after repair");
+    assert_eq!(get(&fresh, &list).await["total"], 0);
+    assert!(!fresh.key_renewal_pending().await);
+    assert!(
+        !fresh
+            .problems()
+            .await
+            .iter()
+            .any(|issue| issue.code == "UNFINISHED")
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
     let (router, user, _) = raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
