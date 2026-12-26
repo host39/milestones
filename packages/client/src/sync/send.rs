@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use milestones_contracts::RoleDto;
 use milestones_contracts::sealed::{
-    BackupTransferDto, EnvelopeDto, SaveSealedRequest, SealedChangeDto,
+    ArchiveOperationDto, BackupTransferDto, EnvelopeDto, SaveSealedRequest, SealedChangeDto,
 };
 use milestones_core::DomainResult;
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
@@ -28,8 +28,10 @@ pub(super) const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 pub(crate) enum Upload<'a> {
     /// One edit, even when it touches several spaces or thousands of records.
     Action,
-    /// A restored backup always gets the longer deadline.
+    /// An atomic write that always gets the longer deadline.
     Whole,
+    /// Merge a device archive, with a restore audit record.
+    Backup,
     /// A confirmed transfer rechecks the reviewed source and destination IDs at commit.
     Transfer(&'a BackupTransferDto),
     /// Only for independent repairs and key rotation. Each record is already committed.
@@ -47,7 +49,7 @@ impl Upload<'_> {
             ));
         }
         Ok(
-            if matches!(self, Self::Whole | Self::Transfer(_))
+            if matches!(self, Self::Whole | Self::Backup | Self::Transfer(_))
                 || count > MAX_CHANGES
                 || bytes > MAX_UPLOAD
             {
@@ -184,6 +186,8 @@ impl State {
         }
         let mut batch = SaveSealedRequest {
             changes: Vec::new(),
+            archive: matches!(upload, Upload::Backup | Upload::Transfer(_))
+                .then_some(ArchiveOperationDto::Merge),
             replacement: None,
             transfer: match upload {
                 Upload::Transfer(ids) => Some(ids.clone()),
@@ -208,6 +212,7 @@ impl State {
                 length = serde_json::to_vec(&sealed)?.len();
                 batch = SaveSealedRequest {
                     changes: Vec::new(),
+                    archive: None,
                     transfer: None,
                     replacement: None,
                 };
