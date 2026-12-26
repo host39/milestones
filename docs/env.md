@@ -30,7 +30,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `TASKIES_REFERENCE_WRITES_ENABLED` | No | `false` | With Taskies links enabled, accept exact-sequence reciprocal references, one-off completion updates, recurring summaries, title and note edits, representable date and priority changes, and imported time for selected tasks and subtasks |
 | `TASKIES_TASK_CREATES_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow creating one explicitly selected Taskies task in the caller's chosen Milestones project |
 | `TASKIES_TASK_DELETIONS_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow exact deletion proof and revision-checked removal of reviewed linked leaf tasks |
-| `TASKIES_LINKS_ENABLED` | No | `false` | Enable the read-only Taskies planning projection. Requests use a bearer session and `X-Taskies-Link: 1` |
+| `TASKIES_LINKS_ENABLED` | No | `false` | Allow Taskies previews for accounts that the server may open. Requests use a bearer session and `X-Taskies-Link: 1`. Writes need the additional settings above |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
 | `DB_NAME` | Yes | none | Postgres database name |
