@@ -1,22 +1,13 @@
-//! SQLx provisions an isolated database per test on the disposable PostgreSQL service.
-
-mod common;
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DependencyId, DependencyScope, DependencyService, DomainResult, Edit, GoalService,
+    Dependency, DependencyId, DependencyScope, DependencyService, DomainResult, Edit, GoalService,
     PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
     WorkService,
 };
-use milestones_database::repositories::{
-    PgDependencyRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
-};
-use sqlx::{PgPool, query, query_as, query_scalar};
+use milestones_device::Store;
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 fn at(micros: i64) -> Timestamp {
     Timestamp::from_microsecond(micros).expect("valid fixture clock")
@@ -50,15 +41,13 @@ async fn project(projects: &ProjectService, owner: Uuid) -> DomainResult<Depende
     Ok(DependencyScope::Project(item.id()))
 }
 
-async fn fixture(pool: &PgPool, owner: Uuid) -> DomainResult<Fixture> {
+async fn fixture(device: &Store, owner: Uuid) -> DomainResult<Fixture> {
     let projects = ProjectService::new(
-        Arc::new(PgProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-            pool.clone(),
-        )))),
+        Arc::new(device.clone()),
+        Arc::new(GoalService::new(Arc::new(device.clone()))),
     );
-    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
-    let edges = DependencyService::new(Arc::new(PgDependencyRepository::new(pool.clone())));
+    let work = WorkService::new(Arc::new(device.clone()));
+    let edges = DependencyService::new(Arc::new(device.clone()));
     let project = project(&projects, owner).await?;
     let project_id = project.project_id();
     let root = projects.get(owner, project_id).await?;
@@ -93,21 +82,39 @@ async fn fixture(pool: &PgPool, owner: Uuid) -> DomainResult<Fixture> {
     })
 }
 
-async fn state(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, Option<i64>, bool)> {
-    query_as(
-        "SELECT r.revision, r.deleted_at, d.active FROM dependencies d
-              JOIN records r USING (owner_id, id, kind) WHERE r.id = $1",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await
+fn state(device: &Store, id: Uuid) -> DomainResult<(i64, Option<i64>, bool)> {
+    let content = device
+        .content("dependency", id)?
+        .expect("seeded dependency");
+    let row: Dependency = serde_json::from_slice(&content.bytes).expect("dependency");
+    let record = row.record();
+    Ok((
+        record.revision(),
+        record.deleted_at().map(Timestamp::as_microsecond),
+        !record.is_deleted(),
+    ))
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn scoped_edges_enforce_paths_ownership_and_typed_keys(pool: PgPool) -> TestResult {
-    let (owner, other_owner) = owners(&pool).await?;
-    let f = fixture(&pool, owner).await?;
+fn revise(device: &Store, row: &Dependency, revision: i64) -> DomainResult<()> {
+    let old = row.record();
+    let record = Record::restore(
+        old.owner(),
+        old.id(),
+        old.created_at(),
+        old.updated_at(),
+        revision,
+        old.deleted_at(),
+    )?;
+    let revised = Dependency::restore(record, row.blocker(), row.blocked())?;
+    let bytes = serde_json::to_vec(&revised).expect("fixture dependency");
+    device.load([("dependency", old.id(), Some(bytes.as_slice()))])
+}
+
+#[tokio::test]
+async fn scoped_edges_enforce_paths_ownership_and_typed_keys() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, other_owner) = (Uuid::now_v7(), Uuid::now_v7());
+    let f = fixture(&device, owner).await?;
     let edges = &f.edges;
     let dest = project(&f.projects, owner).await?;
     let foreign = project(&f.projects, other_owner).await?;
@@ -185,30 +192,15 @@ async fn scoped_edges_enforce_paths_ownership_and_typed_keys(pool: PgPool) -> Te
         );
     }
 
-    for (item, kind) in [(foreign.project_id(), "project"), (f.leaf.item_id, "task")] {
-        let result =
-            query("UPDATE dependencies SET blocker_id = $1, blocker_kind = $2 WHERE id = $3")
-                .bind(item)
-                .bind(kind)
-                .bind(id)
-                .execute(&pool)
-                .await;
-        assert!(
-            result
-                .unwrap_err()
-                .as_database_error()
-                .is_some_and(|err| err.is_foreign_key_violation())
-        );
-    }
     assert_eq!(edges.get(owner, id).await?, edge);
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn edits_check_the_whole_graph_and_only_live_pairs_are_reserved(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let f = fixture(&pool, owner).await?;
+#[tokio::test]
+async fn edits_check_the_whole_graph_and_only_live_pairs_are_reserved() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let f = fixture(&device, owner).await?;
     let edges = &f.edges;
     let a = DependencyScope::Work(f.leaf);
     let b = DependencyScope::Work(f.task);
@@ -228,11 +220,7 @@ async fn edits_check_the_whole_graph_and_only_live_pairs_are_reserved(pool: PgPo
                 .code(),
             "VALIDATION_ERROR"
         );
-        let reserved: bool = query_scalar("SELECT EXISTS(SELECT 1 FROM records WHERE id=$1)")
-            .bind(id)
-            .fetch_one(&pool)
-            .await?;
-        assert!(!reserved);
+        assert!(!device.has("dependency", id));
         assert_eq!(
             edges.update(change, source, dest).await.unwrap_err().code(),
             "VALIDATION_ERROR"
@@ -251,7 +239,7 @@ async fn edits_check_the_whole_graph_and_only_live_pairs_are_reserved(pool: PgPo
         "STALE_REVISION"
     );
     edges.delete(edit(changed.record(), 5)).await?;
-    assert_eq!(state(&pool, shortcut.id()).await?, (3, Some(5), false));
+    assert_eq!(state(&device, shortcut.id())?, (3, Some(5), false));
     assert!(edges.get(owner, shortcut.id()).await.is_err());
     assert_eq!(
         edges
@@ -276,12 +264,12 @@ async fn edits_check_the_whole_graph_and_only_live_pairs_are_reserved(pool: PgPo
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn concurrent_inverse_and_disjoint_additions_cannot_close_cycles(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
+#[tokio::test]
+async fn concurrent_inverse_and_disjoint_additions_cannot_close_cycles() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
     for disjoint in [false, true] {
-        let f = fixture(&pool, owner).await?;
+        let f = fixture(&device, owner).await?;
         let edges = &f.edges;
         let a = f.project;
         let b = project(&f.projects, owner).await?;
@@ -310,13 +298,11 @@ async fn concurrent_inverse_and_disjoint_additions_cannot_close_cycles(pool: PgP
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn newer_edges_roll_back_hierarchy_removal_and_sibling_tombstones(
-    pool: PgPool,
-) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let f = fixture(&pool, owner).await?;
+#[tokio::test]
+async fn exhausted_edges_roll_back_hierarchy_removal_and_sibling_tombstones() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let f = fixture(&device, owner).await?;
     let edges = &f.edges;
     let task = DependencyScope::Work(f.task);
     let leaf = DependencyScope::Work(f.leaf);
@@ -324,6 +310,7 @@ async fn newer_edges_roll_back_hierarchy_removal_and_sibling_tombstones(
     let kept = edges.create(owner, f.project, dest, None, at(3)).await?;
     let early = edges.create(owner, task, leaf, None, at(4)).await?;
     let late = edges.create(owner, leaf, dest, None, at(8)).await?;
+    revise(&device, &late, i64::MAX)?;
     let root = f.projects.get(owner, f.project.project_id()).await?;
     let parent = f.work.get(owner, f.task.parent, f.task.item_id).await?;
     let step = f.work.get(owner, f.leaf.parent, f.leaf.item_id).await?;
@@ -333,38 +320,21 @@ async fn newer_edges_roll_back_hierarchy_removal_and_sibling_tombstones(
         f.projects.delete(edit(root.record(), 5)).await,
     ] {
         assert_eq!(result.unwrap_err().code(), "STALE_REVISION");
-        for edge in [&kept, &early, &late] {
-            assert_eq!(state(&pool, edge.id()).await?, (1, None, true));
+        for edge in [&kept, &early] {
+            assert_eq!(state(&device, edge.id())?, (1, None, true));
         }
     }
     assert_eq!(f.projects.get(owner, root.id()).await?, root);
     assert_eq!(f.work.get(owner, f.task.parent, parent.id()).await?, parent);
     assert_eq!(f.work.get(owner, f.leaf.parent, step.id()).await?, step);
-    let revise = |revision| {
-        query("UPDATE records SET revision = $1 WHERE id = $2")
-            .bind(revision)
-            .bind(late.id())
-            .execute(&pool)
-    };
-    revise(i64::MAX).await?;
-    assert_eq!(
-        f.work
-            .delete(f.task.parent, edit(parent.record(), 9))
-            .await
-            .unwrap_err()
-            .code(),
-        "STALE_REVISION"
-    );
-    assert_eq!(f.work.get(owner, f.task.parent, parent.id()).await?, parent);
-    assert_eq!(f.work.get(owner, f.leaf.parent, step.id()).await?, step);
-    assert_eq!(state(&pool, early.id()).await?, (1, None, true));
-    assert_eq!(state(&pool, late.id()).await?, (i64::MAX, None, true));
-    revise(1_i64).await?;
+    assert_eq!(state(&device, early.id())?, (1, None, true));
+    assert_eq!(state(&device, late.id())?, (i64::MAX, None, true));
+    revise(&device, &late, 1)?;
     f.work
         .delete(f.task.parent, edit(parent.record(), 9))
         .await?;
     for edge in [early, late] {
-        assert_eq!(state(&pool, edge.id()).await?, (2, Some(9), false));
+        assert_eq!(state(&device, edge.id())?, (2, Some(9), false));
     }
     assert_eq!(edges.get(owner, kept.id()).await?, kept);
     assert_eq!(
@@ -378,13 +348,13 @@ async fn newer_edges_roll_back_hierarchy_removal_and_sibling_tombstones(
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn overlapping_project_cascades_only_bump_incident_edges_once(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let left = fixture(&pool, owner).await?;
-    let right = fixture(&pool, owner).await?;
-    let survivor = fixture(&pool, owner).await?;
+#[tokio::test]
+async fn overlapping_project_cascades_only_bump_incident_edges_once() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let left = fixture(&device, owner).await?;
+    let right = fixture(&device, owner).await?;
+    let survivor = fixture(&device, owner).await?;
     let edges = &left.edges;
     let kept = edges
         .create(
@@ -417,7 +387,7 @@ async fn overlapping_project_cascades_only_bump_incident_edges_once(pool: PgPool
         right.projects.delete(edit(b.record(), 4)),
     )?;
     for edge in removed {
-        assert_eq!(state(&pool, edge.id()).await?, (2, Some(4), false));
+        assert_eq!(state(&device, edge.id())?, (2, Some(4), false));
     }
     assert_eq!(
         edges.list(owner, PaginationOptions::default()).await?.items,
@@ -426,14 +396,12 @@ async fn overlapping_project_cascades_only_bump_incident_edges_once(pool: PgPool
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn concurrent_creations_and_redirects_cannot_outlive_endpoint_removal(
-    pool: PgPool,
-) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
+#[tokio::test]
+async fn concurrent_creations_and_redirects_cannot_outlive_endpoint_removal() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
     for delete_project in [true, false] {
-        let f = fixture(&pool, owner).await?;
+        let f = fixture(&device, owner).await?;
         let edges = &f.edges;
         let leaf = DependencyScope::Work(f.leaf);
         let dest = project(&f.projects, owner).await?;
@@ -455,11 +423,11 @@ async fn concurrent_creations_and_redirects_cannot_outlive_endpoint_removal(
         );
         deleted?;
         match added {
-            Ok(edge) => assert_eq!(state(&pool, edge.id()).await?, (2, Some(5), false)),
+            Ok(edge) => assert_eq!(state(&device, edge.id())?, (2, Some(5), false)),
             Err(error) => assert_eq!(error.code(), "ENTITY_NOT_FOUND"),
         }
         match redirected {
-            Ok(edge) => assert_eq!(state(&pool, edge.id()).await?, (3, Some(5), false)),
+            Ok(edge) => assert_eq!(state(&device, edge.id())?, (3, Some(5), false)),
             Err(error) => {
                 assert_eq!(error.code(), "ENTITY_NOT_FOUND");
                 assert_eq!(edges.get(owner, previous.id()).await?, previous);
