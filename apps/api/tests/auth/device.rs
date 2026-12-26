@@ -101,13 +101,19 @@ impl Server for Session {
 type Question = (Call, oneshot::Sender<Reply>);
 
 /// Two devices of one account, on a thread of their own like in a browser.
-async fn run(session: Session, me: Me, mut questions: mpsc::UnboundedReceiver<Question>) {
+async fn run(
+    session: Session,
+    me: Me,
+    mut questions: mpsc::UnboundedReceiver<Question>,
+    ready: oneshot::Sender<()>,
+) {
     let first = Engine::connect(session.clone(), me.clone(), None, None)
         .await
         .expect("the default vault opens");
     let second = Engine::connect(session, me, None, None)
         .await
         .expect("another device opens");
+    let _ = ready.send(());
     let mut turn = [&first, &second].into_iter().cycle();
     while let Some((call, answer)) = questions.recv().await {
         let device = turn.next().expect("devices");
@@ -184,10 +190,14 @@ struct Devices {
 }
 
 impl Devices {
-    fn start(&self, me: Me, token: String) {
-        let mut accounts = self.accounts.lock().expect("accounts");
-        accounts.entry(me.id).or_insert_with(|| {
+    async fn start(&self, me: Me, token: String) {
+        let ready = {
+            let mut accounts = self.accounts.lock().expect("accounts");
+            let std::collections::hash_map::Entry::Vacant(entry) = accounts.entry(me.id) else {
+                return;
+            };
             let (sender, questions) = mpsc::unbounded_channel();
+            let (initialized, ready) = oneshot::channel();
             let session = Session {
                 router: self.server.clone(),
                 token,
@@ -195,10 +205,12 @@ impl Devices {
             };
             thread::spawn(move || {
                 let runtime = Builder::new_current_thread().build().expect("runtime");
-                runtime.block_on(run(session, me, questions));
+                runtime.block_on(run(session, me, questions, initialized));
             });
-            sender
-        });
+            entry.insert(sender);
+            ready
+        };
+        ready.await.expect("both devices start");
     }
 }
 
@@ -274,7 +286,7 @@ async fn on_server(State(devices): State<Devices>, request: Request, next: Next)
             name: text(&user["displayName"]),
             username: text(&user["username"]),
         };
-        devices.start(me, token.to_owned());
+        devices.start(me, token.to_owned()).await;
     }
     Response::from_parts(parts, Body::from(body))
 }
