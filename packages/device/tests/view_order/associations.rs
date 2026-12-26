@@ -5,7 +5,6 @@ use milestones_core::{
 };
 use uuid::Uuid;
 
-use crate::common::TestResult;
 use crate::{Plan, Store};
 
 impl Store {
@@ -26,7 +25,7 @@ impl Store {
         Ok(label.id())
     }
 
-    pub(super) async fn associations(&self) -> TestResult {
+    pub(super) async fn associations(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         self.table(plan).await?;
         let Plan { project, a, b, .. } = plan;
@@ -65,7 +64,7 @@ impl Store {
         self.check_goals(plan).await
     }
 
-    async fn check_labels(&self, plan: Plan) -> TestResult {
+    async fn check_labels(&self, plan: Plan) -> DomainResult<()> {
         let Plan { a, b, c, .. } = plan;
         for (query, ids) in [
             (r#"label:"Café, MVP""#, vec![a, b]),
@@ -94,7 +93,7 @@ impl Store {
         Ok(())
     }
 
-    async fn check_goal_matches(&self, plan: Plan, query: &str) -> TestResult {
+    async fn check_goal_matches(&self, plan: Plan, query: &str) -> DomainResult<()> {
         let Plan { project, b, c, .. } = plan;
         assert_eq!(self.filtered(plan, query, 1, 1).await?, (3, vec![c]));
         assert_eq!(
@@ -113,7 +112,7 @@ impl Store {
         Ok(())
     }
 
-    async fn check_goals(&self, plan: Plan) -> TestResult {
+    async fn check_goals(&self, plan: Plan) -> DomainResult<()> {
         let Plan {
             project,
             board,

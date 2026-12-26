@@ -1,12 +1,11 @@
 use jiff::civil::date;
 use milestones_core::{
-    DomainResult, Edit, FieldChange, FieldType, FieldValue, NewField, PaginationOptions,
-    RoadmapEdit, RoadmapTask, Schedule, TaskStatus, ViewChange, ViewFilter, ViewPatch, WipLane,
-    WipLimit, WorkParent, WorkScope,
+    ChangeRepository, DomainResult, Edit, FieldChange, FieldType, FieldValue, NewField,
+    PaginationOptions, RoadmapEdit, RoadmapTask, Schedule, TaskStatus, ViewChange, ViewFilter,
+    ViewPatch, WipLane, WipLimit, WorkParent, WorkScope,
 };
 use uuid::Uuid;
 
-use crate::common::TestResult;
 use crate::{Plan, Store, done};
 
 fn range(task_id: Uuid, task_revision: i64) -> RoadmapEdit {
@@ -43,7 +42,7 @@ impl Store {
             .id())
     }
 
-    pub(super) async fn date_filters(&self) -> TestResult {
+    pub(super) async fn date_filters(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         let Plan {
             project,
@@ -126,7 +125,7 @@ impl Store {
         plan: Plan,
         field: Uuid,
         day: jiff::civil::Date,
-    ) -> TestResult {
+    ) -> DomainResult<()> {
         let other = self.plan().await?;
         let outside = self.date_field(other.project, "Foreign target").await?;
         let wrong = self.make_field(plan.project, FieldType::Number).await?.id();
@@ -159,7 +158,7 @@ impl Store {
         Ok(())
     }
 
-    async fn check_date_filter_deletion(&self, plan: Plan, field: Uuid) -> TestResult {
+    async fn check_date_filter_deletion(&self, plan: Plan, field: Uuid) -> DomainResult<()> {
         let Plan { project, table, .. } = plan;
         for (revision, source) in [
             (

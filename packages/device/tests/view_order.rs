@@ -23,9 +23,9 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    ChangeRepository, DomainResult, Edit, FieldService, GoalService, LabelService,
-    PaginationOptions, ProjectFields, ProjectPatch, ProjectService, ProjectStatus, Record,
-    TaskMove, TaskStatus, ViewFilter, ViewService, WorkFields, WorkParent, WorkScope, WorkService,
+    DomainResult, Edit, FieldService, GoalService, LabelService, PaginationOptions, ProjectFields,
+    ProjectPatch, ProjectService, ProjectStatus, Record, TaskMove, TaskStatus, ViewFilter,
+    ViewService, WorkFields, WorkParent, WorkScope, WorkService,
 };
 use milestones_device::Store as Device;
 use milestones_device::rows::{FieldRow, ProjectRow, WorkRow};

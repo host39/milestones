@@ -1,11 +1,10 @@
 use jiff::civil::date;
 use milestones_core::{
-    BoxError, DomainResult, Edit, Estimate, PaginationOptions, Priority, ProjectPatch, TaskFilter,
-    TaskMove, TaskStatus, ViewChange, ViewFilter, ViewPatch, WorkFields, WorkParent, WorkPatch,
+    DomainResult, Edit, Estimate, PaginationOptions, Priority, ProjectPatch, TaskFilter, TaskMove,
+    TaskStatus, ViewChange, ViewFilter, ViewPatch, WorkFields, WorkParent, WorkPatch,
 };
 use uuid::Uuid;
 
-use crate::common::TestResult;
 use crate::{Plan, Store, movement};
 
 fn parse(query: &str, reader: Uuid) -> DomainResult<ViewFilter> {
@@ -78,7 +77,7 @@ impl Store {
         query: &str,
         limit: u32,
         offset: u32,
-    ) -> Result<(u64, Vec<Uuid>), BoxError> {
+    ) -> DomainResult<(u64, Vec<Uuid>)> {
         let filter = parse(query, self.owner)?;
         let (revision, page) = self
             .views
@@ -119,7 +118,7 @@ impl Store {
         ))
     }
 
-    async fn check_siblings(&self, plan: Plan) -> TestResult {
+    async fn check_siblings(&self, plan: Plan) -> DomainResult<()> {
         let parent = WorkParent::Project(plan.project);
         let query = "status:inProgress,done";
         // Manual view rank puts C before B. The collection keeps project order.
@@ -178,7 +177,7 @@ impl Store {
         Ok(())
     }
 
-    async fn check_predicates(&self, plan: Plan) -> TestResult {
+    async fn check_predicates(&self, plan: Plan) -> DomainResult<()> {
         let Plan { a, b, c, .. } = plan;
         for (filter, expected) in [
             ("  ", vec![a, c, b]),
@@ -207,7 +206,7 @@ impl Store {
         Ok(())
     }
 
-    async fn check_pages(&self, plan: Plan) -> TestResult {
+    async fn check_pages(&self, plan: Plan) -> DomainResult<()> {
         let query = "status:inProgress,done";
         let filter = parse(query, self.owner)?;
         let hidden = self
@@ -227,7 +226,7 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn estimate_filters(&self) -> TestResult {
+    pub(crate) async fn estimate_filters(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         let Plan {
             project,
@@ -288,7 +287,7 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn saved_filter(&self) -> TestResult {
+    pub(crate) async fn saved_filter(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         self.prepare_filters(plan).await?;
         let Plan {
@@ -326,7 +325,7 @@ impl Store {
         self.move_filtered(plan, current, source).await
     }
 
-    async fn check_saved_filter_overrides(&self, plan: Plan) -> TestResult {
+    async fn check_saved_filter_overrides(&self, plan: Plan) -> DomainResult<()> {
         let Plan {
             project,
             table,
@@ -361,7 +360,7 @@ impl Store {
         Ok(())
     }
 
-    async fn move_filtered(&self, plan: Plan, current: Edit, source: &str) -> TestResult {
+    async fn move_filtered(&self, plan: Plan, current: Edit, source: &str) -> DomainResult<()> {
         let Plan {
             project,
             table,
@@ -393,7 +392,7 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn filters(&self) -> TestResult {
+    pub(crate) async fn filters(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         self.table(plan).await?;
         self.prepare_filters(plan).await?;
