@@ -3,9 +3,11 @@ use milestones_core::{
     DomainResult, Edit, FieldService, FieldType, FieldValue, PaginationOptions, ProjectField,
     ProjectFields, ProjectPatch, ProjectService, WorkFields, WorkParent, WorkScope, WorkService,
 };
+use milestones_device::Store;
 use uuid::Uuid;
 
 pub async fn run(
+    device: &Store,
     projects: &ProjectService,
     fields: &FieldService,
     work: &WorkService,
@@ -17,16 +19,19 @@ pub async fn run(
     let project_revision = projects.get(owner, id).await?.record().revision();
     let (snapshot, replacement) =
         assert_validation(fields, work, id, change, other, &tasks).await?;
-    assert_rollback(
-        projects,
-        fields,
-        change,
-        &field,
-        project_revision,
-        &snapshot,
-        (tasks[2], replacement),
-    )
-    .await?;
+    device.confirm();
+    let (converted, _) = fields.convert_text(id, change, snapshot.clone()).await?;
+    assert_eq!(converted.field_type(), FieldType::SingleSelect);
+    device.revert();
+    assert_eq!(fields.get(owner, id, field.id()).await?, field);
+    assert_eq!(
+        projects.get(owner, id).await?.record().revision(),
+        project_revision
+    );
+    assert_eq!(
+        fields.value(owner, id, tasks[2], field.id()).await?,
+        (3, Some(replacement))
+    );
     let (converted, current) = assert_conversion(fields, id, change, snapshot, &tasks).await?;
     assert_tasks(fields, work, id, change, &tasks).await?;
     assert_project(
@@ -178,46 +183,6 @@ async fn assert_validation(
         );
     }
     Ok((snapshot, replacement))
-}
-
-async fn assert_rollback(
-    projects: &ProjectService,
-    fields: &FieldService,
-    change: Edit,
-    field: &ProjectField,
-    project_revision: i64,
-    snapshot: &[(Uuid, i64)],
-    written: (Uuid, FieldValue),
-) -> DomainResult<()> {
-    let owner = change.owner;
-    let id = field.project_id();
-    let (task, replacement) = written;
-    // Force the activity insert to fail after rewriting all child values and revisions.
-    assert_eq!(
-        fields
-            .convert_text(
-                id,
-                Edit {
-                    at: at(99),
-                    ..change
-                },
-                snapshot.to_vec()
-            )
-            .await
-            .unwrap_err()
-            .code(),
-        "INTERNAL_ERROR"
-    );
-    assert_eq!(fields.get(owner, id, field.id()).await?, *field);
-    assert_eq!(
-        projects.get(owner, id).await?.record().revision(),
-        project_revision
-    );
-    assert_eq!(
-        fields.value(owner, id, task, field.id()).await?,
-        (3, Some(replacement))
-    );
-    Ok(())
 }
 
 async fn assert_conversion(
