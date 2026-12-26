@@ -192,10 +192,22 @@ async fn check_tools(world: &World, device: &Engine<Http>, mut rpc: Endpoint<'_>
     );
     edit["revision"] = updated["revision"].clone();
 
+    check_single_project_grant(world, &mut rpc, &allowed, iterations, edit, &link).await;
+    check_unlink_with_full_access(&mut rpc, &project, &task, link).await;
+}
+
+async fn check_single_project_grant(
+    world: &World,
+    rpc: &mut Endpoint<'_>,
+    allowed: &Value,
+    iterations: Value,
+    edit: Value,
+    link: &Value,
+) {
     // A hosted grant belongs to the token. Changing the account defaults leaves it intact.
     let allowed = allowed["id"].as_str().expect("other project");
     let selected;
-    let mut scoped = match &mut rpc {
+    let mut scoped = match rpc {
         Endpoint::Hosted(_) => {
             selected = connection(world, "Selected", Some(allowed)).await;
             Endpoint::Hosted(&selected)
@@ -231,6 +243,14 @@ async fn check_tools(world: &World, device: &Engine<Http>, mut rpc: Endpoint<'_>
             .await
             .expect("all projects");
     }
+}
+
+async fn check_unlink_with_full_access(
+    rpc: &mut Endpoint<'_>,
+    project: &Value,
+    task: &Value,
+    link: Value,
+) {
     let goals = rpc.tool("list_goals", json!({})).await.expect("goals");
     assert_eq!(goals["items"][0]["title"], "Publish");
     let query = json!({"projectId":project["id"]});
