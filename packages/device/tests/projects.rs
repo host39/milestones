@@ -304,7 +304,6 @@ fn child(
     let row = WorkRow {
         parent,
         item: WorkHeader::restore(record, fields, TaskStatus::Todo)?,
-        links: Default::default(),
         values: Default::default(),
         ranks: Default::default(),
     };
