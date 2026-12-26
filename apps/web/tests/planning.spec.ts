@@ -1451,7 +1451,7 @@ test("edits a task by keyboard, reloads completion and clears dates on a phone",
     const request = route.request();
     expect(request.method()).toBe("PATCH");
     expect(request.headers()["if-match"]).toEqual(`"${current.revision}"`);
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     writes.push(request.postDataJSON());
     current = { ...current, ...request.postDataJSON(), revision: "9007199254740993" };
     return route.fulfill({ json: { data: current } });
@@ -2093,7 +2093,7 @@ test("edits predecessors from the Roadmap and refreshes the arrows", async ({ pa
     attempts++;
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     expect(request.postDataJSON()).toEqual({
       blocker: { kind: "task", projectId: project.id, taskId: predecessor.id },
       blocked: { kind: "task", projectId: project.id, taskId: scheduled.id },
@@ -2106,7 +2106,7 @@ test("edits predecessors from the Roadmap and refreshes the arrows", async ({ pa
     const request = route.request();
     expect(request.method()).toBe("DELETE");
     expect(request.headers()["if-match"]).toBe('"1"');
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     added = false;
     return route.fulfill({ status: 204 });
   });

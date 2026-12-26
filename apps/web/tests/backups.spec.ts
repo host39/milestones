@@ -147,6 +147,8 @@ const test = base.extend<{
   },
 });
 
+test.use({ deviceFixture: false });
+
 test.beforeEach(async ({ page, device }) => {
   // Start the local engine for a signed-in account before opening Settings.
   expect(device.calls).toEqual([]);

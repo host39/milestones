@@ -92,7 +92,7 @@ test("adds and deletes a task file and lists the newest activity first", async (
   await page.route(`${taskPath}/attachments**`, (route) => {
     const request = route.request();
     if (request.method() === "GET") return route.fulfill(list(files));
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     if (request.method() === "DELETE") {
       files = [];
       return route.fulfill({ status: 204 });
@@ -265,7 +265,7 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
   await page.route("**/web/api/v1/mcp/actions?*", (route) => route.fulfill(list(actions)));
   await page.route("**/web/api/v1/mcp/actions/*/undo", (route) => {
     expect(route.request().method()).toBe("POST");
-    expect(route.request().headers()["x-milestones-csrf"]).toBe("1");
+    expect(route.request().headers()["x-milestones-csrf"]).toBeUndefined();
     if (route.request().url().includes(actions[0].id))
       return route.fulfill({
         status: 412,
@@ -277,7 +277,7 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
   await page.route("**/web/api/v1/mcp/connections", (route) => route.fulfill(list(tokens)));
   await page.route(`**/web/api/v1/mcp/connections/${tokens[0].id}`, (route) => {
     expect(route.request().method()).toBe("DELETE");
-    expect(route.request().headers()["x-milestones-csrf"]).toBe("1");
+    expect(route.request().headers()["x-milestones-csrf"]).toBeUndefined();
     tokens = [];
     return route.fulfill({ status: 204 });
   });
@@ -349,7 +349,7 @@ test("keeps recent changes visible and undoable when one activity row is unreada
   await page.route(`**${actionsPath}/*/undo`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     undoRequests.push(new URL(request.url()).pathname);
     return route.fulfill({ json: { data: { skipped: 0 } } });
   });

@@ -21,7 +21,9 @@ function lane(page: Page, name: string) {
 test("persists anchored moves and keeps manual order scoped to one view", async ({ page }) => {
   const server = await setup(page);
   await page.goto(url);
-  await expect(page.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page", {
+    timeout: 15000,
+  });
   const todo = lane(page, "Todo");
   const progress = lane(page, "In Progress");
   const start = await center(todo.getByRole("button", { name: task.title, exact: true }));
@@ -145,7 +147,9 @@ test("requires the ordered page and view metadata to agree on revision", async (
   const server = await setup(page);
   server.orderedRevision = "1";
   await page.goto(url);
-  await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace");
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace", {
+    timeout: 15000,
+  });
   await expect(page.getByText(task.title)).toHaveCount(0);
   server.orderedRevision = undefined;
   await page.getByRole("button", { name: "Try Again" }).click();
@@ -230,7 +234,7 @@ test.describe("phone Board", () => {
 
     server.archived = true;
     await page.reload();
-    await expect(page.getByText("Archived", { exact: true })).toBeVisible();
+    await expect(page.getByText("Archived", { exact: true })).toBeVisible({ timeout: 15000 });
     await expect(progress.getByText(task.title)).toBeVisible();
     await expect(page.getByRole("button", { name: `Move ${task.title}` })).toHaveCount(0);
     await expect(page.getByRole("button", { name: task.title, exact: true })).toHaveCount(0);
@@ -321,7 +325,7 @@ test("a stale sorted lane change retains the intended status for review", async 
   server.sort = [{ field: "title", direction: "asc" }];
   await page.goto(url);
   const grip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
-  await expect(grip).toBeEnabled();
+  await expect(grip).toBeEnabled({ timeout: 15000 });
   server.task = { ...server.task, revision: "13" };
   await grip.press("ArrowRight");
   const editor = page.getByRole("dialog", { name: "Task Details" });

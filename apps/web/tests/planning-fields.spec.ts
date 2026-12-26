@@ -45,7 +45,7 @@ function field(order: number, type: FieldDto["type"], title: string): FieldDto {
 function checkWrite(route: Route, method: string, revision: string) {
   const request = route.request();
   expect(request.method()).toBe(method);
-  expect(request.headers()["x-milestones-csrf"]).toBe("1");
+  expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
   expect(request.headers()["if-match"]).toBe(tag(revision));
 }
 

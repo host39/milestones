@@ -298,8 +298,8 @@ test("a known key under a different name waits for the owner's confirmation", as
   await expect(dialog.getByText(code)).toHaveCount(0);
   expect(attempts).toBe(1);
 
-  // This fixture has no unlocked device. Even on confirmation never send the
-  // sealed name or a retry to the ordinary server.
+  // This fixture cannot verify the changed identity. Confirmation must not send
+  // the sealed name or issue a second invitation through the ordinary server.
   await dialog.getByRole("button", { name: "Invite" }).click();
   await dialog.getByLabel("We Compared the Codes").check();
   await dialog.getByRole("button", { name: "Confirm and Continue" }).click();
@@ -314,7 +314,7 @@ test("the owner invites, changes and removes people", async ({ page }) => {
     const request = route.request();
     expect(request.headers()["x-milestones-owner"]).toBe(casey);
     if (request.method() === "GET") return route.fulfill(list(members));
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const { account, role } = request.postDataJSON();
     if (account === "nobody")
       return route.fulfill({

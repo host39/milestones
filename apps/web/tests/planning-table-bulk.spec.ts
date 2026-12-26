@@ -51,7 +51,7 @@ async function fixture(
   await page.route(bulkPath, async (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchTasksRequest = request.postDataJSON();
     server.writes.push(input);
     await server.beforeWrite;

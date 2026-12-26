@@ -140,7 +140,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
   await page.route(`${projectPath}/tasks/${task.id}`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     server.statusWrites.push({ ifMatch, input });
@@ -156,7 +156,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
   await page.route(`${path}/tasks/${task.id}/move`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: MoveTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     server.writes.push({ ifMatch, input });

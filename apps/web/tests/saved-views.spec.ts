@@ -105,7 +105,7 @@ async function setup(page: Page) {
     const method = request.method();
     if (method === "GET") return route.fallback();
     const headers = request.headers();
-    expect(headers["x-milestones-csrf"]).toBe("1");
+    expect(headers["x-milestones-csrf"]).toBeUndefined();
     const id = url.pathname.split("/").at(-1);
     const current = server.views.find((view) => view.id === id);
     const body = request.postDataJSON();

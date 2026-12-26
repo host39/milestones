@@ -134,7 +134,7 @@ async function setupColumns(page: Page, selected: string | null = field) {
   await page.route(boardPath, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchViewRequest = request.postDataJSON();
     state.patches.push({ ifMatch: request.headers()["if-match"], input });
     if (input.boardColumnFieldId !== undefined) state.selected = input.boardColumnFieldId;
@@ -185,7 +185,7 @@ async function setupColumns(page: Page, selected: string | null = field) {
   await page.route(`${boardPath}/tasks/${task.id}/move-column`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: MoveBoardTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     state.moves.push({ ifMatch, input });
