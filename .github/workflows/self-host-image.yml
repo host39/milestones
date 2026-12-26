@@ -116,7 +116,10 @@ jobs:
           npm install --prefix "$config/client" --no-audit --no-fund --no-package-lock --ignore-scripts "@serenity-kit/opaque@$opaque_version"
           export NODE_PATH="$config/client/node_modules"
           fixture="$config/recovery.json"
-          node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$base_url" backup "$fixture"
+          device="$config/device"
+          docker buildx build --file apps/api/Dockerfile --target smoke-device \
+            --output "type=local,dest=$device" .
+          node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$base_url" backup "$fixture" "$device"
 
           # A container on the bridge is not the reverse proxy.
           compose exec -T postgres bash -s <<'CHECK_PEER'
@@ -144,7 +147,7 @@ jobs:
             code=$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' "$base_url$path")
             [[ "$code" == '404' ]]
           done
-          for path in /api/v1/projects /web/api/v1/projects; do
+          for path in /api/v1/sealed/spaces /web/api/v1/sealed/spaces; do
             response=$(curl --silent --show-error --max-time 5 -H 'Accept: text/html' \
               -H "Origin: $WEB_ORIGIN" --output /dev/null \
               --write-out '%{http_code} %{content_type}' "$base_url$path")
@@ -153,12 +156,16 @@ jobs:
 
           mkdir "$config/backup"
           bash deploy/installation-backup.sh backup "$config/.env" "$project" "$config/backup"
+          curl --fail --silent --show-error --max-time 5 \
+            --retry 30 --retry-delay 2 --retry-all-errors \
+            "$base_url/health/ready" | jq -e '.status == "healthy" and .database == "up"'
+          node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$base_url" after-backup "$fixture" "$device"
           recover bash deploy/installation-backup.sh restore "$config/.env" "$recovery" "$config/backup"
           recovered_url="http://127.0.0.1:$recovery_port"
           curl --fail --silent --show-error --max-time 5 \
             --retry 30 --retry-delay 2 --retry-max-time 60 --retry-all-errors \
             "$recovered_url/health/ready" | jq -e '.status == "healthy" and .database == "up"'
-          node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$recovered_url" restore "$fixture"
+          node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$recovered_url" restore "$fixture" "$device"
 
       - name: Verify Authelia through the optional Caddy deployment
         run: bash scripts/check-compose-authelia.sh
