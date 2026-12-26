@@ -1,12 +1,11 @@
 use jiff::civil::date;
 use milestones_core::{
-    AggregateBy, AggregateField, AggregateGroup, Estimate, FieldChange, FieldType, FieldValue,
-    NumberStats, Priority, ProjectPatch, TaskStatus, ViewChange, ViewFilter, ViewPatch, WorkParent,
-    WorkPatch,
+    AggregateBy, AggregateField, AggregateGroup, DomainResult, Estimate, FieldChange, FieldType,
+    FieldValue, NumberStats, Priority, ProjectPatch, TaskStatus, ViewChange, ViewFilter, ViewPatch,
+    WorkParent, WorkPatch,
 };
 use uuid::Uuid;
 
-use crate::common::TestResult;
 use crate::{Plan, Store};
 
 fn saved() -> ViewFilter {
@@ -17,7 +16,7 @@ fn saved() -> ViewFilter {
 }
 
 impl Store {
-    pub(super) async fn aggregates(&self) -> TestResult {
+    pub(super) async fn aggregates(&self) -> DomainResult<()> {
         self.estimate_aggregates().await?;
         self.aggregate_scope().await?;
         let plan = self.plan().await?;
@@ -128,7 +127,7 @@ impl Store {
         Ok(())
     }
 
-    async fn estimate_aggregates(&self) -> TestResult {
+    async fn estimate_aggregates(&self) -> DomainResult<()> {
         let Plan {
             project,
             table,
@@ -185,7 +184,7 @@ impl Store {
         Ok(())
     }
 
-    async fn aggregate_scope(&self) -> TestResult {
+    async fn aggregate_scope(&self) -> DomainResult<()> {
         let Plan {
             project,
             table,

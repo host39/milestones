@@ -1,7 +1,7 @@
 use jiff::civil::date;
 use milestones_core::{
-    BoardSwimlane, ColumnLane, ColumnValue, DomainResult, TaskStatus, ViewChange, ViewFilter,
-    ViewPatch, WipLane, WipLimit,
+    BoardSwimlane, ChangeRepository, ColumnLane, ColumnValue, DomainResult, TaskStatus, ViewChange,
+    ViewFilter, ViewPatch, WipLane, WipLimit,
 };
 use uuid::Uuid;
 
