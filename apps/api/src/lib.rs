@@ -93,7 +93,7 @@ pub(crate) fn assemble_app(dependencies: AppDependencies) -> (Router, AppState) 
         encryption: Arc::clone(&encryption),
         hosted: Arc::new(hosted::Hosted::new(&auth)),
         attachments,
-        audit: PgAuditRepository::new(db.clone()),
+        audit: PgAuditRepository::new(db.clone(), operator_sealer(&auth)),
         jobs: PgJobRepository::new(db.clone()),
         provider_slots: Arc::new(admission::Queue::new(8, "PROVIDER_BUSY")),
         config: Arc::new(config),
