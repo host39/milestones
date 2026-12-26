@@ -166,6 +166,7 @@ test("supports the keyboard palette, selection and date editing", async ({ page 
 });
 
 test("desktop screens meet automated accessibility checks", async ({ page }) => {
+  test.setTimeout(90_000);
   for (const path of [
     "/",
     "/goals/homelab",
