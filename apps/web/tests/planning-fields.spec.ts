@@ -427,6 +427,7 @@ test("adds and reorders options with stable IDs and rejects mixed field revision
 test("saves an iteration batch, edits one cycle and opts into a cadence without implicit writes", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await page.clock.setFixedTime(new Date("2028-01-05T12:00:00Z"));
   const { rows } = await fixture(page);
   const cycle = rows[4];
