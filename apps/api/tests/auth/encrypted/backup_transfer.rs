@@ -228,6 +228,14 @@ async fn a_former_viewer_can_transfer_a_supplied_protected_backup_without_claimi
     let grant = format!("{path}/members/{}", me(&admin).id);
     ask(&owner, "DELETE", &grant, "", Value::Null).await;
     viewer.sync().await?;
+    assert_eq!(
+        try_ask(&viewer, "GET", &work, "", Value::Null).await.status,
+        404
+    );
+
+    // On a fresh device there is no previous copy of the shared space to check locally.
+    let transport = line(&router, &admin, false);
+    let (viewer, _) = start(&transport, &admin).await;
     let original_status = async || try_ask(&viewer, "GET", &work, "", Value::Null).await.status;
     assert_eq!(original_status().await, 404);
 
@@ -246,8 +254,7 @@ async fn a_former_viewer_can_transfer_a_supplied_protected_backup_without_claimi
     let ordinary = viewer
         .restore_backup(archive.clone(), password.clone(), None)
         .await;
-    // The device still knows the IDs from the former share and refuses the merge locally.
-    assert_eq!(code(ordinary), "BACKUP_CONFLICT");
+    assert_eq!(code(ordinary), "RECORD_ID_RESERVED");
     assert_eq!(original_status().await, 404);
     assert!(titles(&viewer, PROJECTS).await.is_empty());
 
