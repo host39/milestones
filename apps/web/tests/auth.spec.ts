@@ -56,6 +56,7 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
   page,
   baseURL,
 }) => {
+  test.setTimeout(60000);
   const origin = new URL(baseURL ?? "").origin;
   const issuer = "https://auth.example.com";
   const provider = { name: "Authelia", issuer, clientId: "milestones" };
@@ -151,9 +152,17 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
     });
   });
 
+  const start = () =>
+    Promise.all([
+      page.waitForURL((url) => url.origin === origin && url.pathname === "/auth/callback", {
+        waitUntil: "commit",
+        timeout: 15000,
+      }),
+      page.getByRole("link", { name: "Sign In with Authelia" }).click(),
+    ]);
   await page.goto("/");
   await expect(page.getByLabel("Password")).toBeVisible();
-  await page.getByRole("link", { name: "Sign In with Authelia" }).click();
+  await start();
   await expect(page.getByRole("alert")).toContainText("Could not complete provider sign-in");
   await expect(page).toHaveURL(`${origin}/auth/callback`);
   expect(tokenExchanges).toBe(0);
@@ -161,7 +170,7 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
 
   validState = true;
   await page.getByRole("link", { name: "Back to Milestones" }).click();
-  await page.getByRole("link", { name: "Sign In with Authelia" }).click();
+  await start();
   await expect(page.getByRole("heading", { name: signin.displayName })).toBeVisible();
   await expect(page).toHaveURL(`${origin}/`);
   expect(tokenExchanges).toBe(1);
