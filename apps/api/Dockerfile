@@ -21,6 +21,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     sh packages/wasm/scripts/build.sh
 
+# Export the same device used by the bundled browser app for the disposable restore smoke test.
+FROM scratch AS smoke-device
+COPY --from=wasm /app/packages/wasm/pkg/milestones_wasm.js /milestones_wasm.mjs
+COPY --from=wasm /app/packages/wasm/pkg/milestones_wasm_bg.wasm /milestones_wasm_bg.wasm
+
 FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS web
 WORKDIR /app
 
