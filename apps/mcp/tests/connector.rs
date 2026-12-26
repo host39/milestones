@@ -1,5 +1,8 @@
 //! The program against a real server.
 
+#[path = "connector/tools.rs"]
+mod tools;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -221,6 +224,10 @@ async fn request(bridge: &mut Bridge, method: &str, params: Value) -> Value {
 async fn call(bridge: &mut Bridge, tool: &str, arguments: Value) -> Result<Value, String> {
     let params = json!({"name": tool, "arguments": arguments});
     let answer = request(bridge, "tools/call", params).await;
+    tool_result(&answer)
+}
+
+fn tool_result(answer: &Value) -> Result<Value, String> {
     if let Some(message) = answer["error"]["message"].as_str() {
         return Err(message.to_owned());
     }
