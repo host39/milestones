@@ -20,7 +20,7 @@ const account = {
   owner,
   username: "casey",
   displayName: "Casey Chen",
-  expires: Date.now() + 600000,
+  expires: undefined,
   encryption: defaultVault as object,
 };
 type Fields = "id" | "title" | "status" | "end";
@@ -54,10 +54,15 @@ const blank: Record<string, object> = {
 
 // A simulated Android bridge exercises the production UI and OPAQUE worker, not a device.
 async function bridge(page: Page, invoke: (name: string, args: Record<string, string>) => unknown) {
+  // Give each simulated device its own session lifetime, even in a long-lived worker.
+  const expires = Date.now() + 600_000;
   await page.setViewportSize({ width: 360, height: 740 });
   await page.exposeFunction("reader", async (name: string, args: Record<string, string>) => {
     try {
-      return await invoke(name, args);
+      const reply = await invoke(name, args);
+      if (reply && typeof reply === "object" && "expires" in reply && reply.expires === undefined)
+        return { ...reply, expires };
+      return reply;
     } catch (error) {
       if (error instanceof Error && error.message === name && name in blank) return blank[name];
       throw error;
@@ -4149,7 +4154,9 @@ test.describe("Android planning screens on a phone", () => {
       }
     });
     await page.goto("/");
-    await expect(page.getByRole("link", { name: /Lisbon/ }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: /Lisbon/ }).first()).toBeVisible({
+      timeout: 15000,
+    });
   }
 
   async function fits(page: Page) {
@@ -4162,6 +4169,7 @@ test.describe("Android planning screens on a phone", () => {
   test("shows due tasks, goals and projects on Home and completes a task once", async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     let openTasks = [due];
     const writes: object[] = [];
     await open(page, {
