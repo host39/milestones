@@ -13,6 +13,7 @@ use tower::ServiceExt;
 use url::Url;
 use url::form_urlencoded::Serializer;
 
+use crate::encrypted::{line, start};
 use crate::mcp::{MCP, message, rpc, tokens};
 use crate::{app_with_storage, config, data, post, read, register, request, send};
 
@@ -39,6 +40,7 @@ async fn reconnecting_oauth_and_the_local_connector_does_not_restore_revoked_tok
     configuration.web_origin = Some(SITE.parse().unwrap());
     let app = app_with_storage(pool, &auth, None, configuration);
     let root = register(&app, "root", Some(setup.expose())).await;
+    start(&line(&app, &root, false), &root).await;
     let session = data(&root, "token");
     let account = root["data"]["user"]["id"].as_str().unwrap();
     let cookie = format!("__Host-milestones={session}");
@@ -86,7 +88,7 @@ async fn reconnecting_oauth_and_the_local_connector_does_not_restore_revoked_tok
     };
 
     let (old, _) = approve("Old planner").await;
-    owner
+    let paused_settings = owner
         .write(
             "PUT",
             "/api/v1/mcp/settings",
@@ -94,6 +96,12 @@ async fn reconnecting_oauth_and_the_local_connector_does_not_restore_revoked_tok
             json!({"enabled":false, "allowDestructive":false, "projectIds":null}),
         )
         .await;
+    assert_eq!(
+        paused_settings.status,
+        StatusCode::OK,
+        "{}",
+        paused_settings.body
+    );
     let (paused, consent) = approve("Second planner").await;
     assert!(consent.contains("Old planner (MCP)"));
     let revoked = owner
@@ -124,7 +132,10 @@ async fn reconnecting_oauth_and_the_local_connector_does_not_restore_revoked_tok
             &[],
         )
         .await;
-        assert_eq!(reply.status, status);
+        assert_eq!(reply.status, status, "{}", reply.body);
+        if status == StatusCode::OK {
+            assert!(reply.body["result"]["tools"].is_array(), "{}", reply.body);
+        }
     }
 }
 
@@ -209,6 +220,7 @@ async fn clients_connect_with_oauth(pool: DbPool) {
     configuration.web_origin = Some(SITE.parse().unwrap());
     let app = app_with_storage(pool, &auth, None, configuration);
     let root = register(&app, "root", Some(setup.expose())).await;
+    start(&line(&app, &root, false), &root).await;
     let session = data(&root, "token");
     let account = root["data"]["user"]["id"].as_str().unwrap();
     let cookie = format!("__Host-milestones={session}");
@@ -296,6 +308,7 @@ async fn clients_connect_with_oauth(pool: DbPool) {
     let signed_out = decide(&app, "other=1", SITE, &allowed).await;
     assert_eq!(signed_out.status, StatusCode::UNAUTHORIZED);
     let other = register(&app, "another", None).await;
+    start(&line(&app, &other, false), &other).await;
     let other_session = data(&other, "token");
     let other_cookie = format!("__Host-milestones={other_session}");
     let switched = decide(&app, &other_cookie, SITE, &allowed).await;
@@ -341,7 +354,10 @@ async fn clients_connect_with_oauth(pool: DbPool) {
         assert_eq!(body["expires_in"], 30 * 24 * 60 * 60);
         let access = body["access_token"].as_str().unwrap();
         let listed = rpc(&app, Some(access), MCP, list(), &[]).await;
-        let tools = listed.body["result"]["tools"].as_array().unwrap();
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+        let tools = listed.body["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected tools, got {}", listed.body));
         assert_eq!(
             tools.iter().any(|tool| tool["name"] == "create_task"),
             writes
