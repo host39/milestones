@@ -12,7 +12,9 @@ The local `milestones-mcp` process opens the same records on the user’s comput
 
 Backup creation and import remain in device Settings. The hosted connector has no archive jobs or backup tools. AI backup export is tracked in #402.
 
-Taskies links must use the encrypted planning engine. A linked operation that the peer cannot perform returns an explicit unavailable result. The cross-application protocol and integration test also depend on Taskies #347.
+Taskies initiates each sync. Its native client sends the signed-in owner’s bearer session and `X-Taskies-Link: 1`. The [server settings](../env.md) enable previews, reference writes, task creation and deletion separately. When the owner allows server access, RSAuth opens the account for one bounded job. The device engine checks the peer’s sequence against the encrypted snapshot and applies linked changes through the ordinary task and label writers. A concurrent change can require a fresh pull.
+
+Task links, imported time entries and recurrence summaries stay in the owner’s private space, including when a task belongs to a shared project. Removing a reference also removes its imported details. With **Only my devices can open it**, the hosted endpoint refuses reads and writes. People can still view and edit their saved references on an open device. Cross-application sync also requires [Taskies #347](https://github.com/host39/taskies/issues/347).
 
 ## Consequences
 
