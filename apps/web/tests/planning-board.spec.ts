@@ -195,9 +195,9 @@ test.describe("phone Board", () => {
           type: "touchMove",
           touchPoints: [point],
         });
-        return destination.getAttribute("data-before");
+        return x === point.x && (await destination.getAttribute("data-before")) === "true";
       })
-      .toBe("true");
+      .toBe(true);
     await expect(progress.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
     await expect(destination).toBeInViewport({ ratio: 0.9 });
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
