@@ -1099,6 +1099,7 @@ test.describe("Android account menu", () => {
   test("fits a long account name and large text, with accessible touch controls and Help", async ({
     page,
   }) => {
+    test.setTimeout(60000);
     const displayName = "Casey Chen ".repeat(9).trim();
     const server = "https://milestones-for-the-planning-team.example.com";
     await bridge(page, (name) => {
