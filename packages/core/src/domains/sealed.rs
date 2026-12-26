@@ -816,8 +816,8 @@ impl SealedService {
         }
         if !self.is_initialized(member.account).await? {
             return Err(DomainError::business_rule(
-                "This person has not turned on encryption, so they could not open it.",
-                "MEMBER_NOT_ENCRYPTED",
+                "This person must sign in before they can open a shared space.",
+                "MEMBER_KEY_UNAVAILABLE",
             ));
         }
         if !self
