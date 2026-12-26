@@ -130,6 +130,13 @@ const calls = {
       throw error;
     }
   },
+  async startOver(account: Account, name: string, kid: string) {
+    const place = memoryPlace(vaultServer, name);
+    const seen = await readMemory(place);
+    await Device.startOver(host(account.id, place, seen), kid);
+    unlocked = undefined;
+    await Promise.all([forgetMemory(place), kept?.drop()]);
+  },
   forgetMemory: (name: string) => forgetMemory(memoryPlace(vaultServer, name)),
 
   async sync() {

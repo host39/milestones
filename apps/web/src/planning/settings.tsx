@@ -1,5 +1,4 @@
 import type { UserResponse } from "@rsauth/contracts";
-import { isEncrypted } from "@web/api/browser";
 import { PasswordSettings } from "@web/auth/password-settings";
 import { SessionSettings } from "@web/auth/sessions";
 import { EncryptionSettings } from "@web/encryption/settings";
@@ -86,15 +85,7 @@ export function Settings({
         close={back}
       />
     );
-  if (screen)
-    return (
-      <Backup
-        {...backup}
-        username={account.username}
-        mode={screen}
-        close={back}
-      />
-    );
+  if (screen) return <Backup {...backup} username={account.username} mode={screen} close={back} />;
   return (
     <Modal title="Settings" variant="small-dialog" close={close}>
       <div className="dialog-form">
@@ -105,7 +96,7 @@ export function Settings({
             Encryption
           </button>
         )}
-        {verified && !isEncrypted() && (
+        {verified && (
           <>
             <button type="button" className="control" onClick={() => setScreen("password")}>
               Change Password

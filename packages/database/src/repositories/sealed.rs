@@ -1,7 +1,5 @@
 //! Encrypted records in their spaces. What an account may do is decided in `SealedService`.
 
-use std::collections::BTreeMap;
-
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
     BackupTransfer, ObservedAccount, Sealed, SealedChange, SealedFile, SealedRecord,
@@ -102,7 +100,7 @@ const WRITE: &str = concat!(
     " JOIN sealed_spaces s ON s.id = c.space_id
      ON CONFLICT (space_id, kind, id) DO UPDATE SET version = excluded.version, seq = excluded.seq,
        file_id = excluded.file_id, kid = excluded.kid, sealed = excluded.sealed,
-       removed = excluded.removed"
+       removed = excluded.removed, feed_position = excluded.feed_position"
 );
 
 const ADVANCE: &str = "UPDATE sealed_spaces s SET seq = c.seq
@@ -392,24 +390,66 @@ impl PgSealedRepository {
         }
     }
 
-    /// Create the account space after RSAuth has committed its vault. Lock that same vault so a
-    /// concurrent start over cannot leave an account space without its key.
+    pub async fn taskies_positions(
+        &self,
+        owner: Uuid,
+        after: i64,
+    ) -> DomainResult<Vec<(String, Uuid, i64)>> {
+        let records = sqlx::query_as(
+            "SELECT r.kind, r.id, max(r.feed_position) AS at
+             FROM sealed_records r JOIN sealed_spaces s ON s.id=r.space_id
+             WHERE s.owner_id=$1 AND r.kind IN ('project','work','label') AND r.feed_position > $2
+             GROUP BY r.kind, r.id ORDER BY at LIMIT 100001",
+        )
+        .bind(owner)
+        .bind(after)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        if records.len() > 100_000 {
+            return Err(DomainError::business_rule(
+                "This account exceeds the server’s linked work limit.",
+                "TASKIES_PULL_UNAVAILABLE",
+            ));
+        }
+        Ok(records)
+    }
+
+    pub async fn due_accounts(&self) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT owner_id FROM sealed_accounts
+             WHERE next_upkeep_at <= now() ORDER BY next_upkeep_at, owner_id LIMIT 6",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub async fn schedule_next(&self, account: Uuid, succeeded: bool) -> DomainResult<()> {
+        sqlx::query("UPDATE sealed_accounts SET next_upkeep_at = now() +
+                    CASE WHEN $2 THEN interval '1 day' ELSE interval '15 minutes' END WHERE owner_id=$1")
+            .bind(account).bind(succeeded).execute(&self.pool).await.map_err(failed)?;
+        Ok(())
+    }
+
+    /// The vault FK makes account initialization atomic with concurrent vault deletion.
     pub async fn initialize_account(&self, owner: Uuid) -> DomainResult<bool> {
         let mut tx = self.pool.begin().await.map_err(failed)?;
-        let vault: Option<Uuid> =
-            sqlx::query_scalar("SELECT user_id FROM auth.vaults WHERE user_id = $1 FOR KEY SHARE")
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(failed)?;
-        if vault.is_none() {
-            return Ok(false);
+        let result = sqlx::query(
+            "INSERT INTO sealed_accounts (owner_id) VALUES ($1) ON CONFLICT DO NOTHING",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await;
+        if let Err(error) = result {
+            if error
+                .as_database_error()
+                .is_some_and(|db| db.is_foreign_key_violation())
+            {
+                return Ok(false);
+            }
+            return Err(failed(error));
         }
-        sqlx::query("INSERT INTO sealed_accounts (owner_id) VALUES ($1) ON CONFLICT DO NOTHING")
-            .bind(owner)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
         sqlx::query(
             "INSERT INTO sealed_spaces (id, owner_id, kind) VALUES ($1, $1, 'account')
              ON CONFLICT (id) DO NOTHING",
@@ -599,40 +639,12 @@ impl SealedRepository for PgSealedRepository {
         let columns: Columns<'_> = changes.iter().collect();
         let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
         let mut tx = self.pool.begin_session_write().await?;
-        // A start-over holds the vault before deleting its spaces. Use the same lock order and
-        // hold each current key through commit, including when a group member is removed.
-        let account_spaces: Vec<_> = spaces
-            .iter()
-            .filter(|space| space.scope == SpaceScope::Account)
-            .map(|space| space.id)
-            .collect();
-        let group_spaces: Vec<_> = spaces
-            .iter()
-            .filter(|space| space.scope != SpaceScope::Account)
-            .map(|space| space.id)
-            .collect();
-        let account_keys = sqlx::query_as::<_, (Uuid, String)>(
-            "SELECT user_id, kid FROM auth.vaults WHERE user_id = ANY($1)
-             ORDER BY user_id FOR SHARE",
-        )
-        .bind(&account_spaces)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(failed)?;
-        let group_keys = sqlx::query_as::<_, (Uuid, String)>(
-            "SELECT g.id, g.kid FROM auth.sharing_groups g JOIN auth.sharing_members m ON m.group_id=g.id
-             WHERE g.id = ANY($1) AND m.user_id=$2 AND m.accepted ORDER BY g.id FOR SHARE OF g,m",
-        ).bind(&group_spaces).bind(account).fetch_all(&mut *tx).await.map_err(failed)?;
-        let keys: BTreeMap<_, _> = account_keys.into_iter().chain(group_keys).collect();
-        if changes
-            .iter()
-            .any(|change| keys.get(&change.space) != Some(&change.content.kid))
-        {
-            return Err(DomainError::business_rule(
-                "The key or membership changed before the write. Reload the records and try again.",
-                "ENCRYPTION_KEY_REPLACED",
-            ));
-        }
+        let owners: Vec<Uuid> = spaces.iter().map(|space| space.owner).collect();
+        sqlx::query("SELECT owner_id FROM sealed_accounts WHERE owner_id=ANY($1) ORDER BY owner_id FOR UPDATE")
+            .bind(&owners)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
         sqlx::query(LOCK_SPACES)
             .bind(&ids)
             .execute(&mut *tx)
