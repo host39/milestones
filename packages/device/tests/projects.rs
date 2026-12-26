@@ -345,7 +345,7 @@ async fn cascade_rolls_back_exhausted_work_and_skips_existing_tombstones() -> Do
     child(&device, &project, Some(task), leaf, 3, i64::MAX, false)?;
     child(&device, &project, Some(task), deleted, 1, 1, true)?;
     let failed = projects.delete(edit(project.record(), 2)).await;
-    assert_eq!(failed.unwrap_err().code(), "STALE_REVISION");
+    assert_eq!(failed.unwrap_err().code(), "REVISION_LIMIT");
     assert_eq!(projects.get(owner, project.id()).await?, project);
     assert_eq!(state(&device, task, "work")?, (1, 1, None));
     assert_eq!(state(&device, leaf, "work")?, (i64::MAX, 3, None));
