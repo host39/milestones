@@ -176,7 +176,7 @@ function describe({ account, code, count, name, target, title }: Problem) {
     case "CONTACT_UNAVAILABLE":
       return `Couldn’t check the key for ${name}. Sharing updates for ${named} are paused. Refresh to try again`;
     case "KEY_MISSING":
-      return `${name} can’t open ${place} until they turn on encryption`;
+      return `Waiting for ${name}’s sharing key before they can open ${place}. Ask them to sign in and open Milestones`;
     case "KEY_NEW":
       return `Sharing with ${name} waits until you check their key`;
     case "KEY_CHANGED":
@@ -186,7 +186,7 @@ function describe({ account, code, count, name, target, title }: Problem) {
     case "MEMBER_NEW":
       return `Check whether ${name} should have direct access to ${named}. If they shouldn’t, remove them there`;
     case "TASKS_ORPHANED":
-      return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Check them on another device before making a full backup or turning encryption off`;
+      return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Check them on another device before making a full backup`;
     case "ASSIGNMENTS_PENDING":
       return `Couldn’t remove former members from ${count === 1 ? "1 task" : `${count} tasks`} in ${named}. Assignments do not grant access`;
     case "WENT_BACK":
