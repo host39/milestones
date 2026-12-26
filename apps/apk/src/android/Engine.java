@@ -26,7 +26,7 @@ import org.json.JSONObject;
  */
 final class Engine implements Backup.Device {
     private static final long TIMEOUT = TimeUnit.MINUTES.toNanos(5);
-    /** The device has to be unlocked again, or encryption is off now. */
+    /** The device has to be unlocked again before it can read or change records. */
     private static final List<String> LOCKING = Arrays.asList(
             "ENCRYPTION_LOCKED", "ENCRYPTION_ROLLBACK", "ENCRYPTION_STARTED_OVER",
             "ONLY_MY_DEVICES", "ENCRYPTION_UNPROVEN");

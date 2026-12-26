@@ -545,7 +545,7 @@ async fn names(
         (status = 404, description = "No such space", body = ErrorResponse),
         (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 422, description = "MEMBER_NOT_ENCRYPTED, ALREADY_MEMBER, TOO_MANY_MEMBERS or TOO_MANY_INVITATIONS", body = ErrorResponse),
+        (status = 422, description = "MEMBER_KEY_UNAVAILABLE, ALREADY_MEMBER, TOO_MANY_MEMBERS or TOO_MANY_INVITATIONS", body = ErrorResponse),
         (status = 429, description = "INVITE_RATE_LIMITED", body = ErrorResponse)
     )
 )]
