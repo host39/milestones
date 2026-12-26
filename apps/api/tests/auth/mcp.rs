@@ -975,7 +975,8 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
     .await
     .unwrap();
     let task_id = task["id"].as_str().unwrap();
-    let from = format!("/api/v1/projects/{source}/tasks/{task_id}");
+    let source_path = format!("/api/v1/projects/{source}");
+    let from = format!("{source_path}/tasks/{task_id}");
     let to = format!("/api/v1/projects/{target}/tasks/{task_id}");
 
     for (tool, arguments) in [
@@ -1019,7 +1020,12 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
         member.get(&private_path).await.status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(member.get(&to).await.status, StatusCode::NOT_FOUND);
+    for path in [&source_path, &from, &to] {
+        assert_eq!(member.get(path).await.status, StatusCode::NOT_FOUND);
+    }
+    let unchanged = owner.get(&private_path).await;
+    assert_eq!(unchanged.status, StatusCode::OK);
+    assert_eq!(unchanged.body["data"]["goalId"], Value::Null);
     assert_eq!(owner.get(&from).await.status, StatusCode::OK);
 
     let mut move_project = move_project;
@@ -1028,12 +1034,33 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
         .await
         .unwrap();
     assert_eq!(moved["goalId"], goal);
-    assert_eq!(member.get(&private_path).await.status, StatusCode::OK);
+    // The hosted change saves the goal link. A new project group still needs
+    // the owner's device to publish its key on sync.
+    assert_eq!(
+        member.get(&private_path).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let linked = owner.get(&private_path).await;
+    assert_eq!(linked.status, StatusCode::OK);
+    assert_eq!(linked.body["data"]["goalId"], goal);
+    let shared = member.get(&private_path).await;
+    assert_eq!(shared.status, StatusCode::OK);
+    assert_eq!(data(&shared.body, "title"), "Private project");
+    assert_eq!(member.get(&source_path).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(member.get(&to).await.status, StatusCode::NOT_FOUND);
     let mut move_task = move_task;
     move_task["confirmSharing"] = json!(true);
     let moved = call(&app, &token, "move_task", move_task).await.unwrap();
     assert_eq!(moved["projectId"], target);
-    assert_eq!(member.get(&to).await.status, StatusCode::OK);
+    let visible = member.get(&to).await;
+    assert_eq!(visible.status, StatusCode::OK);
+    assert_eq!(data(&visible.body, "id"), task_id);
+    assert_eq!(data(&visible.body, "projectId"), target);
+    assert_eq!(member.get(&source_path).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(member.get(&from).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(owner.get(&source_path).await.status, StatusCode::OK);
+    assert_eq!(owner.get(&from).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(owner.get(&to).await.status, StatusCode::OK);
 
     let comment = member
         .write(
