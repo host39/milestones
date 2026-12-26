@@ -15,14 +15,13 @@ headers {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-anonymous-shared
 }
 
 docs {
   **Endpoint:** GET /api/v1/shared
 
-  **This test verifies:** The route needs a signed-in account.
+  **This test verifies:** The API does not expose this retired route.
 }
