@@ -22,21 +22,16 @@ mod tests;
 /// Another device changed a record first, or the caller's role changed.
 pub const SEALED_CONFLICT: &str = "SEALED_CONFLICT";
 pub const SEALED_HISTORY_CHANGED: &str = "SEALED_HISTORY_CHANGED";
-/// The account is encrypted, so the routes that read or write plaintext are closed to it.
-pub const ACCOUNT_ENCRYPTED: &str = "ACCOUNT_ENCRYPTED";
-/// The account is not encrypted.
-pub const ACCOUNT_NOT_ENCRYPTED: &str = "ACCOUNT_NOT_ENCRYPTED";
+/// No app data space exists yet. The device must initialize the account vault.
+pub const VAULT_MISSING: &str = "VAULT_MISSING";
 
-/// HTTP conflicts. A changed history requires a fresh decision, never an automatic retry.
-/// The last three are RSAuth's.
-pub const CONFLICTS: [&str; 7] = [
+/// HTTP conflicts. A changed history requires a fresh decision.
+pub const CONFLICTS: [&str; 5] = [
     SEALED_CONFLICT,
     SEALED_HISTORY_CHANGED,
-    ACCOUNT_ENCRYPTED,
-    ACCOUNT_NOT_ENCRYPTED,
+    VAULT_MISSING,
     "ENCRYPTION_REQUIRED",
     "ENCRYPTION_KEY_REPLACED",
-    "ENCRYPTION_OFF",
 ];
 
 /// Most records on the ordinary changes route. Larger edits take the backup restore route.
@@ -366,7 +361,7 @@ pub fn backup_conflict() -> DomainError {
 
 #[async_trait]
 pub trait SealedRepository: Send + Sync {
-    async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool>;
+    async fn is_initialized(&self, account: Uuid) -> DomainResult<bool>;
 
     /// The spaces the account can open, through its own membership or the goal's.
     async fn spaces(&self, account: Uuid) -> DomainResult<Vec<Space>>;
@@ -494,13 +489,13 @@ impl SealedService {
     }
 
     pub async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>> {
-        self.require_encrypted(caller).await?;
+        self.require_initialized(caller).await?;
         self.repository.visible_names(caller, accounts).await
     }
 
     pub fn count_backup_lookup(&self, account: Uuid) -> DomainResult<()> {
         self.backup_lookups
-            .count(account, Timestamp::now())
+            .count(account, crate::clock::now())
             .map_err(|error| {
                 DomainError::business_rule(
                     "You have checked several backups. Try again in a few minutes.",
@@ -520,13 +515,13 @@ impl SealedService {
                     .with_field("ids"),
             );
         }
-        self.require_encrypted(account).await?;
+        self.require_initialized(account).await?;
         self.count_backup_lookup(account)?;
         self.repository.backup_collisions(account, ids).await
     }
 
     pub async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement> {
-        self.require_encrypted(account).await?;
+        self.require_initialized(account).await?;
         self.repository.backup_position(account).await
     }
 
@@ -556,18 +551,18 @@ impl SealedService {
             .await
     }
 
-    pub async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {
-        self.repository.is_encrypted(account).await
+    pub async fn is_initialized(&self, account: Uuid) -> DomainResult<bool> {
+        self.repository.is_initialized(account).await
     }
 
-    /// Everything else here is only for encrypted accounts.
-    pub async fn require_encrypted(&self, account: Uuid) -> DomainResult<()> {
-        if self.is_encrypted(account).await? {
+    /// Sync and sharing require a registered account vault.
+    pub async fn require_initialized(&self, account: Uuid) -> DomainResult<()> {
+        if self.is_initialized(account).await? {
             return Ok(());
         }
         Err(DomainError::business_rule(
-            "Encryption is off for this account.",
-            ACCOUNT_NOT_ENCRYPTED,
+            "Finish setting up this account on a signed-in device.",
+            VAULT_MISSING,
         ))
     }
 
@@ -807,7 +802,7 @@ impl SealedService {
                 "TOO_MANY_MEMBERS",
             ));
         }
-        if !self.is_encrypted(member.account).await? {
+        if !self.is_initialized(member.account).await? {
             return Err(DomainError::business_rule(
                 "This person has not turned on encryption, so they could not open it.",
                 "MEMBER_NOT_ENCRYPTED",

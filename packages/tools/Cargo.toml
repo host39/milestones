@@ -26,9 +26,8 @@ uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 tokio = { workspace = true }
-milestones-database = { workspace = true }
-rsauth = { workspace = true, features = ["password", "postgres"] }
-sqlx = { workspace = true, features = ["macros", "postgres", "runtime-tokio"] }
+milestones-device = { workspace = true }
+milestones-middleware = { workspace = true }
 
 [lints]
 workspace = true

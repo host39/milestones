@@ -9,13 +9,12 @@ use axum::response::Response;
 use milestones_core::DomainError;
 use milestones_core::domains::sealed::{SealedChange, SealedService, Space, SpaceScope};
 use milestones_database::DbPool;
-use milestones_database::repositories::PgSealedRepository;
+use milestones_database::repositories::{KeyWriteGuard, KeyWrites, PgSealedRepository};
 use milestones_middleware::HttpError;
 use rsauth::{
     AuthError, AuthService, Refusal, RsAuth, SharingService, VaultService, VaultStatus, admit,
     bearer,
 };
-use sqlx::{Postgres, Transaction, postgres::PgPoolOptions};
 use uuid::Uuid;
 
 use crate::admission::Queue;
@@ -27,7 +26,7 @@ pub struct Encryption {
     pub service: SealedService,
     records: Arc<PgSealedRepository>,
     keys: Keys,
-    gate: DbPool,
+    gate: KeyWrites,
     pub(crate) restores: Queue,
 }
 
@@ -56,11 +55,7 @@ impl Encryption {
             service: SealedService::new(records.clone()),
             records,
             keys,
-            // A lock holder must leave connections available for RSAuth's own transactions.
-            gate: PgPoolOptions::new()
-                .max_connections(4)
-                .acquire_timeout(std::time::Duration::from_secs(5))
-                .connect_lazy_with((*db.connect_options()).clone()),
+            gate: KeyWrites::new(db),
             restores: Queue::uploads(RESTORES, "ENCRYPTION_BUSY"),
         }
     }
@@ -73,8 +68,8 @@ impl Encryption {
         self.records.taskies_positions(owner, after).await
     }
 
-    pub(crate) async fn server_can_open(&self, owner: Uuid) -> Result<bool, HttpError> {
-        Ok(self.keys.vault.server_can_open(owner.into()).await?)
+    pub(crate) async fn server_can_open(&self, owner: Uuid) -> Result<bool, AuthError> {
+        self.keys.vault.server_can_open(owner.into()).await
     }
 
     pub(crate) async fn due_accounts(&self) -> milestones_core::DomainResult<Vec<Uuid>> {
@@ -107,43 +102,10 @@ impl Encryption {
         &self,
         account: Uuid,
         spaces: &[Space],
-    ) -> Result<Transaction<'static, Postgres>, HttpError> {
+    ) -> Result<KeyWriteGuard, HttpError> {
         let ids =
             std::iter::once(account).chain(spaces.iter().flat_map(|space| [space.id, space.owner]));
-        self.lock(ids, false).await
-    }
-
-    async fn lock(
-        &self,
-        ids: impl IntoIterator<Item = Uuid>,
-        exclusive: bool,
-    ) -> Result<Transaction<'static, Postgres>, HttpError> {
-        let mut tx = self.gate.begin().await.map_err(lock_error)?;
-        let ids = ids.into_iter().collect::<Vec<_>>();
-        let query = if exclusive {
-            "SELECT pg_try_advisory_xact_lock($1, $2)"
-        } else {
-            "SELECT pg_try_advisory_xact_lock_shared($1, $2)"
-        };
-        let keys = sqlx::query_scalar::<_, i32>(
-            "SELECT DISTINCT hashtext(id::text) AS key FROM unnest($1::uuid[]) AS entries(id) ORDER BY key",
-        ).bind(ids).fetch_all(&mut *tx).await.map_err(lock_error)?;
-        for key in keys {
-            let acquired: bool = sqlx::query_scalar(query)
-                .bind(i32::from_be_bytes(*b"mvlt"))
-                .bind(key)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(lock_error)?;
-            if !acquired {
-                return Err(DomainError::business_rule(
-                    "The account or sharing keys are changing. Try again.",
-                    "ENCRYPTION_BUSY",
-                )
-                .into());
-            }
-        }
-        Ok(tx)
+        Ok(self.gate.lock(ids, false).await?)
     }
 
     /// Every record is sealed with the current key of its space.
@@ -188,7 +150,7 @@ impl Encryption {
     }
 
     pub async fn remove_group(&self, group: Uuid) -> Result<(), HttpError> {
-        let _guard = self.lock([group], true).await?;
+        let _guard = self.gate.lock([group], true).await?;
         self.keys.sharing.remove(group.into()).await?;
         Ok(())
     }
@@ -196,10 +158,6 @@ impl Encryption {
 
 pub(crate) fn refused(refusal: Refusal) -> HttpError {
     DomainError::business_rule(refusal.to_string(), refusal.code()).into()
-}
-
-fn lock_error(error: sqlx::Error) -> HttpError {
-    DomainError::internal("api.encryption.write-lock.failed", error).into()
 }
 
 /// Serialize provider key and membership changes with record admission across instances.
@@ -239,6 +197,6 @@ pub(crate) async fn guard_provider_writes(
         .ok_or(AuthError::Unauthorized)?;
     let principal = auth.verify(credential).await?;
     let ids = std::iter::once(principal.user_id.as_uuid()).chain(group);
-    let _guard = encryption.lock(ids, true).await?;
+    let _guard = encryption.gate.lock(ids, true).await?;
     Ok(next.run(request).await)
 }
