@@ -317,10 +317,14 @@ test("first administrator setup, session restoration and logout stay on the cook
   await expect(page.getByRole("alert")).toContainText("Password must");
   expect(calls).toEqual(["me", "setup"]);
   await fill(page);
-  await Promise.all([completed("opaque/register/finish", 201), create.click()]);
+  await Promise.all([
+    completed("opaque/register/finish", 201),
+    completed("me", 200),
+    create.click(),
+  ]);
   const account = page.getByRole("button", { name: `${user.displayName} menu` });
   await expect(account).toBeVisible();
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(account).toBeVisible();
   const logout = page.getByRole("button", { name: "Sign Out" });
   await account.click();
@@ -330,9 +334,11 @@ test("first administrator setup, session restoration and logout stay on the cook
   await logout.click();
   await expect(page.getByRole("button", { name: "Create Account" })).toHaveCount(0);
   await Promise.all([completed("opaque/login/start", 200), signIn(page, "wrong password")]);
-  await expect(page.getByRole("alert")).toContainText("Incorrect", { timeout: 15000 });
+  await expect(page.getByRole("alert")).toContainText("Check your username and password", {
+    timeout: 15000,
+  });
   expect(calls).not.toContain("opaque/login/finish");
-  await Promise.all([completed("opaque/login/finish", 200), signIn(page)]);
+  await Promise.all([completed("opaque/login/finish", 200), completed("me", 200), signIn(page)]);
   await expect(account).toBeVisible();
   const deviceKey = `milestones.device:${new URL(page.url()).origin}:${username}`;
   expect(await page.evaluate(() => [{ ...localStorage }, sessionStorage.length])).toEqual([
@@ -344,7 +350,7 @@ test("first administrator setup, session restoration and logout stay on the cook
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
   acceptCookie = false;
-  await Promise.all([completed("opaque/login/finish", 200), signIn(page)]);
+  await Promise.all([completed("opaque/login/finish", 200), completed("me", 401), signIn(page)]);
   await expect(page.getByRole("alert")).toContainText("Allow cookies");
   await expect(account).toHaveCount(0);
   expect(devices).toEqual([undefined, undefined, "known-device"]);
