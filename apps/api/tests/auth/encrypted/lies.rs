@@ -773,6 +773,20 @@ async fn another_owner_device_can_complete_a_pending_invitation(pool: DbPool) {
     assert_eq!(titles(&member, &tasks).await, ["Dig"]);
 }
 
+async fn remove_with_lost_decision_answer(owner: &Engine<Line>, wire: &Line, path: &str) {
+    assert_eq!(
+        wire.lose_decision_answer.replace(Some(owner.account())),
+        None
+    );
+    let reply = try_ask(owner, "DELETE", path, "", Value::Null).await;
+    assert_eq!(
+        wire.lose_decision_answer.get(),
+        None,
+        "no decision was sent"
+    );
+    assert_eq!(reply.code(), Some("OFFLINE"));
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_interrupted_removal_reaches_the_device_that_invited_the_person(pool: DbPool) {
@@ -797,15 +811,13 @@ async fn an_interrupted_removal_reaches_the_device_that_invited_the_person(pool:
     let before = sealed_under(&pool, &space).await;
 
     // The second device loses the reply to its private write before it can delete the grant.
-    let network = line(&router, &user, true);
+    let network = line(&router, &user, false);
     let next = Engine::open(network.clone(), me(&user), keys.clone(), None)
         .await
         .expect("opens");
     let person = me(&root).id;
     let path = format!("{PROJECTS}/{project}/members/{person}");
-    network.left.set(Some(0));
-    let reply = try_ask(&next, "DELETE", &path, "", Value::Null).await;
-    assert_eq!(reply.code(), Some("OFFLINE"));
+    remove_with_lost_decision_answer(&next, &network, &path).await;
     drop(next);
 
     // A malformed key for the remaining member pauses new work only in this group.
@@ -898,14 +910,12 @@ async fn an_interrupted_removal_keeps_the_members_other_project_in_sync(pool: Db
 
     // The second device saves the decision but loses the reply before it can
     // remove the membership. The original owner device finishes the group change.
-    let network = line(&router, &user, true);
+    let network = line(&router, &user, false);
     let phone = Engine::open(network.clone(), me(&user), owner_keys, None)
         .await
         .expect("second owner device");
     let path = format!("{PROJECTS}/{first}/members/{}", me(&root).id);
-    network.left.set(Some(0));
-    let reply = try_ask(&phone, "DELETE", &path, "", Value::Null).await;
-    assert_eq!(reply.code(), Some("OFFLINE"));
+    remove_with_lost_decision_answer(&phone, &network, &path).await;
     drop(phone);
     owner.sync().await.expect("finish the group change");
     assert!(

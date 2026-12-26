@@ -39,7 +39,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
-use milestones_contracts::sealed::SealedRecordDto;
+use milestones_contracts::sealed::{SaveSealedRequest, SealedRecordDto};
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
@@ -47,6 +47,7 @@ use rsauth::vault::{Access, Group, Keys, PublicKey};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
+use uuid::Uuid;
 
 use crate::data;
 use crate::device::{Session, new_vault};
@@ -79,6 +80,7 @@ pub struct Line {
     unavailable_once: Rc<RefCell<Option<(String, u16)>>>,
     sharing_write_error: Rc<Cell<Option<u16>>>,
     lose_group_answer: Rc<Cell<bool>>,
+    lose_decision_answer: Rc<Cell<Option<Uuid>>>,
     /// Each reopened session binds to its own vault history, like the browser.
     identity: Rc<RefCell<String>>,
     /// What the device keeps for its next start.
@@ -97,6 +99,23 @@ impl Server for Line {
         let answer = self.impostor.borrow().as_ref().and_then(|asks| asks(&call));
         if answer.is_some() {
             return answer;
+        }
+        if call.method == "POST"
+            && call.path == "/api/v1/sealed/changes"
+            && let Some(account) = self.lose_decision_answer.take()
+        {
+            let Payload::Json(body) = &call.payload else {
+                panic!("expected a sealed sharing decision");
+            };
+            let batch: SaveSealedRequest = serde_json::from_str(body).expect("sealed decision");
+            let [decision] = batch.changes.as_slice() else {
+                panic!("expected one sharing decision");
+            };
+            assert_eq!(decision.kind, "inbox");
+            assert_eq!((decision.space_id, decision.id), (account, account));
+            let reply = self.session.send(call).await.expect("decision response");
+            assert_eq!(reply.status, 204, "sharing decision must commit");
+            return None;
         }
         let group_write =
             call.method == "PUT" && call.path.starts_with("/api/auth/sharing/groups/");
@@ -200,6 +219,7 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         unavailable_once: Rc::default(),
         sharing_write_error: Rc::default(),
         lose_group_answer: Rc::default(),
+        lose_decision_answer: Rc::default(),
         identity: Rc::default(),
         copies: Rc::default(),
     }
