@@ -822,7 +822,7 @@ test("the inbox lists what happened, keeps what is read and mutes a project", as
 
 test("nobody who works alone sees an inbox", async ({ page }) => {
   await setup(page, "table");
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Inbox/ })).toHaveCount(0);
 });
