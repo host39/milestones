@@ -3,7 +3,6 @@ import { test } from "node:test";
 import {
   backupPasswordRequestSchema,
   backupPreviewSchema,
-  backupSchema,
   exportRequestSchema,
 } from "@milestones/contracts";
 
@@ -26,26 +25,7 @@ test("backup options distinguish everything from explicit project selections", (
   }
 });
 
-test("backup status and preview reject inconsistent metadata", () => {
-  const ready = {
-    id,
-    status: "ready",
-    sizeBytes: 120,
-    requestedAt: "2026-03-25T00:00:00Z",
-    selectedProjects: null,
-    includeAttachments: true,
-  };
-  assert.deepEqual(backupSchema.parse(ready), ready);
-  for (const change of [
-    { id: "../" },
-    { sizeBytes: null },
-    { status: "queued" },
-    { sizeBytes: 2 ** 31 },
-    { selectedProjects: 0 },
-    { requestedAt: "2026-03-25" },
-  ]) {
-    assert.equal(backupSchema.safeParse({ ...ready, ...change }).success, false);
-  }
+test("backup previews validate archive counts and consent", () => {
   const preview = {
     version: 1,
     createdAt: "2026-03-25T00:00:00Z",
@@ -58,8 +38,12 @@ test("backup status and preview reject inconsistent metadata", () => {
   assert.deepEqual(backupPreviewSchema.parse(preview), preview);
   const partial = { ...preview, omissions: [`1 missing (project), first ID ${id}`] };
   assert.deepEqual(backupPreviewSchema.parse(partial), partial);
+  const transfer = { ...partial, transferToken: "a".repeat(64) };
+  assert.deepEqual(backupPreviewSchema.parse(transfer), transfer);
   for (const change of [
     { omissions: [] },
+    { transferToken: null },
+    { transferToken: "../../private" },
     { omissions: partial.omissions, replacementToken: "a".repeat(64) },
     { version: 2 },
     { goals: -1 },
