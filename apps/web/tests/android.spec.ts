@@ -836,6 +836,7 @@ test("Android signs in with the password worker and reads projects and tasks onl
 test("Android unlocks an encrypted account with the sign-in password it just typed", async ({
   page,
 }) => {
+  test.setTimeout(60000);
   await ready;
   const serverSetup = server.createSetup();
   const registration = client.startRegistration({ password });
@@ -849,6 +850,7 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
     password,
   });
   const locked = { ...account, encryption: lockedVault(["password"]) };
+  let unlocked = false;
   await bridge(page, (name, args) => {
     expect(JSON.stringify(args ?? {})).not.toContain(password);
     switch (name) {
@@ -874,6 +876,7 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
           secret: { kind: "password", exportKey },
           stay: true,
         });
+        unlocked = true;
         return { ...account, encryption: privateVault };
       case "plugin:reader|problems":
         return { items: [] };
@@ -889,6 +892,7 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
   await page.getByLabel("Username").fill(username);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign In" }).click();
+  await expect.poll(() => unlocked, { timeout: 15000 }).toBe(true);
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toHaveCount(0);
 });
