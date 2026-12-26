@@ -1,20 +1,15 @@
-//! Each test runs against a private database on the disposable PostgreSQL test service.
-
-mod common;
-
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
     ActivityAction, DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation,
     ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader, ProjectPatch, ProjectRepository,
-    ProjectScope, ProjectService, ProjectStatus, Record, Schedule, ViewLayout,
+    ProjectScope, ProjectService, ProjectStatus, Record, Schedule, TaskStatus, ViewLayout,
+    WorkFields, WorkHeader, WorkParent,
 };
-use milestones_database::repositories::{PgGoalRepository, PgProjectRepository};
-use sqlx::{PgPool, query, query_as};
+use milestones_device::Store;
+use milestones_device::rows::{ProjectRow, WorkRow};
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 fn at(microseconds: i64) -> Timestamp {
     Timestamp::from_microsecond(microseconds).expect("valid fixture timestamp")
@@ -37,27 +32,25 @@ fn fields(title: &str) -> ProjectFields {
     }
 }
 
-fn service(pool: &PgPool) -> ProjectService {
+fn service(device: &Store) -> ProjectService {
     ProjectService::new(
-        Arc::new(PgProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-            pool.clone(),
-        )))),
+        Arc::new(device.clone()),
+        Arc::new(GoalService::new(Arc::new(device.clone()))),
     )
 }
 
-async fn goal(pool: &PgPool, owner: Uuid) -> DomainResult<Goal> {
-    GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())))
+async fn goal(device: &Store, owner: Uuid) -> DomainResult<Goal> {
+    GoalService::new(Arc::new(device.clone()))
         .create(owner, None, at(0), "Health", Presentation::default(), 0)
         .await
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool) -> TestResult {
-    let (owner, other_owner) = owners(&pool).await?;
-    let projects = service(&pool);
-    let goal = goal(&pool, owner).await?;
+#[tokio::test]
+async fn metadata_pages_and_counts_preserve_scope_and_calendar_days() -> DomainResult<()> {
+    let device = Store::default();
+    let (owner, other_owner) = (Uuid::now_v7(), Uuid::now_v7());
+    let projects = service(&device);
+    let goal = goal(&device, owner).await?;
     assert_eq!(
         projects.counts(owner, goal.id()).await?,
         ProjectCounts::default()
@@ -185,13 +178,12 @@ async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn project_writes_require_open_creation_and_matching_parent_and_revision(
-    pool: PgPool,
-) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let repo = PgProjectRepository::new(pool.clone());
+#[tokio::test]
+async fn project_writes_require_open_creation_and_matching_parent_and_revision() -> DomainResult<()>
+{
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let repo = device.clone();
     let record = Record::new(owner, None, at(0))?;
     for status in [ProjectStatus::InProgress, ProjectStatus::Completed] {
         let invalid = ProjectHeader::restore(record, None, fields("Bad"), status)?;
@@ -201,8 +193,8 @@ async fn project_writes_require_open_creation_and_matching_parent_and_revision(
                 .is_err()
         );
     }
-    let old = goal(&pool, owner).await?;
-    let new = goal(&pool, owner).await?;
+    let old = goal(&device, owner).await?;
+    let new = goal(&device, owner).await?;
     let project = ProjectHeader::new(record, Some(&old), fields("Start"))?;
     repo.create(owner, &project, ViewLayout::Table).await?;
     let edit = edit(&record, 1);
@@ -237,13 +229,13 @@ async fn project_writes_require_open_creation_and_matching_parent_and_revision(
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn deleting_a_goal_serializes_with_linking_a_project(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let goals = GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())));
-    let projects = service(&pool);
-    let goal = goal(&pool, owner).await?;
+#[tokio::test]
+async fn deleting_a_goal_serializes_with_linking_a_project() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let goals = GoalService::new(Arc::new(device.clone()));
+    let projects = service(&device);
+    let goal = goal(&device, owner).await?;
     let project = projects
         .create(owner, None, at(0), None, fields("Run"))
         .await?;
@@ -277,65 +269,87 @@ async fn deleting_a_goal_serializes_with_linking_a_project(pool: PgPool) -> Test
         Some(&goal),
         fields("Stale"),
     )?;
-    let rejected = PgProjectRepository::new(pool)
-        .create(owner, &stale, ViewLayout::Table)
-        .await;
+    let rejected = device.create(owner, &stale, ViewLayout::Table).await;
     assert_eq!(rejected.unwrap_err().code(), "ENTITY_NOT_FOUND");
     Ok(())
 }
 
-async fn child(
-    pool: &PgPool,
+fn child(
+    device: &Store,
     project: &ProjectHeader,
     parent: Option<Uuid>,
+    id: Uuid,
     updated: i64,
+    revision: i64,
     deleted: bool,
-) -> sqlx::Result<Uuid> {
-    let id = Uuid::now_v7();
-    query(
-        "WITH child AS (
-           INSERT INTO records (id, owner_id, kind, created_at, updated_at, deleted_at)
-           VALUES ($1,$2,$3,0,$4,$5) RETURNING id,owner_id,kind
-         )
-         INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title, title_key)
-         SELECT id, owner_id, kind, $6, $7, 'Work', 'work' FROM child",
-    )
-    .bind(id)
-    .bind(project.record().owner())
-    .bind(if parent.is_some() { "subtask" } else { "task" })
-    .bind(updated)
-    .bind(deleted.then_some(updated))
-    .bind(project.id())
-    .bind(parent)
-    .execute(pool)
-    .await?;
-    Ok(id)
+) -> DomainResult<()> {
+    let record = Record::restore(
+        project.record().owner(),
+        id,
+        at(0),
+        at(updated),
+        revision,
+        deleted.then(|| at(updated)),
+    )?;
+    let fields = WorkFields {
+        title: "Work".into(),
+        ..Default::default()
+    };
+    let parent = parent.map_or(WorkParent::Project(project.id()), |task_id| {
+        WorkParent::Task {
+            project_id: project.id(),
+            task_id,
+        }
+    });
+    let row = WorkRow {
+        parent,
+        item: WorkHeader::restore(record, fields, TaskStatus::Todo)?,
+        links: Default::default(),
+        values: Default::default(),
+        ranks: Default::default(),
+    };
+    let bytes = serde_json::to_vec(&row).expect("fixture work");
+    device.load([("work", id, Some(bytes.as_slice()))])
 }
 
-async fn state(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, i64, Option<i64>)> {
-    query_as("SELECT revision,updated_at,deleted_at FROM records WHERE id=$1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
+fn state(device: &Store, id: Uuid, kind: &str) -> DomainResult<(i64, i64, Option<i64>)> {
+    let content = device.content(kind, id)?.expect("seeded record");
+    let record = match kind {
+        "work" => {
+            let row: WorkRow = serde_json::from_slice(&content.bytes).expect("work record");
+            *row.item.record()
+        }
+        "project" => {
+            let row: ProjectRow = serde_json::from_slice(&content.bytes).expect("project record");
+            *row.header.record()
+        }
+        _ => panic!("unexpected fixture kind {kind}"),
+    };
+    Ok((
+        record.revision(),
+        record.updated_at().as_microsecond(),
+        record.deleted_at().map(Timestamp::as_microsecond),
+    ))
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn cascade_rolls_back_newer_work_and_skips_existing_tombstones(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
-    let projects = service(&pool);
-    let goal = goal(&pool, owner).await?;
+#[tokio::test]
+async fn cascade_rolls_back_exhausted_work_and_skips_existing_tombstones() -> DomainResult<()> {
+    let device = Store::default();
+    let owner = Uuid::now_v7();
+    let projects = service(&device);
+    let goal = goal(&device, owner).await?;
     let project = projects
         .create(owner, None, at(0), Some(goal.id()), fields("Race"))
         .await?;
-    let task = child(&pool, &project, None, 1, false).await?;
-    let leaf = child(&pool, &project, Some(task), 3, false).await?;
-    let deleted = child(&pool, &project, Some(task), 1, true).await?;
+    let [task, leaf, deleted] = std::array::from_fn(|_| Uuid::now_v7());
+    child(&device, &project, None, task, 1, 1, false)?;
+    child(&device, &project, Some(task), leaf, 3, i64::MAX, false)?;
+    child(&device, &project, Some(task), deleted, 1, 1, true)?;
     let failed = projects.delete(edit(project.record(), 2)).await;
     assert_eq!(failed.unwrap_err().code(), "STALE_REVISION");
     assert_eq!(projects.get(owner, project.id()).await?, project);
-    assert_eq!(state(&pool, task).await?, (1, 1, None));
-    assert_eq!(state(&pool, leaf).await?, (1, 3, None));
+    assert_eq!(state(&device, task, "work")?, (1, 1, None));
+    assert_eq!(state(&device, leaf, "work")?, (i64::MAX, 3, None));
     assert_eq!(projects.counts(owner, goal.id()).await?.open, 1);
     assert_eq!(
         projects
@@ -344,6 +358,7 @@ async fn cascade_rolls_back_newer_work_and_skips_existing_tombstones(pool: PgPoo
             .total,
         1
     );
+    child(&device, &project, Some(task), leaf, 3, 1, false)?;
     projects.delete(edit(project.record(), 4)).await?;
     let history = projects
         .activity(
@@ -358,10 +373,11 @@ async fn cascade_rolls_back_newer_work_and_skips_existing_tombstones(pool: PgPoo
     assert_eq!(history.total, 2);
     assert_eq!(history.items[0].action, ActivityAction::Deleted);
     assert_eq!(history.items[0].occurred_at, at(4));
-    for id in [project.id(), task, leaf] {
-        assert_eq!(state(&pool, id).await?, (2, 4, Some(4)));
+    assert_eq!(state(&device, project.id(), "project")?, (2, 4, Some(4)));
+    for id in [task, leaf] {
+        assert_eq!(state(&device, id, "work")?, (2, 4, Some(4)));
     }
-    assert_eq!(state(&pool, deleted).await?, (1, 1, Some(1)));
+    assert_eq!(state(&device, deleted, "work")?, (1, 1, Some(1)));
     assert_eq!(
         projects.counts(owner, goal.id()).await?,
         ProjectCounts::default()
