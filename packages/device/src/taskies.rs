@@ -13,6 +13,9 @@ use crate::store::{Data, Store, is_live};
 mod details;
 mod write;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) use crate::taskies::details::PrivateLinks;
 pub use crate::taskies::write::TaskiesChange;
 
@@ -217,7 +220,7 @@ fn row(
                     && item.scope().parent == row.parent
             }) {
                 assignment_time =
-                    assignment_time.max(Some(item.record().updated_at().as_microsecond()));
+                    assignment_time.max(Some(item.record().updated_at().as_millisecond()));
                 let label = data.labels.get(item.label_id());
                 if !item.record().is_deleted()
                     && label.is_some_and(|label| is_live(label.record(), owner))
@@ -236,7 +239,7 @@ fn row(
                     .map(|event| event.at)
                     .max()
                     .unwrap_or(task.record().created_at())
-                    .as_microsecond()
+                    .as_millisecond()
             });
             (
                 task.record(),
@@ -283,10 +286,10 @@ fn row(
         id: record.id(),
         kind,
         sequence: seq,
-        created_at: record.created_at().as_microsecond(),
+        created_at: record.created_at().as_millisecond(),
         updated_at: record
             .updated_at()
-            .as_microsecond()
+            .as_millisecond()
             .max(assignment_time.unwrap_or(i64::MIN)),
         fields: (!record.is_deleted()).then_some(fields),
     })

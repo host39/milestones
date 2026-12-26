@@ -202,7 +202,7 @@ impl TaskiesDetails for Store {
                 .get(task)
                 .is_none_or(|row| row.record().revision() != revision)
             {
-                return Err(milestones_core::stale());
+                return Ok(Vec::new());
             }
             Ok(data
                 .details(owner, task)
@@ -223,6 +223,15 @@ impl TaskiesDetails for Store {
         task: Uuid,
     ) -> DomainResult<Vec<(String, String, RecurrenceSummary)>> {
         Ok(self.read(|data| {
+            if data.work_links.get(task).is_some_and(|private| {
+                private
+                    .links
+                    .as_slice()
+                    .iter()
+                    .any(|link| link.app() == LinkApp::Habits)
+            }) {
+                return Vec::new();
+            }
             data.details(owner, task)
                 .filter_map(|entry| {
                     Some((
