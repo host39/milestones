@@ -5,7 +5,6 @@ use milestones_core::{
 };
 use uuid::Uuid;
 
-use crate::common::TestResult;
 use crate::{Plan, Store};
 
 fn saved(source: impl Into<String>) -> ViewChange {
@@ -35,7 +34,7 @@ impl Store {
             .await
     }
 
-    pub(super) async fn number_filters(&self) -> TestResult {
+    pub(super) async fn number_filters(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         let field = self.make_field(plan.project, FieldType::Number).await?;
         for (task, value) in [(plan.a, -3.25), (plan.b, 0.0)] {
@@ -60,7 +59,7 @@ impl Store {
         self.number_delete_race().await
     }
 
-    async fn assert_number_pages(&self, plan: Plan, clause: &str) -> TestResult {
+    async fn assert_number_pages(&self, plan: Plan, clause: &str) -> DomainResult<()> {
         let Plan {
             project,
             table,
@@ -113,7 +112,7 @@ impl Store {
         Ok(())
     }
 
-    async fn assert_number_scope(&self, plan: Plan) -> TestResult {
+    async fn assert_number_scope(&self, plan: Plan) -> DomainResult<()> {
         let foreign = self.plan().await?;
         let outside = self.make_field(foreign.project, FieldType::Number).await?;
         let wrong = self.make_field(plan.project, FieldType::Text).await?;
@@ -149,7 +148,11 @@ impl Store {
         Ok(())
     }
 
-    async fn assert_number_field_lifecycle(&self, plan: Plan, field: ProjectField) -> TestResult {
+    async fn assert_number_field_lifecycle(
+        &self,
+        plan: Plan,
+        field: ProjectField,
+    ) -> DomainResult<()> {
         let id = field.id();
         let renamed = self
             .fields
@@ -213,7 +216,7 @@ impl Store {
         Ok(())
     }
 
-    async fn number_delete_race(&self) -> TestResult {
+    async fn number_delete_race(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         let field = self.make_field(plan.project, FieldType::Number).await?;
         let (save, delete) = tokio::join!(

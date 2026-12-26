@@ -5,7 +5,6 @@ use milestones_core::{
 };
 use uuid::Uuid;
 
-use crate::common::TestResult;
 use crate::{Plan, Store};
 
 impl Store {
@@ -55,7 +54,7 @@ impl Store {
         Ok(())
     }
 
-    pub(super) async fn iteration_filters(&self) -> TestResult {
+    pub(super) async fn iteration_filters(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         let Plan {
             project, a, b, c, ..
@@ -101,7 +100,7 @@ impl Store {
         self.check_archived_iteration_filter(plan).await
     }
 
-    async fn check_iteration_filters(&self, plan: Plan) -> TestResult {
+    async fn check_iteration_filters(&self, plan: Plan) -> DomainResult<()> {
         let Plan {
             project,
             table,
@@ -149,7 +148,7 @@ impl Store {
         Ok(())
     }
 
-    async fn check_archived_iteration_filter(&self, plan: Plan) -> TestResult {
+    async fn check_archived_iteration_filter(&self, plan: Plan) -> DomainResult<()> {
         let Plan {
             project, table, a, ..
         } = plan;
