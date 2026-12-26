@@ -134,7 +134,10 @@ async fn concurrent_writers_cannot_overwrite_the_winner() -> DomainResult<()> {
     let mut right = goal.clone();
     left.update(edit, "Left", Presentation::default(), 1)?;
     right.update(edit, "Right", Presentation::default(), 2)?;
-    let results = tokio::join!(repo.save(edit, &left), repo.save(edit, &right));
+    let results = tokio::join!(
+        GoalRepository::save(repo.as_ref(), edit, &left),
+        GoalRepository::save(repo.as_ref(), edit, &right)
+    );
     let (winner, conflict) = match results {
         (Ok(()), Err(error)) => (left, error),
         (Err(error), Ok(())) => (right, error),
@@ -234,11 +237,9 @@ async fn deletion_and_detachment_commit_or_roll_back_together() -> DomainResult<
     );
     project(&device, &goal, archived, 3, 1, true, false)?;
     service.delete(edit(&goal, 4)).await?;
-    let projects = device.clone();
     for id in [active, archived] {
-        let history = projects
-            .activity(owner, id, PaginationOptions::default())
-            .await?;
+        let history =
+            ProjectRepository::activity(&device, owner, id, PaginationOptions::default()).await?;
         assert_eq!(history.total, 1);
         assert_eq!(history.items[0].changed_fields, ["goalId"]);
         assert_eq!(history.items[0].revision, 2);
@@ -247,8 +248,7 @@ async fn deletion_and_detachment_commit_or_roll_back_together() -> DomainResult<
     }
     for id in [deleted, unrelated] {
         assert_eq!(
-            projects
-                .activity(owner, id, PaginationOptions::default())
+            ProjectRepository::activity(&device, owner, id, PaginationOptions::default())
                 .await?
                 .total,
             0
