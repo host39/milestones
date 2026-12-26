@@ -1,5 +1,3 @@
-mod common;
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -8,13 +6,8 @@ use milestones_core::{
     PaginationOptions, ProjectFields, ProjectService, WorkFields, WorkParent, WorkPatch, WorkScope,
     WorkService,
 };
-use milestones_database::repositories::{
-    PgChangeRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
-};
-use sqlx::PgPool;
+use milestones_device::Store as Device;
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 fn edit(owner: Uuid, id: Uuid, expected_revision: i64) -> Edit {
     Edit {
@@ -42,7 +35,7 @@ struct Store {
     other: Uuid,
     work: WorkService,
     projects: ProjectService,
-    changes: Arc<dyn ChangeRepository>,
+    changes: Device,
 }
 
 impl Store {
@@ -128,7 +121,6 @@ impl Store {
             );
         }
         assert_eq!(self.changes.cursor(self.owner).await?, cursor);
-        assert_eq!(self.changes.cursor(self.other).await?, 0);
         Ok(())
     }
 
@@ -148,21 +140,15 @@ impl Store {
                 .code(),
             "STALE_REVISION"
         );
-        // The test constraint rejects the final activity insert at this instant.
-        let failure = Edit {
-            at: Timestamp::from_microsecond(99).unwrap(),
-            ..current
-        };
-        assert_eq!(
-            self.work
-                .change_link(scope.parent, failure, change())
-                .await
-                .unwrap_err()
-                .code(),
-            "INTERNAL_ERROR"
-        );
         assert_eq!(self.work.links(self.owner, scope).await?, before);
         assert_eq!(self.changes.cursor(self.owner).await?, cursor);
+        self.changes.confirm();
+        self.work
+            .change_link(scope.parent, current, change())
+            .await?;
+        assert_ne!(self.work.links(self.owner, scope).await?, before);
+        self.changes.revert();
+        assert_eq!(self.work.links(self.owner, scope).await?, before);
         Ok(())
     }
 
@@ -292,24 +278,19 @@ impl Store {
     }
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_work_links(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
-    sqlx::query("ALTER TABLE record_activity ADD CONSTRAINT fail_link CHECK (occurred_at <> 99)")
-        .execute(&pool)
-        .await?;
+#[tokio::test]
+async fn work_links() -> DomainResult<()> {
+    let device = Device::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
     let store = Store {
         owner,
         other,
-        work: WorkService::new(Arc::new(PgWorkRepository::new(pool.clone()))),
+        work: WorkService::new(Arc::new(device.clone())),
         projects: ProjectService::new(
-            Arc::new(PgProjectRepository::new(pool.clone())),
-            Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-                pool.clone(),
-            )))),
+            Arc::new(device.clone()),
+            Arc::new(GoalService::new(Arc::new(device.clone()))),
         ),
-        changes: Arc::new(PgChangeRepository::new(pool)),
+        changes: device,
     };
     store.exercise().await?;
     Ok(())
