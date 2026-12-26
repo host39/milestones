@@ -106,7 +106,6 @@ async fn iteration_progress_uses_defined_cycles_and_the_full_saved_filter() -> D
                 },
                 status,
             )?,
-            links: Default::default(),
             values: [(field, FieldValue::Iteration(current))].into(),
             ranks: Default::default(),
         };
