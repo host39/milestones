@@ -158,6 +158,9 @@ test.beforeEach(async ({ page, device }) => {
     route.fulfill({ headers: { "X-Milestones-Owner": user.id }, json: { data: { revision: "0" } } })
   );
   await page.goto("/");
+  await page.evaluate(() =>
+    Object.defineProperty(window, "showSaveFilePicker", { configurable: true, value: undefined })
+  );
   await button(page, "Casey Chen menu").click();
   await button(page, "Settings").click();
 });
@@ -188,9 +191,6 @@ function pendingReply() {
 }
 
 test("exports selected projects and attachment options on the device", async ({ page, device }) => {
-  await page.evaluate(() =>
-    Object.defineProperty(window, "showSaveFilePicker", { value: undefined })
-  );
   await button(page, "Download Backup").click();
   await page.getByLabel("Scope").selectOption("selected");
   await expect(button(page, "Next")).toBeDisabled();
@@ -222,6 +222,11 @@ test("reopening a cancelled export starts no work until a new explicit save", as
   await button(page, "Next").click();
   await expect(page.getByText("Full Account", { exact: true })).toBeVisible();
   expect(device.calls).toHaveLength(1);
+  await page.getByLabel("Encrypt Download").uncheck();
+  const download = page.waitForEvent("download");
+  await button(page, "Download ZIP").click();
+  expect(await readFile(await (await download).path())).toEqual(zip);
+  expect(device.calls).toHaveLength(2);
 });
 
 test("writes a protected archive only after matching passwords", async ({ page, device }) => {
@@ -259,7 +264,7 @@ test("an oversized backup produces no download", async ({ page, device }) => {
   );
   await prepare(page);
   await button(page, "Download ZIP").click();
-  await expect(page.getByRole("alert")).toContainText("512 MiB");
+  await expect(page.getByRole("alert").filter({ hasText: "512 MiB" })).toBeVisible();
   await expect(page.getByText("Backup sent to your browser.")).toHaveCount(0);
   expect(device.calls).toHaveLength(1);
 });
