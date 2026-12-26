@@ -252,11 +252,7 @@ fn row(
                     completed_at,
                     order: i64::from(fields.order),
                     labels,
-                    links: data
-                        .work_links
-                        .get(id)
-                        .map(|row| row.links.clone())
-                        .unwrap_or_default(),
+                    links: data.links_of(id),
                 },
             )
         }
