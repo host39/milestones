@@ -19,6 +19,7 @@ mod server;
 mod share;
 mod state;
 mod sync;
+mod taskies;
 mod vault;
 mod ways;
 

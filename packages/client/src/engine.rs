@@ -380,17 +380,6 @@ impl<S: Server> Engine<S> {
         &self.services
     }
 
-    /// Projects a linked-app view from the same authorized planning snapshot.
-    pub fn taskies_page(
-        &self,
-        scope: milestones_device::TaskiesScope,
-        after: i64,
-        positions: &[(String, Uuid, i64)],
-    ) -> milestones_core::DomainResult<milestones_core::domains::taskies::PullPage> {
-        self.store
-            .taskies_page(self.account, scope, after, positions)
-    }
-
     /// The account's own projects that assistants may read, ordered by ID.
     pub fn assistant_projects(&self) -> Vec<Uuid> {
         self.store.assistant_projects(self.account)

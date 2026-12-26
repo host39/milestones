@@ -44,12 +44,12 @@ use milestones_planning::attachments::Attachments;
 
 pub use crate::backup::{Backup, NewFile};
 pub use crate::conflicts::ObservedOptions;
-use crate::outside::{NoTaskies, ServerRemoves};
+use crate::outside::ServerRemoves;
 pub use crate::store::{Change, Store};
 
-/// The services behind the planning routes, over the records of `store`.
-pub use taskies::TaskiesScope;
+pub use crate::taskies::{TaskiesChange, TaskiesOutcome, TaskiesScope};
 
+/// The services behind the planning routes, over the records of `store`.
 pub fn planning(store: &Store, people: People) -> Planning {
     let store = Arc::new(store.clone());
     let goals = Arc::new(GoalService::new(store.clone()));
@@ -74,8 +74,8 @@ pub fn planning(store: &Store, people: People) -> Planning {
         projects,
         search: Arc::new(SearchService::new(store.clone())),
         sharing: Arc::new(SharingService::new(store.clone())),
-        status_updates: Arc::new(StatusUpdateService::new(store)),
-        taskies: Arc::new(NoTaskies),
+        status_updates: Arc::new(StatusUpdateService::new(store.clone())),
+        taskies: store,
         views,
         work,
     }
