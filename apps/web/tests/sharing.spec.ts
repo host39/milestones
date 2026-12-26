@@ -92,7 +92,7 @@ test("invalid shared projects leave private work and membership controls usable"
       return route.fulfill({ status: 204 });
     });
   }
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   const own = page.getByRole("button", { name: task.title, exact: true });
   const healthy = page.getByText("Healthy shared project", { exact: true });
   await expect(own).toBeVisible();
@@ -138,7 +138,7 @@ test("a server-reported unavailable project keeps its leave control and other wo
     directory.unavailable = [];
     return route.fulfill({ status: 204 });
   });
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   const own = page.getByRole("button", { name: task.title, exact: true });
   const neighbor = page.getByText("Shared Garden", { exact: true });
   const unreadable = page.getByText(`Shared project from Robin Diaz (${finished.id})`);
@@ -179,7 +179,12 @@ test("private work opens before the shared directory and stays editable through 
       },
     });
   });
-  await page.goto(table);
+  await Promise.all([
+    page.waitForRequest((request) => request.url().endsWith("/web/api/v1/shared"), {
+      timeout: 15000,
+    }),
+    openPlanning(page, () => page.goto(table)),
+  ]);
   const loading = page.getByText("Loading shared goals and projects…");
   await expect(loading).toBeVisible();
   await page.getByRole("button", { name: `Move ${task.title}`, exact: true }).press("ArrowDown");
@@ -212,7 +217,7 @@ test("a late shared account mismatch clears private work instead of offering a r
       json: { error: "Account changed", code: "ACCOUNT_CHANGED" },
     });
   });
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   const item = page.getByRole("button", { name: task.title, exact: true });
   await expect(item).toBeVisible();
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
