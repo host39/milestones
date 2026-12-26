@@ -243,14 +243,26 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
                     .expect("the owner confirms");
             }
         }
-        assert!(has_key(&pool, space, them).await);
-        friend.sync().await.expect("open the confirmed invitation");
+        friend.sync().await.expect("find the confirmed invitation");
         let open = get(&friend, "/api/v1/invitations").await;
         assert_eq!(open["total"], 1);
-        assert_eq!(open["items"][0]["title"], "Beds");
-        let id = open["items"][0]["id"].as_str().expect("invitation");
-        let accept = format!("/api/v1/invitations/{id}/accept");
+        let pending = &open["items"][0];
+        assert_eq!(pending["id"], space.to_string());
+        assert_eq!(pending["role"], "viewer");
+        let accept = format!("/api/v1/invitations/{space}/accept");
         ask(&friend, "POST", &accept, "", Value::Null).await;
+        // Joining the project and taking its RSAuth seat are separate operations.
+        second
+            .sync()
+            .await
+            .expect("finish provisioning the accepted invitation");
+        friend
+            .sync()
+            .await
+            .expect("take the provisioned group seat");
+        assert!(has_key(&pool, space, them).await);
+        let copied = get(&friend, &format!("{PROJECTS}/{beds}")).await;
+        assert_eq!(data(&copied, "title"), "Beds");
         assert_eq!(titles(&friend, &tasks).await, ["Dig"]);
         assert_eq!(titles(&friend, &original).await, ["Fish"]);
         for engine in [&owner, &second] {
