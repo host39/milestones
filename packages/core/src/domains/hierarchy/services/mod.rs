@@ -14,9 +14,7 @@ mod view_service;
 mod work_service;
 
 pub use crate::domains::hierarchy::services::attachment_service::AttachmentService;
-pub use crate::domains::hierarchy::services::copy_service::{
-    CopyPlan, MAX_COPIED_TASKS, ProjectCopy,
-};
+pub use crate::domains::hierarchy::services::copy_service::{CopyPlan, ProjectCopy};
 pub use crate::domains::hierarchy::services::dependency_service::DependencyService;
 pub use crate::domains::hierarchy::services::field_service::FieldService;
 pub use crate::domains::hierarchy::services::goal_service::{GoalPatch, GoalService};
