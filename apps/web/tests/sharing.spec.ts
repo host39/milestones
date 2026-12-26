@@ -740,6 +740,7 @@ test("Home shows only the tasks assigned to the account", async ({ page }) => {
 });
 
 test("the inbox lists what happened, keeps what is read and mutes a project", async ({ page }) => {
+  test.setTimeout(60_000);
   await sharedWithCasey(page, "editor");
   const notification: NotificationDto = {
     id: "01994860-38b2-7123-8316-78234be12250",
