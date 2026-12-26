@@ -6,7 +6,6 @@ import { readError } from "@web/api/errors";
 import { dropKept, endSession } from "@web/encryption/storage";
 import type { Calls, FromWorker, ToWorker } from "@web/encryption/worker";
 import { log } from "@web/logging";
-import { purgeHome } from "@web/planning/home-cache";
 
 export class EncryptionError extends Error {
   constructor(
@@ -287,10 +286,8 @@ export async function unlock(
 ) {
   answerWith(refuse);
   await call("open", account, nameOf(account), vault, secret, reviewRestore);
-  await purgeHome(account.id);
   unlocked = account;
   answerWith(deviceOf(account.id));
-  return true;
 }
 
 export async function startOver(account: Account, kid: string) {

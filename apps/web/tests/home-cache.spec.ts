@@ -63,20 +63,10 @@ const projects = "**/web/api/v1/projects?*";
 const proof = { "X-Milestones-Owner": user.id };
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
-function snapshot(page: Page) {
-  return page.evaluate(
-    () =>
-      new Promise<string | undefined>((resolve, reject) => {
-        const open = indexedDB.open("milestones-home");
-        open.onerror = () => reject(open.error);
-        open.onsuccess = () => {
-          const db = open.result;
-          const request = db.transaction("home").objectStore("home").get("snapshot");
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-          db.close();
-        };
-      })
+// Opening a missing database would create it and hide a regression.
+function hasReadableHome(page: Page) {
+  return page.evaluate(async () =>
+    (await indexedDB.databases()).some(({ name }) => name === "milestones-home")
   );
 }
 
@@ -101,7 +91,8 @@ async function warm(page: Page) {
   await page.goto("/");
   await expect(button(page, "New")).toBeEnabled({ timeout: 15000 });
   await expect(button(page, task.title)).toBeVisible();
-  expect(await snapshot(page)).toBeUndefined();
+  await expect(page).toHaveTitle("Milestones");
+  expect(await hasReadableHome(page)).toBe(false);
 }
 
 async function seedOldDirectory(page: Page) {
@@ -121,6 +112,7 @@ async function seedOldDirectory(page: Page) {
     ({ owner, directory }) =>
       new Promise<void>((resolve, reject) => {
         const open = indexedDB.open("milestones-home");
+        open.onupgradeneeded = () => open.result.createObjectStore("home");
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const db = open.result;
@@ -146,7 +138,7 @@ async function seedOldDirectory(page: Page) {
       }),
     { owner: user.id, directory }
   );
-  expect(await snapshot(page)).toContain(project.title);
+  expect(await hasReadableHome(page)).toBe(true);
 }
 
 test("reload waits for the current unlocked directory and removes an old readable snapshot", async ({
@@ -181,7 +173,7 @@ test("reload waits for the current unlocked directory and removes an old readabl
     expect(reads).toBe(0);
     check.resolve();
     await expect.poll(() => reads).toBe(2);
-    await expect.poll(() => snapshot(page)).toBeUndefined();
+    await expect.poll(() => hasReadableHome(page)).toBe(false);
     await expect(page.getByText("Showing recent items.", { exact: false })).toHaveCount(0);
     await expect(page.getByText("Private notes")).toHaveCount(0);
     await expect(button(page, task.title)).toHaveCount(0);
@@ -193,7 +185,7 @@ test("reload waits for the current unlocked directory and removes an old readabl
     await expect(page.getByText(project.title)).toHaveCount(0);
     await expect(page.getByText("Private notes")).toBeVisible();
     await expect(button(page, "New")).toBeEnabled();
-    expect(await snapshot(page)).toBeUndefined();
+    expect(await hasReadableHome(page)).toBe(false);
     expect(reads).toBe(2);
     expect(checks).toBe(1);
     expect(writes).toEqual([]);
@@ -214,7 +206,7 @@ test("later pages load into the device workspace without persisting the director
   });
   await button(page, "Refresh").click();
   await expect(page.locator("main").getByText("Second goal")).toBeVisible();
-  expect(await snapshot(page)).toBeUndefined();
+  expect(await hasReadableHome(page)).toBe(false);
 });
 
 test("a delayed archive page cannot cross an account switch", async ({ page }) => {
@@ -247,7 +239,7 @@ test("a delayed archive page cannot cross an account switch", async ({ page }) =
     await expect(button(page, "Add Goal")).toBeEnabled();
     await expect(page.getByText("Earlier archive")).toHaveCount(0);
     await expect(page.getByText(project.title)).toHaveCount(0);
-    expect(await snapshot(page)).toBeUndefined();
+    expect(await hasReadableHome(page)).toBe(false);
   } finally {
     release.resolve();
   }
@@ -267,7 +259,7 @@ test("locking the vault clears Home titles instead of reopening the prior worksp
   await page.route("**/web/api/auth/vault", (route) => route.fulfill({ status: 503 }));
   await button(page, "Refresh").click();
   await expect(page.getByText(project.title)).toHaveCount(0);
-  expect(await snapshot(page)).toBeUndefined();
+  expect(await hasReadableHome(page)).toBe(false);
 });
 
 test("sign-out purges the directory before the logout request settles", async ({ page }) => {
@@ -282,13 +274,13 @@ test("sign-out purges the directory before the logout request settles", async ({
     await button(page, "Casey Chen menu").click();
     await button(page, "Sign Out").click();
     await expect(page.getByText(project.title)).toHaveCount(0);
-    await expect.poll(() => snapshot(page)).toBeUndefined();
+    await expect.poll(() => hasReadableHome(page)).toBe(false);
   } finally {
     release.resolve();
   }
 });
 
-test("delayed identity cannot reclaim the directory after another tab changes accounts", async ({
+test("delayed identity cannot restore the directory after another tab changes accounts", async ({
   page,
 }) => {
   await warm(page);
@@ -322,7 +314,7 @@ test("delayed identity cannot reclaim the directory after another tab changes ac
       channel.close();
     });
     await expect.poll(() => checks).toBe(2);
-    await expect.poll(() => snapshot(page)).toBeUndefined();
+    await expect.poll(() => hasReadableHome(page)).toBe(false);
     await expect(page.getByText(project.title)).toHaveCount(0);
     fresh.resolve();
     await expect(button(page, "Robin Li menu")).toBeVisible();
@@ -331,7 +323,7 @@ test("delayed identity cannot reclaim the directory after another tab changes ac
     await response;
     directory.resolve();
     await expect(button(page, "Add Goal")).toBeEnabled();
-    expect(await snapshot(page)).toBeUndefined();
+    expect(await hasReadableHome(page)).toBe(false);
     await expect(page.getByText(project.title)).toHaveCount(0);
   } finally {
     stale.resolve();
@@ -343,12 +335,14 @@ test("delayed identity cannot reclaim the directory after another tab changes ac
 for (const mode of ["denied", "blocked"]) {
   test(`home works with ${mode} storage`, async ({ page }) => {
     await page.addInitScript((mode) => {
-      Object.defineProperty(indexedDB, "open", {
-        value() {
-          if (mode === "denied") throw new DOMException("Denied", "SecurityError");
-          return {};
-        },
-      });
+      for (const method of ["open", "deleteDatabase"]) {
+        Object.defineProperty(indexedDB, method, {
+          value() {
+            if (mode === "denied") throw new DOMException("Denied", "SecurityError");
+            return {};
+          },
+        });
+      }
     }, mode);
     await page.goto("/");
     await expect(button(page, "New")).toBeEnabled();
@@ -365,15 +359,18 @@ test("an unreachable session leaves the shell public and a disabled account clea
   await page.reload();
   await expect(page.getByRole("alert")).toContainText("sign-in service");
   await expect(page.getByText(project.title)).toHaveCount(0);
-  expect(await snapshot(page)).toContain(project.title);
+  await expect.poll(() => hasReadableHome(page)).toBe(false);
+  await seedOldDirectory(page);
   await page.route(me, (route) => route.fulfill({ json: { data: { ...user, disabled: true } } }));
   await button(page, "Try Again").click();
   await expect(page.getByText(/account is disabled/)).toBeVisible();
   await expect(page.getByText(project.title)).toHaveCount(0);
-  await expect.poll(() => snapshot(page)).toBeUndefined();
+  await expect.poll(() => hasReadableHome(page)).toBe(false);
 });
 
-test("freezing the page revokes the home lease before restoration", async ({ page }) => {
+test("freezing the page hides Home and drops the readable directory before restoration", async ({
+  page,
+}) => {
   await warm(page);
   await seedOldDirectory(page);
   const hidden = await page.evaluate(() => {
@@ -381,7 +378,7 @@ test("freezing the page revokes the home lease before restoration", async ({ pag
     return document.body.textContent;
   });
   expect(hidden).not.toContain(project.title);
-  await expect.poll(() => snapshot(page)).toBeUndefined();
+  await expect.poll(() => hasReadableHome(page)).toBe(false);
   await page.route(me, (route) => route.fulfill({ status: 403 }));
   await page.evaluate(() =>
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))

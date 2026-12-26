@@ -34,7 +34,7 @@ type Props = {
   signOut: () => void;
   recheck: () => void;
   logoutFailed: boolean;
-  children: (encrypted: boolean) => ReactNode;
+  children: ReactNode;
 };
 
 async function ask(account: Account): Promise<State> {
@@ -107,7 +107,7 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
   if (state.kind === "open")
     return (
       <>
-        {children(true)}
+        {children}
         <Saving />
       </>
     );
@@ -240,8 +240,7 @@ export function UnlockForm({
 }: {
   account: Account;
   vault: Vault;
-  /** Gets whether the account is encrypted, which the server says. */
-  opened: (encrypted: boolean) => void;
+  opened: () => void;
   reviewRestore?: boolean;
   children?: ReactNode;
 }) {
@@ -255,8 +254,8 @@ export function UnlockForm({
     setBusy(true);
     setError("");
     try {
-      const encrypted = await unlock(account, vault, await secret(), reviewRestore);
-      opened(encrypted === true);
+      await unlock(account, vault, await secret(), reviewRestore);
+      opened();
     } catch (failure) {
       setError(explain(failure));
     } finally {
@@ -358,7 +357,7 @@ function ConfirmStartOver({
   );
 }
 
-function Unlock(props: { account: Account; vault: Vault; opened: (encrypted: boolean) => void }) {
+function Unlock(props: { account: Account; vault: Vault; opened: () => void }) {
   return (
     <>
       <PageTitle page="Unlock Your Data" />
