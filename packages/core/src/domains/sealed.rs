@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -18,6 +19,12 @@ use crate::{DomainError, DomainResult, MAX_BACKUP_ROWS, NewMember, Role, Shared}
 
 #[cfg(test)]
 mod tests;
+
+/// Transport metadata for a device archive restore. The authenticated account is passed separately.
+#[derive(Clone, Copy)]
+pub struct BackupAudit {
+    pub peer: Option<IpAddr>,
+}
 
 /// Another device changed a record first, or the caller's role changed.
 pub const SEALED_CONFLICT: &str = "SEALED_CONFLICT";
@@ -382,6 +389,7 @@ pub trait SealedRepository: Send + Sync {
         account: Uuid,
         replacement: &BackupReplacement,
         changes: &[SealedChange],
+        audit: BackupAudit,
     ) -> DomainResult<()>;
 
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>>;
@@ -398,6 +406,7 @@ pub trait SealedRepository: Send + Sync {
         spaces: &[Space],
         changes: &[SealedChange],
         transfer: Option<&BackupTransfer>,
+        audit: Option<BackupAudit>,
     ) -> DomainResult<bool>;
 
     /// Adds a space for a goal or project, or moves a project's space to another goal. `false`
@@ -530,6 +539,7 @@ impl SealedService {
         account: Uuid,
         replacement: &BackupReplacement,
         changes: &[SealedChange],
+        audit: BackupAudit,
     ) -> DomainResult<()> {
         replacement.check(account)?;
         let (_, history, _) = replacement
@@ -547,7 +557,7 @@ impl SealedService {
             .with_field("changes"));
         }
         self.repository
-            .replace_backup(account, replacement, changes)
+            .replace_backup(account, replacement, changes, audit)
             .await
     }
 
@@ -693,7 +703,8 @@ impl SealedService {
         spaces: &[Space],
         changes: &[SealedChange],
     ) -> DomainResult<()> {
-        self.push_transfer(account, spaces, changes, None).await
+        self.push_transfer(account, spaces, changes, None, None)
+            .await
     }
 
     /// A transfer commits only while the reviewed identities have the same availability.
@@ -703,6 +714,7 @@ impl SealedService {
         spaces: &[Space],
         changes: &[SealedChange],
         transfer: Option<&BackupTransfer>,
+        audit: Option<BackupAudit>,
     ) -> DomainResult<()> {
         if let Some(transfer) = transfer {
             let private: HashSet<_> = changes
@@ -720,7 +732,7 @@ impl SealedService {
         }
         if self
             .repository
-            .push(account, spaces, changes, transfer)
+            .push(account, spaces, changes, transfer, audit)
             .await?
         {
             Ok(())

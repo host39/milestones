@@ -1,20 +1,22 @@
 //! Bounded identity checks and atomic writes for device-encrypted imports.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_LENGTH;
 use axum::middleware::from_fn;
 use futures_util::StreamExt;
 use milestones_contracts::sealed::{
-    BackupCollisionRequest, BackupPositionDto, BackupReplacementDto, SaveSealedRequest,
+    ArchiveOperationDto, BackupCollisionRequest, BackupPositionDto, BackupReplacementDto,
+    SaveSealedRequest,
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse};
 use milestones_core::domains::sealed::{
-    BackupReplacement, BackupTransfer, MAX_SEALED_BODY, replacement_conflict,
+    BackupAudit, BackupReplacement, BackupTransfer, MAX_SEALED_BODY, replacement_conflict,
 };
 use milestones_core::{DomainError, DomainResult, MAX_BACKUP_ROWS};
 use milestones_middleware::{Caller, HttpError, JsonBody, deadline};
@@ -210,14 +212,40 @@ async fn restore(
         .service
         .require_initialized(caller.user_id)
         .await?;
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(peer)| peer.ip());
     let (input, _permit) = receive::<SaveSealedRequest>(request, &state, caller).await?;
-    if input.transfer.is_some() && input.replacement.is_some() {
-        return Err(
-            DomainError::validation("Choose one backup restore operation.")
-                .with_field("changes")
-                .into(),
-        );
+    match (input.archive, &input.transfer, &input.replacement) {
+        (None, None, None)
+        | (Some(ArchiveOperationDto::Merge), _, None)
+        | (Some(ArchiveOperationDto::Replace), None, Some(_)) => {}
+        _ => {
+            return Err(
+                DomainError::validation("Choose one backup restore operation.")
+                    .with_field("archive")
+                    .into(),
+            );
+        }
     }
+    let audit = input.archive.map(|_| BackupAudit { peer });
+    let result = apply(&state, caller, input, audit).await;
+    if result.is_err()
+        && let Some(audit) = audit
+    {
+        state.audit.failed_restore(caller.user_id, audit).await;
+    }
+    result
+}
+
+async fn apply(
+    state: &AppState,
+    caller: Caller,
+    input: SaveSealedRequest,
+    audit: Option<BackupAudit>,
+) -> Result<StatusCode, HttpError> {
+    let encryption = &state.encryption;
     let transfer = input
         .transfer
         .map(|transfer| BackupTransfer::checked(transfer.sources, transfer.destinations))
@@ -233,7 +261,7 @@ async fn restore(
         .await?;
     let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
     encryption.admit(caller.user_id, &spaces, &changes).await?;
-    if let Some(position) = input.replacement {
+    if let (Some(position), Some(audit)) = (input.replacement, audit) {
         let current = encryption.require_vault(caller.user_id).await?;
         if current.kid.to_string() != position.key_id {
             return Err(replacement_conflict().into());
@@ -248,12 +276,12 @@ async fn restore(
         };
         encryption
             .service
-            .replace_backup(caller.user_id, &replacement, &changes)
+            .replace_backup(caller.user_id, &replacement, &changes, audit)
             .await?;
     } else {
         encryption
             .service
-            .push_transfer(caller.user_id, &spaces, &changes, transfer.as_ref())
+            .push_transfer(caller.user_id, &spaces, &changes, transfer.as_ref(), audit)
             .await?;
     }
     tracing::info!(user_id = %caller.user_id, changes = changes.len(), "api.sealed.restored");

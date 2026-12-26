@@ -93,10 +93,42 @@ async fn replacement_revokes_only_reviewed_outgoing_shares_at_commit(
         json!({"title":"Incoming updated"}),
     )
     .await;
+    sqlx::query(
+        "ALTER TABLE security_audit ADD CONSTRAINT refuse_restore_success
+         CHECK (event_type <> 'backup.restore' OR outcome <> 'succeeded') NOT VALID",
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        code(
+            owner
+                .restore_backup(archive.clone(), None, Some(token.clone()))
+                .await
+        ),
+        "INTERNAL_ERROR"
+    );
+    let unchanged: Uuid = sqlx::query_scalar("SELECT history FROM sealed_spaces WHERE id=$1")
+        .bind(owner_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(unchanged, previous_history);
+    assert!(!lies::sealed_in(&pool, group).await.is_empty());
+    assert!(lies::has_key(&pool, incoming_group, owner_id).await);
+    sqlx::query("ALTER TABLE security_audit DROP CONSTRAINT refuse_restore_success")
+        .execute(&pool)
+        .await?;
     owner
         .restore_backup(archive, None, Some(token))
         .await
         .expect("atomic replacement");
+    let outcomes: Vec<String> = sqlx::query_scalar(
+        "SELECT outcome FROM security_audit WHERE event_type='backup.restore' AND actor_id=$1
+         ORDER BY id",
+    )
+    .bind(owner_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(outcomes, ["failed", "failed", "succeeded"]);
     assert_eq!(titles(&owner, &owned_tasks).await, ["Backed up"]);
     assert_eq!(titles(&owner, &incoming_tasks).await, ["Keep access"]);
     assert_eq!(

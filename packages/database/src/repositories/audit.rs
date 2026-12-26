@@ -1,6 +1,7 @@
 //! Installation-wide security records. Only the administrator router exposes this reader.
+use milestones_core::domains::sealed::BackupAudit;
 use milestones_core::{DomainError, DomainResult, PaginatedResult, PaginationOptions};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -18,6 +19,13 @@ pub struct AuditEntry {
 impl PgAuditRepository {
     pub fn new(pool: PgPool) -> Self {
         Self(pool)
+    }
+
+    pub async fn failed_restore(&self, actor: Uuid, audit: BackupAudit) {
+        // Preserve the restore rejection if the audit sink is also unavailable.
+        if restore(&self.0, actor, audit, "failed").await.is_err() {
+            tracing::warn!("database.audit.restore-failure.failed");
+        }
     }
 
     pub async fn list(
@@ -80,4 +88,24 @@ impl PgAuditRepository {
         tx.commit().await?;
         Ok(result.rows_affected())
     }
+}
+
+/// Success is written through the caller's transaction so it commits with the imported data.
+pub(crate) async fn restore<'a>(
+    executor: impl PgExecutor<'a>,
+    actor: Uuid,
+    audit: BackupAudit,
+    outcome: &'static str,
+) -> DomainResult<()> {
+    sqlx::query(
+        "INSERT INTO security_audit (actor_id,peer_address,event_type,outcome)
+         VALUES ($1,$2::text::inet,'backup.restore',$3)",
+    )
+    .bind(actor)
+    .bind(audit.peer.map(|ip| ip.to_string()))
+    .bind(outcome)
+    .execute(executor)
+    .await
+    .map_err(|error| DomainError::internal("database.audit.restore.failed", error))?;
+    Ok(())
 }

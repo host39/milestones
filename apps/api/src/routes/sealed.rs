@@ -438,7 +438,7 @@ async fn save(
     caller: Caller,
     JsonBody(input): JsonBody<SaveSealedRequest>,
 ) -> Result<StatusCode, HttpError> {
-    if input.transfer.is_some() || input.replacement.is_some() {
+    if input.archive.is_some() || input.transfer.is_some() || input.replacement.is_some() {
         return Err(
             DomainError::validation("Use the backup restore route for a backup.")
                 .with_field("changes")

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use milestones_contracts::sealed::{
-    BackupReplacementDto, EnvelopeDto, SaveSealedRequest, SealedChangeDto,
+    ArchiveOperationDto, BackupReplacementDto, EnvelopeDto, SaveSealedRequest, SealedChangeDto,
 };
 use milestones_device::Store;
 use rsauth::vault::Envelope;
@@ -46,6 +46,7 @@ impl State {
             .collect();
         let mut batch = SaveSealedRequest {
             changes: Vec::new(),
+            archive: Some(ArchiveOperationDto::Replace),
             transfer: None,
             replacement: Some(position),
         };

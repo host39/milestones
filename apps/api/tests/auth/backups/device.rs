@@ -1417,6 +1417,14 @@ async fn interrupted(pool: DbPool, is_answer_lost: bool) -> Result<(), BoxError>
     let again = engine.restore_backup(archive, None, None).await;
     assert_eq!(code(again), "BACKUP_CONFLICT");
     assert_eq!(engine.problems().await, []);
+    let outcomes: Vec<String> = sqlx::query_scalar(
+        "SELECT outcome FROM security_audit WHERE event_type='backup.restore' AND actor_id=$1
+         ORDER BY id",
+    )
+    .bind(me(&admin).id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(outcomes, ["succeeded"]);
     Ok(())
 }
 

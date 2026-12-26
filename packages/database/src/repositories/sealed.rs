@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
-    BackupReplacement, BackupTransfer, ObservedAccount, Sealed, SealedChange, SealedFile,
-    SealedRecord, SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceScope,
+    BackupAudit, BackupReplacement, BackupTransfer, ObservedAccount, Sealed, SealedChange,
+    SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceScope,
     backup_conflict, history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
@@ -13,6 +13,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::attachments::{exceeded, lock_file, release};
+use crate::repositories::audit;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::reserved;
 use crate::repositories::sharing::reserve_invitation;
@@ -550,8 +551,10 @@ impl SealedRepository for PgSealedRepository {
         account: Uuid,
         replacement: &BackupReplacement,
         changes: &[SealedChange],
+        audit: BackupAudit,
     ) -> DomainResult<()> {
-        self.replace_snapshot(account, replacement, changes).await
+        self.replace_snapshot(account, replacement, changes, audit)
+            .await
     }
 
     async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>> {
@@ -656,6 +659,7 @@ impl SealedRepository for PgSealedRepository {
         spaces: &[Space],
         changes: &[SealedChange],
         transfer: Option<&BackupTransfer>,
+        archive: Option<BackupAudit>,
     ) -> DomainResult<bool> {
         let columns: Columns<'_> = changes.iter().collect();
         let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
@@ -712,6 +716,9 @@ impl SealedRepository for PgSealedRepository {
         }
         if !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await? {
             return Ok(false);
+        }
+        if let Some(archive) = archive {
+            audit::restore(&mut *tx, account, archive, "succeeded").await?;
         }
         tx.commit().await.map_err(failed)?;
         Ok(true)

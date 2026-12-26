@@ -380,7 +380,7 @@ impl<S: Server> Engine<S> {
             .upload_files(&state, &archive, &plan, &originals)
             .await?;
         let is_first = Cell::new(true);
-        let upload = transfer.as_ref().map_or(Upload::Whole, Upload::Transfer);
+        let upload = transfer.as_ref().map_or(Upload::Backup, Upload::Transfer);
         self.commit_in(&mut state, upload, async |_| {
             // Another device was faster, and the person has not seen what it did.
             if !is_first.replace(false) && transfer.is_some() {
