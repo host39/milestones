@@ -197,7 +197,7 @@ backup="$(mktemp -d "$HOME/milestones-backup.XXXXXXXX")"
 bash deploy/installation-backup.sh backup "$HOME/.config/milestones/.env" milestones-self-host "$backup"
 ```
 
-Check the command succeeded. Keep the dump, the full attachment archive including its hidden installation marker, and the matching environment file together in encrypted storage.
+Check the command succeeded. Keep the dump and full attachment archive, including its hidden installation marker, together in encrypted storage. Keep the matching environment file, including the RSAuth encryption key, in a separate secret backup.
 
 On the recovery machine, check out the matching application version and build or load its `milestones-api:self-host` image. Put the copied environment file outside the checkout with mode `0600`. Use a fresh project name and unused host port and bridge range if another stack is running. Leave the recovery port off the public reverse proxy until you check who has access.
 
@@ -221,4 +221,10 @@ Use the restored instance to sign in, open a project, and download an attachment
 
 If the source stack used the Milestones login as its PostgreSQL superuser, use this backup and restore procedure with a fresh project to set up the separate roles. PostgreSQL runs the initialization SQL when the destination data volume is empty.
 
-Before upgrading, keep the current image tag or Git revision and take a backup. Check the release notes for changes to the pre-1.0 migration baseline. With the new checkout, use the same Compose project and environment file to build the API image and stop the API container. If automatic migration is disabled, run `docker compose run --rm api migrate` with the same file and project options. Start the new image and check readiness and sign-in. If migrations fail, inspect the API logs and preserve both volumes. Roll back using the saved version and its matching backup.
+### Upgrading from an earlier pre-release baseline
+
+The always-encrypted release starts with a fresh PostgreSQL baseline and attachment volume. On your existing installation, download planning backups for the accounts you want to move. Keep its volumes, image tag or Git revision, and installation backup together for recovery with that same version.
+
+Start the new release under a fresh Compose project name with unused volumes. Set up and sign in to each account, then import its planning backup from Settings on a device. Check the restored planning records and files, and recreate the sharing invitations they need before routing public traffic to the new stack.
+
+For upgrades within the same baseline, keep the current image tag or Git revision and take a backup first. Build the new API image and stop the API container. If automatic migration is disabled, run `docker compose run --rm api migrate` with the same environment file and project options. Start the new image and check readiness and sign-in. Roll back with the saved version and its matching backup if the upgrade fails.
