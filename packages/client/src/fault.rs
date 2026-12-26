@@ -24,6 +24,14 @@ pub enum Fault {
     Answer(String),
 }
 
+impl std::fmt::Display for Fault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.code())
+    }
+}
+
+impl std::error::Error for Fault {}
+
 /// Why a secret or a vault was refused, for an app to explain.
 pub fn vault_code(error: &VaultError) -> &'static str {
     match error {
