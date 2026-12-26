@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import type { recordCache } from "../src/encryption/storage";
-import { test } from "./fixtures/test";
 
 declare global {
   interface Window {
@@ -14,7 +13,20 @@ declare global {
 async function open(page: Page, identity: string) {
   const script = await readFile(new URL("../src/encryption/storage.ts", import.meta.url), "utf8");
   await page.route("**/cache-test/", (route) =>
-    route.fulfill({ contentType: "text/html", body: "<!doctype html>" })
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><script type="importmap">
+        {"imports":{"@rsauth/vault/kept":"./kept.js"}}
+      </script>`,
+    })
+  );
+  // The unbundled module needs the session dependency resolved. These tests use
+  // the real record cache and cannot call session cleanup through this fixture.
+  await page.route("**/cache-test/kept.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: "export function forgetKept() { throw new Error('Session cleanup requires the web app.'); }",
+    })
   );
   await page.route("**/cache-test/storage.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: stripTypeScriptTypes(script) })
@@ -45,9 +57,7 @@ function keep(page: Page, ids: string[], after = 0) {
   );
 }
 
-test("restarting encryption resets positions but key replacement preserves the copy", async ({
-  page,
-}) => {
+test("starting over resets positions but key replacement preserves the copy", async ({ page }) => {
   await open(page, "original sharing identity");
   expect(await read(page)).toEqual([]);
   await keep(page, ["one", "two", "three"]);
@@ -57,6 +67,8 @@ test("restarting encryption resets positions but key replacement preserves the c
   expect(await read(page)).toEqual([]);
   await keep(page, ["four", "five"]);
   expect(await read(page)).toEqual(["four", "five"]);
+  await open(page, "original sharing identity");
+  expect(await read(page)).toEqual(["one", "two", "three"]);
 });
 
 test("a stale tab cannot append to a dropped copy or remove a rebuilt one", async ({
@@ -98,12 +110,12 @@ for (const missing of ["marker", "middle row"]) {
     await page.evaluate(
       (missing) =>
         new Promise<void>((resolve, reject) => {
-          const open = indexedDB.open("milestones-encryption");
+          const open = indexedDB.open("milestones-sealed");
           open.onerror = () => reject(open.error);
           open.onsuccess = () => {
             const db = open.result;
             const tx = db.transaction("records", "readwrite");
-            const key = ["account", "space"];
+            const key = ["account", "identity", "space"];
             if (missing === "middle row") key.push("project", "two");
             tx.objectStore("records").delete(key);
             tx.oncomplete = () => resolve();
