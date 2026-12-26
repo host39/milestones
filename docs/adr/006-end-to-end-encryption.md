@@ -20,6 +20,8 @@ Each device records RSAuth vault memory for the server and the sign-in name. `st
 
 Sharing uses dedicated group keys. Roles in the database limit access and signed membership controls which devices can open the records. Devices retain their reviewed trust and sharing history. Removing access excludes the former member from subsequent group keys. Recovery does not automatically republish earlier shared work.
 
+A device ignores a goal or project record assigned to the wrong shared space and reports the affected space. An existing or newly opened device reads the original record when it is available in its proper space. [#400](https://github.com/host39/milestones/pull/400)
+
 ## Backup and Lifecycle
 
 The device assembles and validates planning archives. The server can confirm reserved identities before a transfer and enforce collision and replacement guards in the committing transaction. Fresh installations have one current PostgreSQL baseline. Starting over removes the vault’s dependent planning content, and cleanup retires its files and owned groups. Operators store the RSAuth server key separately from their database backups.
