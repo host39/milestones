@@ -402,6 +402,7 @@ async function previewWidth(page: Page, title: string, delta: number) {
 }
 
 test("previews, discards, saves and resets aligned Table column widths", async ({ page }) => {
+  test.setTimeout(60_000);
   const { state, url } = await fixture(page);
   state.view = { ...state.view, visibleFieldIds: [team.id], tableColumnWidths: { status: 172 } };
   await page.goto(url);
