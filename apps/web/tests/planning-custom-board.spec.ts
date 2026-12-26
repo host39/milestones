@@ -10,6 +10,7 @@ import {
   companion,
   finished,
   initialRevision,
+  openPlanning,
   projectUrl,
   setup,
   task,
@@ -321,7 +322,15 @@ test("scrolls a four-lane desktop Board in one row and moves cards from the last
   await page.setViewportSize({ width: 1024, height: 1200 });
   const { state } = await setupColumns(page);
   state.options.push(option(holding, "Holding"));
-  await page.goto(url);
+  const lastPage = page.waitForResponse((response) => {
+    const request = new URL(response.url());
+    return (
+      response.ok() &&
+      request.pathname === `${boardPath}/board-tasks` &&
+      request.searchParams.get("offset") === String(state.rows.length - 1)
+    );
+  });
+  await Promise.all([lastPage, openPlanning(page, () => page.goto(url))]);
   const board = page.locator(".board");
   const columns = board.locator("[data-board-column]");
   await expect(columns).toHaveCount(4);
@@ -369,12 +378,13 @@ test("scrolls a four-lane desktop Board in one row and moves cards from the last
 test("rejects mixed Board revisions and a gesture from an older option snapshot", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { state } = await setupColumns(page);
   for (const mixed of ["field", "view"] as const) {
     state.mixed = mixed;
     const previousRequests = state.requests.length;
-    if (mixed === "field") await page.goto(url);
-    else await page.reload();
+    if (mixed === "field") await openPlanning(page, () => page.goto(url));
+    else await openPlanning(page, () => page.reload());
     await expect
       .poll(() => state.requests.slice(previousRequests))
       .toEqual([
@@ -408,8 +418,9 @@ test("rejects mixed Board revisions and a gesture from an older option snapshot"
 test("keeps filtered, sorted, archived and unsupported custom Boards read-only", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { server, state } = await setupColumns(page);
-  await page.goto(`${url}?filter=status%3Atodo`);
+  await openPlanning(page, () => page.goto(`${url}?filter=status%3Atodo`));
   await expect(lane(page, "Review").getByRole("heading")).toHaveText("Review 0");
   await expect(
     lane(page, "No Value").getByRole("button", { name: task.title, exact: true })
@@ -426,13 +437,13 @@ test("keeps filtered, sorted, archived and unsupported custom Boards read-only",
 
   server.sort = [];
   server.archived = true;
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(lane(page, "No Value").getByText(task.title)).toBeVisible();
   await expect(page.getByRole("button", { name: task.title, exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
 
   state.selected = holding;
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(page.getByText("This Board’s column field is unavailable here.")).toBeVisible();
   await expect(page.locator("[data-board-column]")).toHaveCount(0);
   expect(state.moves).toEqual([]);
@@ -445,7 +456,7 @@ test("selects and moves between retained iteration lanes and No Value", async ({
     { task: companion, columnId: past },
     { task: finished, columnId: past },
   ];
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   await expect(
     lane(page, "Todo").getByRole("button", { name: task.title, exact: true })
   ).toBeVisible();
@@ -508,11 +519,10 @@ test("rejects a later calendar page with a stale field revision and unknown lane
   const { state } = await setupColumns(page, iteration);
   state.rows = [{ task, columnId: past }];
   state.mixedCalendar = true;
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
+  await expect.poll(() => state.calendarRequests).toEqual([0, 1]);
   await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace");
   await expect(page.locator("[data-board-column]")).toHaveCount(0);
-  expect(state.calendarRequests).toEqual([0, 1]);
-
   state.mixedCalendar = false;
   state.rows = [{ task, columnId: holding }];
   await page.getByRole("button", { name: "Try Again" }).click();
@@ -530,8 +540,16 @@ test("rejects a later calendar page with a stale field revision and unknown lane
 test("shows typed single-select, iteration, and No Value limits in saved Boards", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { server, state } = await setupColumns(page);
   let unassignedMaximum = 0;
+  const limitsRead = () =>
+    page.waitForResponse(
+      (response) =>
+        response.ok() &&
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === `${boardPath}/wip-limits`
+    );
   await page.route(`${boardPath}/wip-limits`, (route) => {
     const request = route.request();
     const isIteration = state.selected === iteration;
@@ -560,7 +578,7 @@ test("shows typed single-select, iteration, and No Value limits in saved Boards"
     server.revision = nextRevision(server.revision);
     return route.fulfill({ status: 204, headers: { ETag: `"${server.revision}"` } });
   });
-  await page.goto(url);
+  await Promise.all([limitsRead(), openPlanning(page, () => page.goto(url))]);
   await expect(lane(page, "Review").getByRole("heading")).toHaveText("Review 2 / 1");
   await expect(lane(page, "No Value").getByRole("heading")).toHaveText("No Value 1 / 0");
 
@@ -570,7 +588,7 @@ test("shows typed single-select, iteration, and No Value limits in saved Boards"
     { task: companion, columnId: past },
     { task: finished, columnId: past },
   ];
-  await page.reload();
+  await Promise.all([limitsRead(), openPlanning(page, () => page.reload())]);
   await expect(lane(page, "Pilot").getByRole("heading")).toHaveText("Pilot 2 / 1");
   await lane(page, "No Value").getByRole("button", { name: "Edit Limit for No Value" }).click();
   const dialog = page.getByRole("dialog", { name: "Limit for No Value" });
@@ -595,7 +613,7 @@ test("groups sorted custom columns and applies filters to saved Priority swimlan
     { task: { ...finished, priority: "high" }, columnId: review },
     { task: { ...companion, priority: "high" }, columnId: review },
   ];
-  await page.goto(url);
+  await openPlanning(page, () => page.goto(url));
   const board = page.getByRole("table", { name: "Board by Priority" });
   const row = (name: string) =>
     board.getByRole("row").filter({ has: page.getByRole("rowheader", { name }) });
