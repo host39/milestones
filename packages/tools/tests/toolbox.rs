@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -12,7 +13,8 @@ use milestones_core::{
 use milestones_device::{Store, planning};
 use milestones_middleware::People;
 use milestones_tools::{
-    Access, CallError, ChangeLog, Claimed, FileContent, Files, NewFile, Services, Step, Toolbox,
+    Access, Answer, CallError, ChangeLog, Claimed, FileContent, Files, NewFile, Services, Step,
+    Toolbox, catalog,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -99,6 +101,7 @@ impl PersonNames for DisplayNames {
 }
 
 struct Fixture {
+    called: RefCell<BTreeSet<&'static str>>,
     log: Log,
     owner: Uuid,
     other: Uuid,
@@ -130,6 +133,7 @@ impl Fixture {
             taskies: planning.taskies,
         };
         Self {
+            called: RefCell::default(),
             log: Log::default(),
             owner: Uuid::now_v7(),
             other: Uuid::now_v7(),
@@ -153,10 +157,16 @@ impl Fixture {
         }
     }
 
-    async fn call(&self, name: &str, arguments: Value) -> Result<Value, CallError> {
+    async fn answer(&self, name: &str, arguments: Value) -> Result<Answer, CallError> {
         let toolbox = self.toolbox();
-        let answer = toolbox.call(toolbox.find(name)?, arguments).await?;
-        Ok(answer.record)
+        let tool = toolbox.find(name)?;
+        let answer = toolbox.call(tool, arguments).await?;
+        self.called.borrow_mut().insert(tool.name);
+        Ok(answer)
+    }
+
+    async fn call(&self, name: &str, arguments: Value) -> Result<Value, CallError> {
+        Ok(self.answer(name, arguments).await?.record)
     }
 
     async fn undo(&self, change: &Value) -> Result<Value, CallError> {
@@ -198,9 +208,52 @@ fn titles(page: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[tokio::test]
-async fn plans_a_goal_from_project_to_subtask() -> TestResult {
-    let mut fixture = Fixture::new();
+// Keep each scenario runnable by name. The catalog check repeats the same fast, isolated
+// scenarios so it also works on its own and never depends on test order or a shared log.
+macro_rules! scenarios {
+    ($($case:ident),+ $(,)?) => {
+        mod cases {
+            use super::{Fixture, TestResult};
+
+            $(
+                #[tokio::test]
+                async fn $case() -> TestResult {
+                    super::$case(&mut Fixture::new()).await
+                }
+            )+
+        }
+
+        #[tokio::test]
+        async fn every_declared_tool_has_a_successful_call() -> TestResult {
+            let mut called = BTreeSet::new();
+            $({
+                let mut fixture = Fixture::new();
+                $case(&mut fixture).await?;
+                called.extend(fixture.called.into_inner());
+            })+
+            let missing: Vec<_> = catalog().iter()
+                .map(|tool| tool.name)
+                .filter(|name| !called.contains(name))
+                .collect();
+            assert!(missing.is_empty(), "Tools without a successful call: {missing:?}");
+            Ok(())
+        }
+    };
+}
+
+scenarios!(
+    plans_a_goal_from_project_to_subtask,
+    updating_a_goal_requires_the_current_revision_and_every_project,
+    iterations_are_paged_within_the_granted_project,
+    organizes_tasks_with_labels_fields_views_and_dependencies,
+    a_connection_stays_inside_its_grant,
+    moves_tasks_and_copies_projects_within_reach,
+    offers_only_permitted_tools_and_strict_arguments,
+    takes_changes_back_while_nothing_else_changed,
+    reads_and_adds_files_and_links,
+);
+
+async fn plans_a_goal_from_project_to_subtask(fixture: &mut Fixture) -> TestResult {
     let goal = fixture
         .call(
             "create_goal",
@@ -326,9 +379,9 @@ async fn plans_a_goal_from_project_to_subtask() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn updating_a_goal_requires_the_current_revision_and_every_project() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn updating_a_goal_requires_the_current_revision_and_every_project(
+    fixture: &mut Fixture,
+) -> TestResult {
     let goal = fixture
         .call("create_goal", json!({"title":"Release"}))
         .await?;
@@ -354,9 +407,7 @@ async fn updating_a_goal_requires_the_current_revision_and_every_project() -> Te
     Ok(())
 }
 
-#[tokio::test]
-async fn iterations_are_paged_within_the_granted_project() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn iterations_are_paged_within_the_granted_project(fixture: &mut Fixture) -> TestResult {
     let project = fixture.project("Launch").await?;
     let project_edit = Edit {
         owner: fixture.owner,
@@ -413,9 +464,9 @@ async fn iterations_are_paged_within_the_granted_project() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn organizes_tasks_with_labels_fields_views_and_dependencies(
+    fixture: &mut Fixture,
+) -> TestResult {
     let project = fixture.project("Launch").await?;
     let task = |title: &'static str, start: &'static str, end: &'static str| json!({"projectId": project, "title": title, "start": start, "end": end});
     let first = fixture
@@ -546,6 +597,10 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResu
             json!({"projectId": project, "title": "Late", "layout": "table", "filter": "due:>2027-01-15"}),
         )
         .await?;
+    let views = fixture
+        .call("list_views", json!({"projectId":project}))
+        .await?;
+    assert!(titles(&views).contains(&"Late"));
     let shown = fixture
         .call(
             "run_view",
@@ -606,9 +661,7 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
-async fn a_connection_stays_inside_its_grant() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn a_connection_stays_inside_its_grant(fixture: &mut Fixture) -> TestResult {
     let inside = fixture.project("Launch inside").await?;
     let outside = fixture.project("Launch orchard outside").await?;
     let hidden = fixture
@@ -784,9 +837,7 @@ async fn a_connection_stays_inside_its_grant() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn moves_tasks_and_copies_projects_within_reach() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn moves_tasks_and_copies_projects_within_reach(fixture: &mut Fixture) -> TestResult {
     let from = fixture.project("Launch").await?;
     let to = fixture.project("Later").await?;
     let hidden = id_of(
@@ -836,9 +887,7 @@ async fn moves_tasks_and_copies_projects_within_reach() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn offers_only_permitted_tools_and_strict_arguments() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn offers_only_permitted_tools_and_strict_arguments(fixture: &mut Fixture) -> TestResult {
     let project = fixture.project("Launch").await?;
     let offered = |toolbox: &Toolbox<'_>| -> Vec<Access> {
         toolbox.tools().map(|tool| tool.access).collect()
@@ -898,12 +947,16 @@ async fn offers_only_permitted_tools_and_strict_arguments() -> TestResult {
         .await
         .expect_err("bad filter");
     assert_eq!(error.to_string(), "Choose Todo, In Progress or Done.");
+
+    fixture.call("delete_project", arguments).await?;
+    let gone = fixture
+        .call("get_project", json!({"projectId":project}))
+        .await;
+    assert!(matches!(gone, Err(CallError::OutOfReach)));
     Ok(())
 }
 
-#[tokio::test]
-async fn takes_changes_back_while_nothing_else_changed() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn takes_changes_back_while_nothing_else_changed(fixture: &mut Fixture) -> TestResult {
     let home = fixture.project("Home").await?;
     let away = fixture.project("Away").await?;
     // Undoing a creation needs no access to the delete tools.
@@ -1006,9 +1059,7 @@ async fn takes_changes_back_while_nothing_else_changed() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn reads_and_adds_files_and_links() -> TestResult {
-    let mut fixture = Fixture::new();
+async fn reads_and_adds_files_and_links(fixture: &mut Fixture) -> TestResult {
     let project = fixture.project("Launch").await?;
     let task = fixture
         .call(
@@ -1035,13 +1086,10 @@ async fn reads_and_adds_files_and_links() -> TestResult {
         let refused = fixture.call("add_attachment", input).await;
         assert!(matches!(refused, Err(CallError::Arguments(_))));
     }
-    let toolbox = fixture.toolbox();
     let mut files = Vec::new();
     for item in [&text, &image, &data] {
         let input = json!({"taskId": id, "attachmentId": item["id"]});
-        let answer = toolbox
-            .call(toolbox.find("read_attachment")?, input)
-            .await?;
+        let answer = fixture.answer("read_attachment", input).await?;
         files.extend(answer.file);
     }
     assert!(matches!(&files[0], FileContent::Text(text) if text == "# Notes"));
