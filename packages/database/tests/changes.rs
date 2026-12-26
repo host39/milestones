@@ -48,7 +48,7 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
     let account = records.spaces(owner).await?[0];
     assert_eq!(changes.cursor(owner).await?, 0);
     let batch = KINDS.map(|kind| change(account, kind, Uuid::now_v7(), 1, false));
-    assert!(records.push(owner, &[account], &batch, None).await?);
+    assert!(records.push(owner, &[account], &batch, None, None).await?);
     assert_eq!(changes.cursor(owner).await?, 1);
     assert_eq!(changes.cursor(other).await?, 0);
     let first = records.records(owner, 0, 3).await?;
@@ -59,14 +59,14 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
     assert!(next.iter().all(|row| row.seq > cursor));
     assert!(records.records(other, 0, 10).await?.is_empty());
 
-    assert!(!records.push(owner, &[account], &batch, None).await?);
+    assert!(!records.push(owner, &[account], &batch, None, None).await?);
     assert_eq!(changes.cursor(owner).await?, 1);
     assert_eq!(records.records(owner, 0, 3).await?, first);
 
     let edits = batch
         .each_ref()
         .map(|old| change(account, old.kind, old.id, 2, false));
-    assert!(records.push(owner, &[account], &edits, None).await?);
+    assert!(records.push(owner, &[account], &edits, None, None).await?);
     let updated = records.records(owner, cursor, 10).await?;
     assert_eq!(updated.len(), batch.len());
     assert!(updated.iter().all(|row| row.seq > 8 && row.version == 2));
@@ -75,7 +75,11 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
     let deletions = batch
         .each_ref()
         .map(|old| change(account, old.kind, old.id, 3, true));
-    assert!(records.push(owner, &[account], &deletions, None).await?);
+    assert!(
+        records
+            .push(owner, &[account], &deletions, None, None)
+            .await?
+    );
     let deleted = records.records(owner, 16, 10).await?;
     assert_eq!(deleted.len(), batch.len());
     assert!(deleted.iter().all(|row| row.removed && row.version == 3));
@@ -90,7 +94,7 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
     let refused = change(account, RecordKind::Goal, Uuid::now_v7(), 1, false);
     assert!(
         records
-            .push(owner, &[account], &[refused], None)
+            .push(owner, &[account], &[refused], None, None)
             .await
             .is_err()
     );
@@ -112,8 +116,8 @@ async fn parallel_device_writes_each_advance_the_owner_cursor_once(pool: PgPool)
     let spaces = [space];
 
     let (one, two) = tokio::join!(
-        records.push(owner, &spaces, &first, None),
-        records.push(owner, &spaces, &second, None)
+        records.push(owner, &spaces, &first, None, None),
+        records.push(owner, &spaces, &second, None, None)
     );
     assert!(one? && two?);
     assert_eq!(changes.cursor(owner).await?, 2);
