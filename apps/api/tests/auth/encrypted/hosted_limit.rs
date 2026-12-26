@@ -10,7 +10,7 @@ use rsauth::ports::{RandomTokens, TokenIssuer};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Line, line, me};
+use crate::encrypted::{Line, line, me};
 use crate::mcp::{MCP, call, connection, message, rpc, settings, tokens};
 use crate::resources::Client;
 use crate::{app, data, register};

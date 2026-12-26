@@ -15,15 +15,13 @@ headers {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.headers["cache-control"]: eq private, no-store
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-09-05-anonymous-subtask-unassign
 }
 
 docs {
   **Endpoint:** DELETE /api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/label-assignments/{assignmentId}
 
-  **This test verifies:** Authentication precedes assignment access and validation. The response cannot be cached.
+  **This test verifies:** The API does not expose this retired route.
 }

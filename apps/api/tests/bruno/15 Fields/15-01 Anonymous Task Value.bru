@@ -22,15 +22,13 @@ body:json {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.headers["cache-control"]: eq private, no-store
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-anonymous-task-value
 }
 
 docs {
   **Endpoint:** PUT /api/v1/projects/{projectId}/tasks/{taskId}/fields/{fieldId}
 
-  **This test verifies:** Setting a task field value requires authentication. The response cannot be cached.
+  **This test verifies:** The API does not expose this retired route.
 }

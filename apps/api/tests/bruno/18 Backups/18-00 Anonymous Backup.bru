@@ -15,15 +15,13 @@ headers {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.headers["cache-control"]: eq private, no-store
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-anonymous-backup
 }
 
 docs {
   **Endpoint:** GET /api/v1/backups/018d0000-0000-7000-8000-000000000001
 
-  **This test verifies:** Reading backup status requires authentication.
+  **This test verifies:** The API does not expose this retired route.
 }
