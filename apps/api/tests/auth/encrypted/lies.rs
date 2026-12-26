@@ -1991,10 +1991,24 @@ async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: Db
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_older_circle_of_people_is_refused(pool: DbPool) {
-    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
+    const SHARING: &str = "/api/auth/sharing";
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
-    let (owner, keys) = start(&lines[0], &user).await;
-    back_up(&pool).await;
+    let client = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let missing = client.get(SHARING).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.body["code"], "VAULT_MISSING");
+    let (owner, _) = start(&lines[0], &user).await;
+    let (keys, slots) = new_vault();
+    owner
+        .only_my_devices(keys.clone(), slots)
+        .await
+        .expect("private vault");
+    let older = client.get(SHARING).await;
+    assert_eq!(older.status, StatusCode::OK);
     start(&lines[1], &root).await;
     let key = owner.key_of(me(&root).id).await.expect("key").expect("key");
     let accepted = owner.accept_key(me(&root).id, &key.code, true).await;
@@ -2004,25 +2018,26 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
     let open = |seen| Engine::open(lines[0].clone(), me(&user), keys.clone(), seen);
     open(Some(seen.clone())).await.expect("opens");
 
-    let id = account(&user);
-    let older = format!(
-        "DELETE FROM auth.sharing_keys WHERE user_id='{id}';
-         INSERT INTO auth.sharing_keys SELECT * FROM old_sharing WHERE user_id='{id}'"
-    );
-    run(&pool, &older).await;
+    // Replay the provider's actual older and missing answers without changing
+    // either account or letting the device re-create a missing identity.
+    let replay = |answer: crate::Reply| {
+        lines[0].impostor.replace(Some(Rc::new(move |call| {
+            (call.method == "GET" && call.path == SHARING)
+                .then(|| reply(answer.status.as_u16(), &answer.body))
+        })));
+    };
+    replay(older);
     let refused = open(Some(seen.clone())).await.err().expect("refused");
     assert!(matches!(refused, Fault::Vault(VaultError::Rollback)));
-
-    // Neither is a server that has none any more.
-    let missing = format!(
-        "CREATE TABLE kept_sharing AS TABLE auth.sharing_keys;
-         DELETE FROM auth.sharing_keys WHERE user_id='{id}'"
-    );
-    run(&pool, &missing).await;
+    replay(missing);
     let refused = open(Some(seen.clone())).await.err().expect("refused");
-    assert!(matches!(refused, Fault::Vault(VaultError::Rollback)));
-    let back = "INSERT INTO auth.sharing_keys SELECT * FROM kept_sharing ON CONFLICT DO NOTHING";
-    run(&pool, back).await;
+    assert!(
+        matches!(refused, Fault::Refused(reply) if reply.status == 404 && reply.code() == Some("VAULT_MISSING"))
+    );
+    lines[0].impostor.replace(None);
+    open(Some(seen.clone()))
+        .await
+        .expect("current circle still opens");
 
     // A confirmed start-over invalidates an older circle and its remembered key.
     Engine::start_over(&lines[0], &keys.kid().to_string())
@@ -2037,7 +2052,7 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
     let (next, slots) = new_vault();
     let replaced = owner.replace_key(next.clone(), slots).await;
     replaced.expect("new key");
-    let forged = Identity::generate(&mut OsRandom, id)
+    let forged = Identity::generate(&mut OsRandom, account(&user))
         .and_then(|identity| identity.save(&mut OsRandom, &lost, &Trust::new(), 99))
         .expect("a sharing key");
     let forged = json!(forged);
