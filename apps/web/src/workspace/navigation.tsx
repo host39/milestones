@@ -21,8 +21,6 @@ export const goalUrl = (id: string) => `/goals/${id}`;
 export const projectUrl = (id: string, view = "plan") => `/projects/${id}/${view}`;
 export const taskUrl = (id: string) => `/tasks/${id}`;
 
-const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
-
 export type Selection = { goals: string[]; projects: string[] };
 type TreeGoal = { id: string; title: string; color?: string };
 type TreeProject = {
@@ -220,7 +218,7 @@ export function Sidebar({
   return (
     <aside className="sidebar">
       <Link to="/" className="wordmark">
-        <img alt="" src={logo} /> Milestones
+        <span className="logo" aria-hidden /> Milestones
       </Link>
       <button
         type="button"
