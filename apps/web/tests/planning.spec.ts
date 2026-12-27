@@ -431,6 +431,30 @@ test("shows verified account details in phone Settings without requesting them a
   await expect(settings.getByLabel("Theme")).toBeVisible();
 });
 
+test("shows the paler logo only on dark screens", async ({ page }) => {
+  await page.goto(view);
+  const html = page.locator("html");
+  const logo = page.locator(".wordmark .logo");
+  const image = () => logo.evaluate((element) => getComputedStyle(element).backgroundImage);
+  await expect(html).toHaveAttribute("data-theme", "System");
+  await page.emulateMedia({ colorScheme: "light" });
+  const light = await image();
+  await page.emulateMedia({ colorScheme: "dark" });
+  const dark = await image();
+  expect(light).toContain("url(");
+  expect(dark).toContain("url(");
+  expect(dark).not.toBe(light);
+
+  const settings = await openSettings(page);
+  await settings.getByLabel("Theme").selectOption("Light");
+  await expect(html).toHaveAttribute("data-theme", "Light");
+  expect(await image()).toBe(light);
+  await page.emulateMedia({ colorScheme: "light" });
+  await settings.getByLabel("Theme").selectOption("Dark");
+  await expect(html).toHaveAttribute("data-theme", "Dark");
+  expect(await image()).toBe(dark);
+});
+
 test("previews signed-in appearance and persists it only on Done", async ({ page }) => {
   await page.goto(view);
   const html = page.locator("html");
