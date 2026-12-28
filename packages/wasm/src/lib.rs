@@ -478,8 +478,10 @@ async fn done<T>(result: Result<T, Fault>) -> Result<T, JsValue> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Header, VaultForBrowser};
+    use rsauth::vault::Header;
     use serde_json::json;
+
+    use crate::VaultForBrowser;
 
     #[test]
     fn browser_vault_preserves_read_only_slot_hints() {
