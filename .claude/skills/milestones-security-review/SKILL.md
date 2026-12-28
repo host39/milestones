@@ -17,7 +17,7 @@ Use this review when changing data access, account or device state, persistence,
 - Compare results from a limited MCP connection before and after a change outside its approved projects. Check filtered rows, counts, search results, labels, archives, and undo.
 - Run [the Compose settings check](../../../scripts/check-compose-settings.sh) when changing documented environment variables. Verify what arrives for both omitted and explicitly configured values.
 - Check that each sign-in is bound to the address the person typed, in every client and for every linked app. Check that the device token stays on its device and out of logs.
-- Check that a device believes the end of encryption without a question only while the person turns it off there, and that replacing the key also replaces the sharing key.
+- Follow the one encrypted record format through the device engine and any authorized hosted job. Check how a server-held key is opened, how device-only access prevents a hosted open, and which actions rotate account and sharing keys. Verify session end, start-over, and installation restore against the retained browser and device state.
 
 ## Verify the boundaries
 
@@ -25,13 +25,12 @@ Use signed-in fixtures with distinct owners, editors, and viewers. Run only agai
 
 ### Existing checks
 
-- Use `apps/api/tests/auth/backups/replace.rs` to check replacement rollback, file handling, and which memberships remain. Include the backup route used by the browser or device under review.
-- Use `apps/api/tests/auth/backups/device.rs` for a file upload that crosses goal deletion. Compare the owner’s recovered copy with the original bytes, check that conversion stops while the file is retained, and verify that a stale confirmation cannot remove the file. After confirmed removal, verify that a full backup and conversion succeed and that the other file is unchanged.
+- Use `replacement_revokes_only_reviewed_outgoing_shares_at_commit` in `apps/api/tests/auth/encrypted/backup_replacement.rs` to check which outgoing grants a replacement revokes. Use `apps/api/tests/auth/backups/device.rs` to check archive rollback, file handling, and retained-file recovery.
 - Use `packages/backup/src/tests.rs` to check that checksum errors take precedence over collection errors and that reordered collections restore correctly. Use `apps/api/tests/auth/backups/merge.rs` to compare every restored file with its original at the 256-attachment limit.
-- Use `thousands_of_broken_records_do_not_keep_the_app_from_opening` in `apps/api/tests/auth/encrypted/broken.rs` to check that an owner can still open unrelated work when a shared space contains damaged records.
-- Use `edits_survive_conflicts_and_a_broken_connection` in `apps/api/tests/auth/encrypted.rs` to check two-device conflict handling, reconnect, and backup preview when the account contains unreadable records.
-- Use `a_restored_server_gets_back_what_it_lost` in `apps/api/tests/auth/encrypted/lies.rs` to check recovery after restoring an older database and preservation of the earlier copy when histories diverge. In the same suite, check that only the owner with a retained copy sees missing attachment names from a restored share and that recovery leaves shared work unpublished.
-- In the same suite, interrupt removal between the group seat and app membership changes. Verify that the guest can still sync unrelated projects and the owner can retry the removal.
+- Use `thousands_of_broken_records_do_not_keep_the_app_from_opening` in `apps/api/tests/auth/encrypted/broken.rs` to verify that the owner can still open unrelated work when a shared space contains damaged records.
+- Use `edits_survive_conflicts_and_a_broken_connection` in `apps/api/tests/auth/encrypted.rs` for two-device conflict, reconnect, and backup checks.
+- Use `a_restored_server_gets_back_what_it_lost` in `apps/api/tests/auth/encrypted/lies.rs` to check restoration of an older database. Use `whole_database_restore_reopens_default_vault_without_a_key_prompt` and `whole_database_restore_reopens_private_vault_after_explicit_review` in `apps/api/tests/auth/encrypted/full_restore.rs` to distinguish server-held and device-only vault recovery.
+- Use `apps/api/tests/auth/encrypted/targets.rs` and `apps/api/tests/auth/encrypted/removals.rs` for the shared-space bindings and authenticated removals in ADR-006. Use `restarting_after_a_lost_group_answer_completes_a_removal` in `apps/api/tests/auth/encrypted/lies.rs` to check that removal can resume after restart.
 - Use `apps/api/tests/auth/encrypted/privacy.rs` to check the records actually delivered to a new viewer. The fixture opens the live records, checks that private links and retired content are absent, and opens an ordinary deletion marker to check its content.
 - Use `apps/api/tests/auth/sealed/history.rs` for a device that tries to change membership after a restore. Check the invitation and private history after a refused change.
 - Use `apps/web/tests/encrypted-cache.spec.ts` for two-tab IndexedDB behavior and `apps/web/tests/sharing.spec.ts` for unavailable shared data and unreadable comments. Compare the active editor state with the private workspace in the same run.

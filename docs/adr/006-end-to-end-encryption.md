@@ -20,7 +20,20 @@ Each device records RSAuth vault memory for the server and the sign-in name. `st
 
 Sharing uses dedicated group keys. Roles in the database limit access and signed membership controls which devices can open the records. Devices retain their reviewed trust and sharing history. Removing access excludes the former member from subsequent group keys. Recovery does not automatically republish earlier shared work.
 
-A device ignores a goal or project record assigned to the wrong shared space and reports the affected space. An existing or newly opened device reads the original record when it is available in its proper space. [#400](https://github.com/host39/milestones/pull/400)
+### A Server That Lies
+
+These expectations apply to changes that devices can verify. The server can withhold data or refuse service. A device can compare a restored or incomplete history only with evidence it has retained. A server with the account's server-held key can read that account's data as allowed by its access setting.
+
+| Unexpected condition | Expected device behavior |
+| --- | --- |
+| A device-only account reviews an invitation and the sharing identity differs from the one requested | Ask for confirmation of the reviewed name and key, even if the device has seen that key before. Server-held accounts use the provider identity without a code prompt. |
+| A shared space changes owner or target, or reappears after ending | Refuse the unexpected binding. Ignore a goal or project record assigned to the wrong space and report the affected space. Read the original record when it is available in its proper space. |
+| A private record disappears without an authenticated removal marker | Keep the local copy. A valid marker carries authenticated record and space identity. |
+| A sharing change is interrupted, or the server continues to list a removed member | Keep the last confirmed state after a refused change. Retry an unfinished removal, and exclude the removed member from the renewed group key. |
+| A device has a replaced account or sharing key | Refuse a stale write. The replaced key cannot open records written with the renewed key. |
+| A restored server presents a different history | Check the history identity as well as the position. Preserve the earlier local copy during reconciliation and keep recovered work private until sharing is explicitly reestablished. |
+
+Editors can change work in a shared project. The owner controls project identity and sharing. A newly admitted viewer receives live project content and its used labels. Retired content and private links stay outside that projection. See the [security review skill](../../.claude/skills/milestones-security-review/SKILL.md) for the corresponding checks.
 
 ## Backup and Lifecycle
 
