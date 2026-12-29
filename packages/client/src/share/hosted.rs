@@ -3,7 +3,7 @@
 use milestones_contracts::RoleDto;
 use milestones_contracts::sealed::SpaceDto;
 use milestones_core::domains::sealed::{ProjectPublication, Space, SpaceScope};
-use milestones_core::{Role, Shared, clock};
+use milestones_core::{Shared, clock};
 use milestones_device::Store;
 use milestones_device::spaces::Move;
 use milestones_planning::sharing::role;
