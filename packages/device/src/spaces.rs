@@ -337,6 +337,24 @@ impl Store {
         })
     }
 
+    /// Projects whose placement must be reconsidered before publishing this edit.
+    pub fn moved_projects(&self, account: Uuid) -> Vec<(Uuid, Option<Uuid>)> {
+        self.read(|data| {
+            data.projects
+                .pending()
+                .filter_map(|(id, row)| {
+                    let row = row?;
+                    (!row.record().is_deleted()
+                        && row.record().owner() == account
+                        && data
+                            .projects
+                            .differs(id, |a, b| a.header.goal_id() == b.header.goal_id()))
+                    .then_some((id, row.header.goal_id()))
+                })
+                .collect()
+        })
+    }
+
     /// Live goals and projects of the account, a project with its goal.
     pub fn owned(&self, account: Uuid) -> Vec<(Shared, Option<Uuid>)> {
         self.read(|data| {

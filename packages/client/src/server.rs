@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 use axum::response::Response;
 use http_body_util::BodyExt;
-use milestones_contracts::sealed::SealedRecordDto;
+use milestones_contracts::sealed::{SaveSealedRequest, SealedRecordDto};
+use milestones_core::domains::sealed::ProjectPublication;
+use rsauth::vault::{GroupChange, PublicKey};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -40,6 +42,14 @@ pub struct Reply {
 
 use crate::keys::Seen;
 
+/// A prepared, in-process publication. Never send a group's proof in a planning request.
+pub struct HostedProject {
+    pub publication: ProjectPublication,
+    pub epoch: i64,
+    pub keys: Vec<(Uuid, PublicKey)>,
+    pub change: GroupChange,
+}
+
 /// The signed-in server and this device's copy of what it has.
 ///
 /// Futures stay on one thread, because a browser has only one for them.
@@ -48,6 +58,18 @@ pub trait Server {
     /// Hosted jobs only work on their account's records and never manage its sharing keys.
     fn hosted(&self) -> bool {
         false
+    }
+
+    /// Hosts must publish the new space, its private receipt and all records atomically.
+    async fn publish_project(
+        &self,
+        _project: HostedProject,
+        _records: SaveSealedRequest,
+    ) -> Result<(), Fault> {
+        Err(Fault::rule(
+            "Move this project in the Milestones app.",
+            "SHARING_UNAVAILABLE",
+        ))
     }
 
     /// `None` when there was no answer.

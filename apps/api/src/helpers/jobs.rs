@@ -191,6 +191,11 @@ async fn maintain_planning(maintenance: &Maintenance) -> Result<(), BoxError> {
 }
 
 async fn clean_vaults(maintenance: &Maintenance, auth: &AuthService) -> Result<(), BoxError> {
+    if let Some(app) = &maintenance.app {
+        for group in app.encryption.records.pending_groups().await? {
+            app.encryption.discard_unpublished(group).await?;
+        }
+    }
     let cleanup = &maintenance.vault;
     for id in cleanup.groups().await? {
         auth.sharing().remove(id.into()).await?;

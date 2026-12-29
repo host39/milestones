@@ -22,6 +22,7 @@ use crate::server::{Api, Call, Payload, Server};
 use crate::state::State;
 use crate::sync::{Held, INVITATION, SEALED, Upload, read_title, shared};
 
+mod hosted;
 mod seats;
 mod settle;
 
