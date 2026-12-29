@@ -4,12 +4,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import org.json.JSONObject;
 
 /** RSAuth's non-secret memory, under the origin and sign-in name as the person used them. */
 final class Memory {
-    private static final int MAX_BYTES = 32768;
+    static final int MAX_BYTES = 32768;
     private final File directory;
 
     Memory(File directory) {
@@ -29,13 +27,7 @@ final class Memory {
         }
     }
 
-    synchronized void see(String place, JSONObject seen) throws IOException {
-        byte[] bytes = seen.toString().getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > MAX_BYTES && seen.has("sealedGroups")) {
-            // Rotation can reread the groups. Keep the vault observation readable.
-            seen.remove("sealedGroups");
-            bytes = seen.toString().getBytes(StandardCharsets.UTF_8);
-        }
+    synchronized void see(String place, byte[] bytes) throws IOException {
         if (bytes.length > MAX_BYTES) throw new IOException();
         if (!directory.exists() && !directory.mkdirs()) throw new IOException();
         File file = file(place);

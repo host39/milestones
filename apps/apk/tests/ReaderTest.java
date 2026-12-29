@@ -3,10 +3,12 @@ package app.milestones;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLStreamHandler;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -936,8 +938,14 @@ public final class ReaderTest {
         String other = "b".repeat(43);
         String seen = "{\"memory\":{\"access\":\"only_my_devices\",\"epoch\":2}}";
         assert memory.seen(place) == null && !directory.exists();
-        memory.see(place, seen);
-        memory.see(other, "{}");
+        memory.see(place, seen.getBytes(StandardCharsets.UTF_8));
+        memory.see(other, "{}".getBytes(StandardCharsets.UTF_8));
+        try {
+            memory.see(place, new byte[Memory.MAX_BYTES + 1]);
+            throw new AssertionError("accepted oversized vault memory");
+        } catch (IOException expected) {
+            assert memory.seen(place).equals(seen);
+        }
 
         // A restart reads the same sign-in location even when the server changes its account ID.
         memory = new Memory(directory);
