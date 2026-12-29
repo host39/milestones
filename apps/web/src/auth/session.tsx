@@ -6,7 +6,7 @@ import { PageTitle } from "@web/components/Layout/PageTitle";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import { forget, lock } from "@web/encryption/client";
 import { Gate } from "@web/encryption/gate";
-import { clearEncryptedCache, endSession } from "@web/encryption/storage";
+import { clearEncryptedCache, endSession, forgetOtherSessions } from "@web/encryption/storage";
 import type { PlanningConnection } from "@web/planning/data";
 import { LogOut } from "lucide-react";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
@@ -92,14 +92,14 @@ export function Session() {
       const previous = verifiedOwner.current;
       verifiedOwner.current = id;
       setCached(false);
-      if (previous && previous !== id) {
+      if (previous !== id) {
         setDeniedOwner(undefined);
         closeWorkspace();
-        void endSession().catch(() => setCleanupFailed(true));
+        void forgetOtherSessions(id).catch(() => setCleanupFailed(true));
       }
       if (pending || disabled) {
         discardExportKey();
-        void endSession().catch(() => setCleanupFailed(true));
+        void endSession(id).catch(() => setCleanupFailed(true));
         closeWorkspace();
       }
     },
@@ -126,7 +126,7 @@ export function Session() {
         verifiedOwner.current = undefined;
         if (owner) channel.current?.postMessage("expired");
         try {
-          const retained = await endSession();
+          const retained = await endSession(owner);
           if (version === revision.current) setCached(retained);
         } catch {
           setCleanupFailed(true);
