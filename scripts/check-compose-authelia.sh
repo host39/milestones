@@ -8,12 +8,16 @@ fixture=$(mktemp -d)
 project="milestones-authelia-smoke-$(basename "$fixture" | tr '[:upper:].' '[:lower:]-')"
 image=${MILESTONES_SMOKE_API_IMAGE:-milestones-api:self-host}
 export MILESTONES_SMOKE_API_IMAGE=$image
-export AUTH_METHODS=password,forward
+export AUTH_METHODS=password,oidc,forward
 POSTGRES_ADMIN_PASSWORD=$(openssl rand -hex 32)
 export POSTGRES_ADMIN_PASSWORD
 export WEB_ORIGIN=https://milestones.example.test
 export AUTHELIA_ORIGIN=https://auth.example.test
 export AUTHELIA_CONFIG_DIR="$fixture/authelia"
+export AUTH_OIDC_ISSUER=$AUTHELIA_ORIGIN
+export AUTH_OIDC_CLIENT_ID=milestones
+export AUTH_OIDC_NAME=Authelia
+export AUTH_OIDC_NEW_ACCOUNTS=active
 started=false
 
 compose() {
@@ -48,6 +52,11 @@ cat > "$fixture/compose.yml" <<EOF_COMPOSE
 services:
   api:
     image: "$image"
+    environment:
+      SSL_CERT_FILE: /fixture-ca.crt
+      NO_PROXY: auth.example.test
+    volumes:
+      - "$fixture/root.crt:/fixture-ca.crt:ro"
   postgres:
     volumes:
       - "$fixture/postgres-init.sql:/docker-entrypoint-initdb.d/10-milestones.sql:ro"
@@ -56,6 +65,9 @@ services:
       PUID: "$(id -u)"
       PGID: "$(id -g)"
   caddy:
+    networks:
+      proxy:
+        aliases: [auth.example.test]
     ports: !override
       - "127.0.0.1::443"
     volumes:
@@ -67,6 +79,7 @@ password=$(openssl rand -hex 24)
 digest=$(docker run --rm --network none "$auth_image" authelia crypto hash generate argon2 \
   --password "$password" | sed -n 's/^Digest: //p')
 [[ $digest == \$argon2id\$* ]]
+oidc_signing_key=$(openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | sed 's/^/          /')
 cat > "$AUTHELIA_CONFIG_DIR/users.yml" <<EOF_USERS
 users:
   fixture-member:
@@ -108,10 +121,36 @@ storage:
 notifier:
   filesystem:
     filename: /config/notification.txt
+identity_providers:
+  oidc:
+    hmac_secret: $(openssl rand -hex 32)
+    jwks:
+      - algorithm: RS256
+        use: sig
+        key: |
+$oidc_signing_key
+    cors:
+      endpoints: [token]
+      allowed_origins_from_client_redirect_uris: true
+    clients:
+      - client_id: milestones
+        client_name: Milestones
+        public: true
+        token_endpoint_auth_method: none
+        authorization_policy: one_factor
+        consent_mode: implicit
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris: [$WEB_ORIGIN/auth/callback]
+        scopes: [openid, profile, email]
+        response_types: [code]
+        grant_types: [authorization_code]
+        id_token_signed_response_alg: RS256
 EOF_AUTHELIA
 
 started=true
-compose up --detach --no-build --wait --wait-timeout 90
+touch "$fixture/root.crt"
+compose up --detach --no-build --wait --wait-timeout 90 authelia caddy
 port=$(compose port caddy 443)
 for _ in {1..15}; do
   if compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > "$fixture/root.crt" 2>/dev/null; then
@@ -120,6 +159,8 @@ for _ in {1..15}; do
   sleep 1
 done
 [[ -s "$fixture/root.crt" ]]
+chmod 0644 "$fixture/root.crt"
+compose up --detach --no-build --wait --wait-timeout 90
 request() {
   curl --noproxy '*' --silent --show-error --max-time 10 --cacert "$fixture/root.crt" \
     --connect-to "milestones.example.test:443:$port" --connect-to "auth.example.test:443:$port" "$@"
@@ -161,3 +202,15 @@ request --fail --cookie "$cookies" "${browser_write[@]}" -X POST "$WEB_ORIGIN/we
 status=$(request -o /dev/null -w '%{http_code}' --cookie "$cookies" "$WEB_ORIGIN/web/api/auth/me")
 [[ $status == 401 ]]
 printf 'Verified the Authelia group policy, Milestones setup and session revocation.\n'
+
+browser_home="$fixture/browser"
+mkdir -p "$browser_home/.pki/nssdb"
+certutil -N --empty-password -d "sql:$browser_home/.pki/nssdb"
+certutil -A -d "sql:$browser_home/.pki/nssdb" -n 'Milestones fixture CA' \
+  -t 'C,,' -i "$fixture/root.crt"
+npm install --prefix "$fixture/browser-client" --no-audit --no-fund --no-package-lock --ignore-scripts \
+  playwright-core@1.66.1
+browser=$(command -v google-chrome || command -v chromium)
+provider_sign_in fixture-member "$fixture/browser-cookies"
+HOME="$browser_home" NODE_PATH="$fixture/browser-client/node_modules" \
+  node scripts/check-compose-authelia-browser.cjs "$browser" "${port##*:}" "$owner" "$fixture/browser-cookies"

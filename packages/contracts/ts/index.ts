@@ -1119,13 +1119,13 @@ export const roadmapDatesSchema = z
   .refine(orderedDates) satisfies z.ZodType<RoadmapDatesDto>;
 
 // Match the planning service's UTF-8 limit for new text. Reads can include older descriptions.
-export const taskDescriptionInputSchema = text.refine(
+export const descriptionInputSchema = text.refine(
   (value) => new TextEncoder().encode(value).byteLength <= 64 * 1024,
   "Use at most 64 KiB of UTF-8 text."
 );
 
 const taskInput = taskFields.extend({
-  description: taskDescriptionInputSchema,
+  description: descriptionInputSchema,
   status: taskStatus,
 });
 

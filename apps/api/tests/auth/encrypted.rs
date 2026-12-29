@@ -562,6 +562,162 @@ async fn conversions_survive_answers_that_never_arrive(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn goal_and_project_text_accepts_the_escaped_field_limit_on_the_device(pool: DbPool) {
+    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (device, keys) = start(&line(&router, &user, false), &user).await;
+    let hosted = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let limit = milestones_core::domains::hierarchy::MAX_PLANNING_TEXT_BYTES;
+    let original = "\u{1}".repeat(limit);
+    let edited = "\u{2}".repeat(limit);
+    let oversized = format!("{edited}!");
+    let mut paths = Vec::new();
+    for (collection, fields) in [
+        ("/api/v1/goals", &["description", "icon"][..]),
+        (PROJECTS, &["description", "icon", "readme"][..]),
+    ] {
+        let values = |value: &str| {
+            let mut input = json!({"title":"Original"});
+            for field in fields {
+                input[*field] = json!(value);
+            }
+            input
+        };
+        let refused = hosted
+            .write("POST", collection, None, values(&original))
+            .await;
+        assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+        let mut too_long = values(&original);
+        too_long["description"] = json!(oversized);
+        let refused = try_ask(&device, "POST", collection, "", too_long.clone()).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST.as_u16());
+        assert!(titles(&device, collection).await.is_empty());
+
+        let created = ask(&device, "POST", collection, "", values(&original)).await;
+        for field in fields {
+            assert!(data(&created, field) == original, "created {field} differs");
+        }
+        let path = format!("{collection}/{}", data(&created, "id"));
+        let changed = ask(
+            &device,
+            "PATCH",
+            &path,
+            data(&created, "revision"),
+            values(&edited),
+        )
+        .await;
+        let revision = data(&changed, "revision");
+        too_long["title"] = json!("Must not be saved");
+        let refused = try_ask(&device, "PATCH", &path, revision, too_long).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST.as_u16());
+        let error: Value = serde_json::from_slice(&refused.body).expect("field validation");
+        assert_eq!(error["field"], "description");
+        assert_eq!(data(&get(&device, &path).await, "revision"), revision);
+        paths.push((path, fields));
+    }
+
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("new device opens");
+    for (path, fields) in paths {
+        let saved = get(&fresh, &path).await;
+        assert_eq!(data(&saved, "title"), "Original");
+        for field in fields {
+            assert!(data(&saved, field) == edited, "saved {field} differs");
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn task_and_subtask_descriptions_accept_the_escaped_field_limit(pool: DbPool) {
+    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (device, keys) = start(&line(&router, &user, false), &user).await;
+    let project = create(&device, PROJECTS, json!({"title":"Text limits"})).await;
+    let project_path = format!("{PROJECTS}/{project}");
+    let limit = milestones_core::domains::hierarchy::MAX_PLANNING_TEXT_BYTES;
+    let original = "\u{1}".repeat(limit);
+    let edited = "\u{2}".repeat(limit);
+    let oversized = format!("{edited}!");
+
+    // The bulk PATCH shares the task collection path, but it does not write descriptions.
+    let bulk = try_ask(
+        &device,
+        "PATCH",
+        &format!("{project_path}/tasks"),
+        "",
+        json!({"description":original}),
+    )
+    .await;
+    assert_eq!(bulk.status, StatusCode::PAYLOAD_TOO_LARGE.as_u16());
+
+    let mut parent = project_path;
+    let mut saved = Vec::new();
+    for (segment, title) in [("tasks", "Task"), ("subtasks", "Subtask")] {
+        let collection = format!("{parent}/{segment}");
+        let parent_item = get(&device, &parent).await;
+        let parent_revision = data(&parent_item, "revision");
+        let refused_create = try_ask(
+            &device,
+            "POST",
+            &collection,
+            parent_revision,
+            json!({"title":"Above the limit","description":oversized}),
+        )
+        .await;
+        assert_eq!(refused_create.status, StatusCode::BAD_REQUEST.as_u16());
+        assert!(titles(&device, &collection).await.is_empty());
+        let created = ask(
+            &device,
+            "POST",
+            &collection,
+            parent_revision,
+            json!({"title":title,"description":original}),
+        )
+        .await;
+        assert_eq!(data(&created, "description"), original);
+        let item = format!("{collection}/{}", data(&created, "id"));
+        let changed = ask(
+            &device,
+            "PATCH",
+            &item,
+            data(&created, "revision"),
+            json!({"description":edited}),
+        )
+        .await;
+        assert_eq!(data(&changed, "description"), edited);
+        let revision = data(&changed, "revision");
+        let refused_edit = try_ask(
+            &device,
+            "PATCH",
+            &item,
+            revision,
+            json!({"title":"Must not be saved","description":oversized}),
+        )
+        .await;
+        assert_eq!(refused_edit.status, StatusCode::BAD_REQUEST.as_u16());
+        let error: Value = serde_json::from_slice(&refused_edit.body).expect("field error");
+        assert_eq!(error["field"], "description");
+        assert_eq!(error["error"], "Use at most 64 KiB of UTF-8 text.");
+        assert_eq!(data(&get(&device, &item).await, "revision"), revision);
+        saved.push((item.clone(), title));
+        parent = item;
+    }
+
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("new device opens");
+    for (item, title) in saved {
+        let persisted = get(&fresh, &item).await;
+        assert_eq!(data(&persisted, "title"), title);
+        assert_eq!(data(&persisted, "description"), edited);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, true);

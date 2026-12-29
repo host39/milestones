@@ -161,4 +161,9 @@ jobs:
           node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$recovered_url" restore "$fixture"
 
       - name: Verify Authelia through the optional Caddy deployment
-        run: bash scripts/check-compose-authelia.sh
+        run: |
+          if ! command -v certutil >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libnss3-tools
+          fi
+          bash scripts/check-compose-authelia.sh

@@ -13,7 +13,7 @@ export default {
       name: "core-approved-only",
       severity: "error",
       comment:
-        "packages/core may depend on these crates only. Put IO, frameworks and SDKs behind a port in an adapter crate; only the owner approves a new one (DotMCP domain-driven-design skill)",
+        "packages/core may depend on these crates only. Put IO, frameworks and SDKs behind a port in an adapter crate; only the owner approves a new one (see .claude/skills/code-quality/ARCHITECTURE.md)",
       from: "milestones-core",
       only: [
         "async-trait",

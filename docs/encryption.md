@@ -49,7 +49,7 @@ The first name you confirm for a key stays in your encrypted account. **People**
 
 Removing someone from a goal ends their access through that goal. A separate project invitation can still give them access. For older projects you may need to confirm who has direct access. When someone loses their last way into a project, your device changes its key. They can still have copies of what they read earlier.
 
-If a sharing change is unfinished, refresh and check **People** for a pending key update. If the person you removed is still listed, remove them again. A task that is too large or an attachment whose file is missing can also hold a change up. Shorten or delete it in the project that you stopped sharing. Everything else keeps working meanwhile, and people who left have no key. To give them access again later, send a new invitation.
+If a sharing change is unfinished, refresh and check **People** for a pending key update. If the person you removed is still listed, remove them again. A task that is too large or an attachment whose file is missing can also hold a change up. Shorten or delete it in the project that you stopped sharing. Unrelated work stays available. Once the key update completes, the former member cannot open records written with the new key. They can still read earlier copies they kept. To give them access again later, send a new invitation.
 
 Someone who left a project or goal gets its key again only after they accept a new invitation and open Milestones. Until then the app tells the owner that they gave up the key.
 
@@ -72,7 +72,7 @@ If a server restore brings back only part of a deleted project, tasks can be lef
 
 - The app suggests an archive protected by a password. Without one, anybody who gets the file can read all of it. Nobody can recover the password.
 - The backup preview lists missing data by kind, count and an example ID. You can merge the readable data from an incomplete backup. If another device converts a text field to single select while you add a text value, the backup keeps the task and its history and lists the missing value under work items. Open the task’s **Custom Fields** to copy the earlier text. **Clear Earlier Text** removes that value when you’re ready to make a complete backup or turn encryption off. If a saved choice is no longer available, **Clear Earlier Choice** in the task’s **Custom Fields** removes that value. Until then, a backup reports the missing choice with the affected task. A file uploaded after another device deletes its goal stays encrypted in the account, and a backup that includes attachments lists it as missing. In the browser or PWA, open **Settings**, **Encryption**, then **Files From Deleted Goals**. Use **Download a Copy** to save an unencrypted copy. The original file stays encrypted in the account until you confirm **Remove Retained Copy**. Confirm that you have saved any copies you need before removing the retained files to turn encryption off. Keep the original account and any other device copies until you have recovered the rest.
-- **Replace All Planning Data** needs a full backup, and sharing has to end first.
+- **Replace All Planning Data** needs a full backup with attachments. Stop sharing your own goals and projects before replacing the data.
 - Your device holds the whole archive in memory, so it can have at most 512 MiB. Select fewer projects or leave out the attachments of a larger account.
 - A backup does not have your keys. Keep the recovery key as well.
 

@@ -1,6 +1,6 @@
 # Dependency Updates
 
-Until `1.0.0`, dependency updates do not wait: merge one when its checks pass. Development moves fast until then. From `1.0.0` on, every new version waits four full days after its upstream release, so a compromised or broken release is likely pulled before it reaches a lock file. The shared procedure is the [DotMCP dependency updates skill](https://github.com/atb00ker/dotmcp/blob/main/development/skills/dependency-updates/SKILL.md).
+Until `1.0.0`, dependency updates do not wait: merge one when its checks pass. Development moves fast until then. From `1.0.0` on, every new version waits four full days after its upstream release, so a compromised or broken release is likely pulled before it reaches a lock file. The shared procedure is the [dependency updates skill](../.claude/skills/dependency-updates/SKILL.md).
 
 ## Where the Wait Is Set
 
