@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.HttpsURLConnection;
 
 /** Plain JVM checks. A fake URL handler ensures the real request code never reaches a network. */
@@ -952,10 +953,21 @@ public final class ReaderTest {
         }
 
         // A restart reads the same sign-in location even when the server changes its account ID.
-        memory = new Memory(directory, synced::add);
+        AtomicBoolean failOnce = new AtomicBoolean(true);
+        memory = new Memory(directory, path -> {
+            synced.add(path);
+            if (failOnce.getAndSet(false)) throw new IOException("directory sync failed");
+        });
         assert memory.seen(place).equals(seen);
         assert memory.seen(other).equals("{}");
+        try {
+            memory.forget(place);
+            throw new AssertionError("forgot without syncing vault memory");
+        } catch (IOException expected) {
+            assert memory.seen(place) == null;
+        }
         memory.forget(place);
+        assert synced.subList(4, synced.size()).equals(Arrays.asList(directory, directory));
         assert memory.seen(place) == null && memory.seen(other).equals("{}");
         memory.forget(other);
         assert directory.delete();
