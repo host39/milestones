@@ -345,7 +345,9 @@ impl<S: Server> Engine<S> {
             };
             match result {
                 Ok(done) => {
-                    self.follow_up(state).await;
+                    if !self.server.hosted() {
+                        self.follow_up(state).await;
+                    }
                     return Ok(done);
                 }
                 Err(fault) => {

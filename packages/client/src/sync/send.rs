@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::fault::Fault;
 use crate::keys::seal;
-use crate::server::{Api, Server};
+use crate::server::{Api, HostedProject, Server};
 use crate::state::State;
 use crate::sync::{Kept, RecordKey, SEALED};
 
@@ -159,6 +159,11 @@ impl State {
         store: &Store,
         upload: Upload<'_>,
     ) -> Result<(), Fault> {
+        let publication = if api.0.hosted() {
+            self.hosted_project(api, store).await?
+        } else {
+            None
+        };
         let mut shared = self
             .spaces
             .values()
@@ -182,7 +187,8 @@ impl State {
                 change.key.0 != RecordKind::Project.as_str(),
             )
         });
-        self.send_all(api, store, &outgoing, upload).await?;
+        self.send_batch(api, store, &outgoing, upload, publication)
+            .await?;
         store.confirm();
         Ok(())
     }
@@ -194,6 +200,20 @@ impl State {
         outgoing: &[Outgoing],
         upload: Upload<'_>,
     ) -> Result<(), Fault> {
+        self.send_batch(api, store, outgoing, upload, None).await
+    }
+
+    async fn send_batch<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        outgoing: &[Outgoing],
+        upload: Upload<'_>,
+        publication: Option<HostedProject>,
+    ) -> Result<(), Fault> {
+        if publication.is_some() && (upload != Upload::Action || outgoing.is_empty()) {
+            return Err(Self::unavailable_grants());
+        }
         if outgoing.is_empty() {
             return Ok(());
         }
@@ -234,6 +254,9 @@ impl State {
             size += length + usize::from(!batch.changes.is_empty());
             upload.route(batch.changes.len() + 1, size)?;
             batch.changes.push(sealed);
+        }
+        if let Some(project) = publication {
+            return api.0.publish_project(project, batch).await;
         }
         if !batch.changes.is_empty() {
             let route = upload.route(batch.changes.len(), size)?;

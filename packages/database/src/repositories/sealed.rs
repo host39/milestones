@@ -25,6 +25,7 @@ mod invitations;
 #[cfg(test)]
 #[path = "../../tests/sealed/pages.rs"]
 mod pages;
+mod publish;
 mod quota;
 mod replacement;
 
