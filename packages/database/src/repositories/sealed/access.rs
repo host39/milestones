@@ -10,7 +10,14 @@ pub struct KeyWrites(PgPool);
 
 /// Hold through admission and commit. PostgreSQL releases these locks with the transaction.
 pub struct KeyWriteGuard {
-    _tx: Transaction<'static, Postgres>,
+    tx: Transaction<'static, Postgres>,
+}
+
+impl KeyWriteGuard {
+    /// Wait for PostgreSQL to release the shared locks before requesting an exclusive lock.
+    pub async fn release(self) -> DomainResult<()> {
+        self.tx.rollback().await.map_err(lock_error)
+    }
 }
 
 impl KeyWrites {
@@ -53,7 +60,7 @@ impl KeyWrites {
                 ));
             }
         }
-        Ok(KeyWriteGuard { _tx: tx })
+        Ok(KeyWriteGuard { tx })
     }
 }
 
