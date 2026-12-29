@@ -446,7 +446,7 @@ async fn assert_account_change_contention(
         reading.await.is_err(),
         "busy vault write parsed an untrusted body"
     );
-    drop(guard);
+    guard.release().await.expect("release the account key lock");
 }
 
 #[sqlx::test(migrations = false)]
