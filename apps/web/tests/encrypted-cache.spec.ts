@@ -20,12 +20,12 @@ async function open(page: Page, identity: string) {
       </script>`,
     })
   );
-  // The unbundled module needs the session dependency resolved. These tests use
-  // the real record cache and cannot call session cleanup through this fixture.
+  // Keep the real IndexedDB cleanup and observe which provider keys it asks to forget.
   await page.route("**/cache-test/kept.js", (route) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: "export function forgetKept() { throw new Error('Session cleanup requires the web app.'); }",
+      body: `export const calls = [];
+        export async function forgetKept(server, account) { calls.push([server, account]); }`,
     })
   );
   await page.route("**/cache-test/storage.js", (route) =>
@@ -56,6 +56,26 @@ function keep(page: Page, ids: string[], after = 0) {
     { ids, after }
   );
 }
+
+test("known session cleanup forgets only its account on the same origin", async ({ page }) => {
+  await open(page, "identity");
+  const { known, unknown } = await page.evaluate(async () => {
+    const storage = "./storage.js";
+    const provider = "./kept.js";
+    const { endSession, trackKeptAccount } = await import(storage);
+    const { calls } = await import(provider);
+    await trackKeptAccount("first-account");
+    await trackKeptAccount("second-account");
+
+    await endSession("first-account");
+    const known = calls.slice();
+    await endSession();
+    return { known, unknown: calls.slice(known.length) };
+  });
+  const origin = new URL(page.url()).origin;
+  expect(known).toEqual([[origin, "first-account"]]);
+  expect(unknown).toEqual([[origin, "second-account"]]);
+});
 
 test("starting over resets positions but key replacement preserves the copy", async ({ page }) => {
   await open(page, "original sharing identity");
