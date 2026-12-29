@@ -351,8 +351,11 @@ impl<S: Server> Engine<S> {
                     return Ok(done);
                 }
                 Err(fault) => {
+                    // Never replay the same move confirmation after refreshing its audience.
+                    let hosted_move =
+                        self.server.hosted() && !self.store.pending_moves().is_empty();
                     self.undo(state, &fault);
-                    if !fault.is_behind() || attempt == ATTEMPTS {
+                    if hosted_move || !fault.is_behind() || attempt == ATTEMPTS {
                         return Err(fault);
                     }
                 }

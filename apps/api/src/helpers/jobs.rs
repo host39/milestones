@@ -193,7 +193,9 @@ async fn maintain_planning(maintenance: &Maintenance) -> Result<(), BoxError> {
 async fn clean_vaults(maintenance: &Maintenance, auth: &AuthService) -> Result<(), BoxError> {
     if let Some(app) = &maintenance.app {
         for group in app.encryption.records.pending_groups().await? {
-            app.encryption.discard_unpublished(group).await?;
+            if app.encryption.discard_unpublished(group).await.is_err() {
+                tracing::warn!("api.hosted.project.cleanup_pending");
+            }
         }
     }
     let cleanup = &maintenance.vault;
