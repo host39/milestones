@@ -186,7 +186,6 @@ status=$(request --cookie "$visitor" "${browser_write[@]}" -X POST \
 
 cookies="$fixture/member-cookies"
 provider_sign_in fixture-member "$cookies"
-cp "$cookies" "$fixture/browser-cookies"
 owner=$(request --fail --cookie "$cookies" --cookie-jar "$cookies" "${browser_write[@]}" \
   -X POST "$WEB_ORIGIN/web/api/auth/forward/session" |
   jq -er '.data.user | select(.displayName == "Fixture Member" and .pending == true) | .id')
@@ -212,5 +211,6 @@ certutil -A -d "sql:$browser_home/.pki/nssdb" -n 'Milestones fixture CA' \
 npm install --prefix "$fixture/browser-client" --no-audit --no-fund --no-package-lock --ignore-scripts \
   playwright-core@1.66.1
 browser=$(command -v google-chrome || command -v chromium)
+provider_sign_in fixture-member "$fixture/browser-cookies"
 HOME="$browser_home" NODE_PATH="$fixture/browser-client/node_modules" \
   node scripts/check-compose-authelia-browser.cjs "$browser" "${port##*:}" "$owner" "$fixture/browser-cookies"
