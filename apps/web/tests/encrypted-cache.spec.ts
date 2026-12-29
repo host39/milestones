@@ -59,8 +59,10 @@ function keep(page: Page, ids: string[], after = 0) {
 
 test("starting over resets positions but key replacement preserves the copy", async ({ page }) => {
   await open(page, "original sharing identity");
+  expect(await keep(page, ["one"])).toBe(false);
   expect(await read(page)).toEqual([]);
-  await keep(page, ["one", "two", "three"]);
+  expect(await keep(page, [])).toBe(false);
+  expect(await keep(page, ["one", "two", "three"])).toBe(true);
   await open(page, "original sharing identity");
   expect(await read(page)).toEqual(["one", "two", "three"]);
   await open(page, "fresh sharing identity");
@@ -81,8 +83,9 @@ test("a stale tab cannot append to a dropped copy or remove a rebuilt one", asyn
   const other = await context.newPage();
   await open(other, "identity");
   expect(await read(other)).toEqual(["one", "two"]);
+  expect(await keep(page, ["three"], 2)).toBe(false);
   await other.evaluate(() => window.cache.dropKept("space"));
-  await keep(page, ["three"], 2);
+  expect(await keep(page, ["three"], 2)).toBe(false);
   expect(await read(other)).toEqual([]);
   await keep(other, ["one", "two", "three"]);
   await page.evaluate(() => window.cache.dropKept("space"));
@@ -93,11 +96,41 @@ test("a failed page cannot advance the saved position past a gap", async ({ page
   await open(page, "identity");
   await read(page);
   await keep(page, ["one", "two"]);
-  await page.evaluate(() => window.cache.keep("space", "invalid"));
-  await keep(page, ["four"], 3);
+  expect(await page.evaluate(() => window.cache.keep("space", "invalid"))).toBe(false);
+  expect(await keep(page, ["four"], 3)).toBe(false);
   expect(await read(page)).toEqual(["one", "two"]);
   await keep(page, ["three", "four"], 2);
   expect(await read(page)).toEqual(["one", "two", "three", "four"]);
+});
+
+test("a cache write is refused when the transaction aborts after its requests succeed", async ({
+  page,
+}) => {
+  await open(page, "identity");
+  await read(page);
+  expect(await keep(page, ["one", "two"])).toBe(true);
+  const saved = await page.evaluate(async () => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+      const request = put.call(this, value, key);
+      if (value && typeof value === "object" && "complete" in value) {
+        request.addEventListener("success", () => this.transaction.abort(), { once: true });
+      }
+      return request;
+    };
+    try {
+      return await window.cache.keep(
+        "space",
+        JSON.stringify([{ kind: "project", id: "three", seq: 3 }])
+      );
+    } finally {
+      IDBObjectStore.prototype.put = put;
+    }
+  });
+  expect(saved).toBe(false);
+  expect(await keep(page, ["four"], 3)).toBe(false);
+  expect(await read(page)).toEqual(["one", "two"]);
+  expect(await keep(page, ["three", "four"], 2)).toBe(true);
 });
 
 for (const missing of ["marker", "middle row"]) {
@@ -125,7 +158,7 @@ for (const missing of ["marker", "middle row"]) {
         }),
       missing
     );
-    await keep(page, ["four"], 3);
+    expect(await keep(page, ["four"], 3)).toBe(false);
     expect(await read(page)).toEqual([]);
     await keep(page, ["one", "two", "three", "four"]);
     expect(await read(page)).toEqual(["one", "two", "three", "four"]);

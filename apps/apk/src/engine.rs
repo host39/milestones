@@ -102,15 +102,17 @@ impl<R: Runtime> Server for Phone<R> {
         self.folder.borrow().kept(space)
     }
 
-    async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) {
+    async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) -> bool {
         if self.broken.get() {
-            return;
+            return false;
         }
         if let Err(error) = self.folder.borrow().keep(space, records) {
             tracing::warn!(%error, "android.engine.keep.failed");
             self.broken.set(true);
             self.folder.borrow().drop_kept(space);
+            return false;
         }
+        true
     }
 
     async fn drop_kept(&self, space: Uuid) {

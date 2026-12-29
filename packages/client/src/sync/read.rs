@@ -175,7 +175,9 @@ impl State {
                 for record in &mut page {
                     record.cached_history = Some(held.info.history);
                 }
-                api.0.keep(id, &page).await;
+                if !api.0.keep(id, &page).await {
+                    held.copy = Copy::Dropped;
+                }
             }
         }
         // Successful replays of other rows advance the restored server. On a

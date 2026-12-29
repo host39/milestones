@@ -106,11 +106,13 @@ impl Server for Host {
             .unwrap_or_default()
     }
 
-    async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) {
-        if let Ok(records) = serde_json::to_string(records) {
-            // Without it, the next start downloads them again.
-            let _ = Host::keep(self, space.to_string(), records).await;
-        }
+    async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) -> bool {
+        let Ok(records) = serde_json::to_string(records) else {
+            return false;
+        };
+        Host::keep(self, space.to_string(), records)
+            .await
+            .is_ok_and(|value| value.as_bool() == Some(true))
     }
 
     async fn drop_kept(&self, space: Uuid) {

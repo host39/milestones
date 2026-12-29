@@ -90,8 +90,10 @@ pub trait Server {
         Vec::new()
     }
 
-    /// Keeps sealed records for the next start. Losing them only costs a download.
-    async fn keep(&self, _space: Uuid, _records: &[SealedRecordDto]) {}
+    /// Returns true once the page extends the durable copy of the space.
+    async fn keep(&self, _space: Uuid, _records: &[SealedRecordDto]) -> bool {
+        false
+    }
 
     /// Forgets a space.
     async fn drop_kept(&self, _space: Uuid) {}
