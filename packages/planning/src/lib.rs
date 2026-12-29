@@ -33,21 +33,48 @@ mod status_updates;
 mod tasks;
 mod views;
 
-use axum::extract::Request;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::StatusCode;
 use axum::http::header::HeaderName;
 use axum::middleware::Next;
 use axum::response::Response;
+use milestones_core::domains::hierarchy::MAX_PLANNING_TEXT_BYTES;
 use milestones_middleware::{Caller, HttpError};
-use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter, UtoipaMethodRouterExt};
 
 pub use crate::state::Planning;
 
 pub const OWNER_HEADER: HeaderName = HeaderName::from_static("x-milestones-owner");
 
+fn device_text_route(
+    route: UtoipaMethodRouter<Planning>,
+    device: bool,
+    fields: usize,
+) -> UtoipaMethodRouter<Planning> {
+    if !device {
+        return route;
+    }
+    // JSON can encode one UTF-8 byte as a six-byte escape. Leave room for the title and metadata.
+    const JSON_ESCAPE_BYTES: usize = 6;
+    const METADATA_BYTES: usize = 4 * 1024;
+    let limit = DefaultBodyLimit::max(
+        fields * MAX_PLANNING_TEXT_BYTES * JSON_ESCAPE_BYTES + METADATA_BYTES,
+    );
+    route.map(|method| method.route_layer(limit))
+}
+
 /// Every planning route, without a sign-in check: the caller of this function adds it.
 pub fn router() -> OpenApiRouter<Planning> {
-    goals::router()
+    routes(false)
+}
+
+/// The same planning handlers for an unlocked device, with space for escaped text writes.
+pub fn device_router() -> OpenApiRouter<Planning> {
+    routes(true)
+}
+
+fn routes(device: bool) -> OpenApiRouter<Planning> {
+    goals::router(device)
         .merge(activity::router())
         .merge(fields::router())
         .merge(field_options::router())
@@ -65,11 +92,11 @@ pub fn router() -> OpenApiRouter<Planning> {
         .merge(notifications::router())
         .merge(open_tasks::router())
         .merge(progress::router())
-        .merge(projects::router())
+        .merge(projects::router(device))
         .merge(search::router())
         .merge(sharing::router())
         .merge(status_updates::router())
-        .merge(tasks::router())
+        .merge(tasks::router(device))
         .merge(views::router())
         .merge(ordering::router())
 }

@@ -65,10 +65,10 @@ impl<S: Server> Engine<S> {
         let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref()).await?;
         let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
-        let (router, _) = milestones_planning::router()
+        let (router, _) = milestones_planning::device_router()
             .with_state::<()>(services.clone())
             .split_for_parts();
-        // As much as the server takes in one planning request.
+        // The default budget for routes without a specific limit.
         let router = router.layer(DefaultBodyLimit::max(64 * 1024));
         let mut state = State::new(me.id, ring, header.epoch, circle);
         state.settled = settled;
