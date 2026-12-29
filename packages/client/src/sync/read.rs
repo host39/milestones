@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::fault::Fault;
 use crate::keys::open;
 use crate::problem::Problem;
-use crate::server::{Api, Server};
+use crate::server::{Api, Reply, Server};
 use crate::state::State;
 use crate::sync::{Copy, Held, Kept, Opened, PAGE, RecordKey, Resent, SEALED};
 
@@ -146,12 +146,19 @@ impl State {
     ) -> Result<(), Fault> {
         let id = held.info.id;
         let earlier = self.read_kept(api, held, private).await?;
-        while held.seq < held.info.seq {
+        let through = held.info.seq;
+        while held.seq < through {
             let after = held.seq;
             let path = format!("{SEALED}/spaces/{id}/records?after={after}&limit={PAGE}");
             let mut page: Vec<SealedRecordDto> = api.list(path).await?;
-            if page.is_empty() {
-                break;
+            if page.first().is_none_or(|record| record.seq <= after)
+                || !page.windows(2).all(|rows| rows[0].seq < rows[1].seq)
+            {
+                return Err(Fault::Refused(Reply::error(
+                    503,
+                    "The server did not finish sending this space. Try again.".to_owned(),
+                    "TEMPORARILY_UNAVAILABLE",
+                )));
             }
             if held.copy == Copy::Whole
                 && id == self.account
