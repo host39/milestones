@@ -54,7 +54,9 @@ function failure(reason: unknown, action: keyof typeof progress) {
   if (reason instanceof BackupError) return reason.message;
   switch (code(reason)) {
     case "INVALID_BACKUP":
-      return "Check the backup file and password. The backup may be damaged.";
+      return action === "save"
+        ? "The backup download was invalid or incomplete. Try saving to a new file."
+        : "Check the backup file and password. The backup may be damaged.";
     case "CONFLICT":
       if (action === "replace")
         return "The workspace or backup changed, or records conflict. Preview the backup again.";
