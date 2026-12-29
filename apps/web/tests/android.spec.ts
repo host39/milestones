@@ -3387,6 +3387,30 @@ test.describe("Android backups", () => {
     await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
 
+  test("reports an invalid download as a save failure", async ({ page }) => {
+    await open(page, "Download", (name) => (name === "start" ? job : { code: "INVALID_BACKUP" }));
+    await page.getByText("Prepare Backup").tap();
+    await page.getByText("Download ZIP").tap();
+    await expect(page.getByRole("alert")).toHaveText(
+      "The backup download was invalid or incomplete. Try saving to a new file."
+    );
+    await expect(page.getByText("Backup saved.")).toHaveCount(0);
+  });
+
+  test("explains the attachment limit when preparation fails", async ({ page }) => {
+    await open(page, "Download", () => ({
+      ...job,
+      status: "failed",
+      sizeBytes: null,
+      failureReason: "files",
+    }));
+    await page.getByText("Prepare Backup").tap();
+    await expect(page.getByRole("alert")).toHaveText(
+      "This backup includes more than 256 attachments. Export without attachments or select fewer projects."
+    );
+    await expect(page.getByText("Download ZIP")).toHaveCount(0);
+  });
+
   test("keeps encryption selected but clears passwords after the picker is cancelled", async ({
     page,
   }) => {
