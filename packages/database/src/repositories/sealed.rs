@@ -762,7 +762,11 @@ impl SealedRepository for PgSealedRepository {
                 && changes.iter().any(|change| {
                     change.space == space.id && change.kind.requires_position(change.removed)
                 });
-            if now.role != space.role || (check_position && now.seq != space.seq) {
+            if now.owner != space.owner
+                || now.scope != space.scope
+                || now.role != space.role
+                || (check_position && now.seq != space.seq)
+            {
                 return Ok(false);
             }
         }

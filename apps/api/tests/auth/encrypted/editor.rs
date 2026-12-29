@@ -49,6 +49,76 @@ impl Forger<'_> {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_editor_rechecks_project_placement_after_the_write_lock(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let id = create(&owner, PROJECTS, json!({"title":"Beds"})).await;
+    let project = format!("{PROJECTS}/{id}");
+    let goal = create(&owner, "/api/v1/goals", json!({"title":"Harvest"})).await;
+    let mut device = Device::new(&router, &root).await;
+    join(
+        &owner,
+        &user,
+        &format!("/api/v1/goals/{goal}"),
+        &mut device,
+        "viewer",
+    )
+    .await;
+    let (space, group) = join(&owner, &user, &project, &mut device, "editor").await;
+    let editor = Forger {
+        device,
+        space,
+        group,
+    };
+    let (version, progress) = editor.record("progress", &id).await;
+    let mut moving = pool.begin().await.expect("move transaction");
+    sqlx::query("SELECT owner_id FROM sealed_accounts WHERE owner_id=$1 FOR UPDATE")
+        .bind(owner.account())
+        .execute(&mut *moving)
+        .await
+        .expect("hold the write lock");
+
+    let change = editor.write("progress", &id, &progress, false, Value::Null);
+    let move_project = async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                 AND wait_event_type='Lock' AND query LIKE 'SELECT owner_id FROM sealed_accounts WHERE owner_id=ANY%')",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("look for the waiting write");
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        sqlx::query("UPDATE sealed_spaces SET goal_id=$1 WHERE id=$2")
+            .bind(goal.parse::<Uuid>().expect("goal ID"))
+            .bind(editor.space.parse::<Uuid>().expect("project group ID"))
+            .execute(&mut *moving)
+            .await
+            .expect("move the project without changing the direct editor role");
+        moving.commit().await.expect("publish new placement");
+    };
+    let ((status, body), ()) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::join!(change, move_project)
+    })
+    .await
+    .expect("the edit observes the new placement");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "SEALED_CONFLICT");
+    assert_eq!(editor.record("progress", &id).await.0, version);
+
+    let (status, _) = editor
+        .write("progress", &id, &progress, false, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(editor.record("progress", &id).await.0, version + 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_editor_changes_the_work_and_not_what_the_project_is(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let owner_line = line(&router, &user, false);
