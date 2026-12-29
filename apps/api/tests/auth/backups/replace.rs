@@ -87,8 +87,7 @@ async fn api_and_mcp_text_limits_survive_export_preview_and_restore(
             format!("Use at most 64 KiB of UTF-8 text. ({field})")
         );
     }
-    // The planning API counts JSON overhead as part of its request budget.
-    let description = "x".repeat(64 * 1024 - json!({"description":""}).to_string().len());
+    let description = "ø".repeat(32 * 1024);
     device
         .sync()
         .await
@@ -110,7 +109,17 @@ async fn api_and_mcp_text_limits_survive_export_preview_and_restore(
             json!({"description":format!("{description}!")}),
         )
         .await;
-    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.body["field"], "description");
+    let too_large = local
+        .write(
+            "PATCH",
+            &path,
+            Some(SECOND),
+            json!({"description":"x".repeat(2 * 1024 * 1024)}),
+        )
+        .await;
+    assert_eq!(too_large.status, StatusCode::PAYLOAD_TOO_LARGE);
     let archive = backup(&device).await;
     let deleted = local
         .write("DELETE", &path, Some(SECOND), Value::Null)

@@ -190,7 +190,8 @@ async fn invalid_bodies(client: &Client<'_>) {
         failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     }
     // An unknown key keeps a request at the exact size boundary off the database.
-    let padding = 64 * 1024 - json!({"unknown":""}).to_string().len();
+    let body_limit = 3 * 64 * 1024 * 6 + 4 * 1024;
+    let padding = body_limit - json!({"unknown":""}).to_string().len();
     for (method, path) in [("POST", COLLECTION), ("PATCH", ITEM)] {
         let exact = client
             .write(
