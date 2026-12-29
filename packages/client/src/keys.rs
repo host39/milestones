@@ -52,6 +52,9 @@ impl KeyCheck {
 pub struct Seen {
     pub memory: Memory,
     pub sharing: Option<SeenSharing>,
+    /// RSAuth seals the group keys and their read positions under the account key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sealed_groups: Option<String>,
     /// Identifies the new cache after a vault restore. The earlier cache stays untouched.
     pub restored_at: Option<String>,
     /// The key that all records of the account are sealed with. The ones it replaced then open
@@ -73,6 +76,7 @@ impl Seen {
                 .is_some_and(|seen| seen.kid != keys.kid().to_string())
         {
             self.restored_at = Some(milestones_core::clock::identifier().to_string());
+            self.sealed_groups = None;
         }
         self.memory = memory;
     }
@@ -138,6 +142,21 @@ impl Ring {
             return Ok(&self.current);
         }
         self.past.get(kid).ok_or(VaultError::OtherKey)
+    }
+
+    pub(crate) fn open_groups(
+        &self,
+        account: Uuid,
+        sealed: Option<&str>,
+    ) -> rsauth::vault::KeyRing {
+        let account = account.to_string();
+        sealed
+            .and_then(|sealed| {
+                std::iter::once(&self.current)
+                    .chain(self.past.values())
+                    .find_map(|keys| rsauth::vault::KeyRing::unseal(keys, &account, sealed).ok())
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -288,7 +307,7 @@ impl Circle {
         Ok(opened)
     }
 
-    async fn checked_group<S: Server>(
+    pub(crate) async fn checked_group<S: Server>(
         &self,
         api: &Api<'_, S>,
         group: Uuid,

@@ -277,6 +277,9 @@ impl<S: Server> Engine<S> {
             sharing,
             &groups,
         )?;
+        let sealed_groups = closing
+            .ring
+            .seal(&mut random, &keys, &self.account().to_string())?;
         let circle = state.circle.renewed(closing.identity, closing.trust);
         self.api()
             .send("POST", format!("{VAULT}/rotate"), &closing.rotation)
@@ -284,6 +287,7 @@ impl<S: Server> Engine<S> {
         let memory = ready(&keys, &state.memory, Some(&closing.header), &[])?;
         state.ring.replace(keys);
         state.circle = circle;
+        state.sealed_groups = Some(sealed_groups);
         state.remember(&self.api(), memory).await?;
         self.finish_rotation(&mut state).await;
         Ok(())
@@ -313,11 +317,13 @@ impl<S: Server> Engine<S> {
             &groups,
             server.as_deref(),
         )?;
+        let sealed_groups = groups.seal(&mut random, &keys, &self.account().to_string())?;
         self.api()
             .send("POST", format!("{VAULT}/rotate"), &request)
             .await?;
         state.ring.replace(keys);
         state.circle = circle;
+        state.sealed_groups = Some(sealed_groups);
         self.finish_rotation(&mut state).await;
         Ok(())
     }
@@ -341,11 +347,20 @@ impl<S: Server> Engine<S> {
             keys: &state.ring.current,
             access: state.access(),
         };
-        let mut groups = KeyRing::new();
+        let mut groups = state
+            .ring
+            .open_groups(state.account, state.sealed_groups.as_deref());
         let mut trust = state.circle.trust.clone();
         let revision = state.circle.vault_state().revision;
-        let problems = match read_group_round(&api, caller, revision, &mut groups, &mut trust).await
+        let mut checked = read_group_round(&api, caller, revision, &mut groups, &mut trust).await;
+        if caller.access == Access::Server
+            && matches!(checked, Err(Fault::Vault(VaultError::Restored)))
+            && state.sealed_groups.is_some()
         {
+            groups = KeyRing::new();
+            checked = read_group_round(&api, caller, revision, &mut groups, &mut trust).await;
+        }
+        let problems = match checked {
             Ok(problems) => problems,
             Err(fault) => {
                 state.stale |= fault.is_behind();

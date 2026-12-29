@@ -129,7 +129,7 @@ final class Engine implements Backup.Device {
         try {
             String current = place;
             if (current == null) throw new Server.Failure("LOCKED");
-            memory.see(current, invoke.getArgs().getJSONObject("seen").toString());
+            memory.see(current, invoke.getArgs().getJSONObject("seen"));
             invoke.resolve(new JSObject());
         } catch (Exception unavailable) {
             invoke.reject("Could not save your vault memory", "UNAVAILABLE");

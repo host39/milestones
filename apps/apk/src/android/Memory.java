@@ -5,9 +5,11 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
 /** RSAuth's non-secret memory, under the origin and sign-in name as the person used them. */
 final class Memory {
+    private static final int MAX_BYTES = 32768;
     private final File directory;
 
     Memory(File directory) {
@@ -23,16 +25,23 @@ final class Memory {
         File file = file(place);
         if (!file.exists()) return null;
         try (FileInputStream input = new FileInputStream(file)) {
-            return Server.read(input, 32768);
+            return Server.read(input, MAX_BYTES);
         }
     }
 
-    synchronized void see(String place, String seen) throws IOException {
+    synchronized void see(String place, JSONObject seen) throws IOException {
+        byte[] bytes = seen.toString().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_BYTES && seen.has("sealedGroups")) {
+            // Rotation can reread the groups. Keep the vault observation readable.
+            seen.remove("sealedGroups");
+            bytes = seen.toString().getBytes(StandardCharsets.UTF_8);
+        }
+        if (bytes.length > MAX_BYTES) throw new IOException();
         if (!directory.exists() && !directory.mkdirs()) throw new IOException();
         File file = file(place);
         File next = new File(directory, place + ".new");
         try (FileOutputStream output = new FileOutputStream(next)) {
-            output.write(seen.getBytes(StandardCharsets.UTF_8));
+            output.write(bytes);
             output.getFD().sync();
         }
         if (!next.renameTo(file)) throw new IOException();

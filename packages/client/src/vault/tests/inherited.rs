@@ -5,6 +5,7 @@ use rsauth::vault::{
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::keys::Ring;
 use crate::random;
 use crate::server::Api;
 use crate::vault::read_group_round;
@@ -143,4 +144,17 @@ fn a_reader_opens_a_child_from_its_parent_without_a_direct_grant() {
         opened.keys().kid(),
         plan.group(&child).expect("planned child").keys().kid()
     );
+
+    let sealed = reader_ring
+        .seal(&mut random, &reader_keys, &reader)
+        .unwrap();
+    let mut account_keys = Ring::new(reader_keys, &[]).unwrap();
+    account_keys.replace(Keys::generate(&mut random));
+    let reopened = account_keys.open_groups(reader.parse().unwrap(), Some(&sealed));
+    assert_eq!(
+        reopened.group(&child).expect("restored child").keys().kid(),
+        opened.keys().kid()
+    );
+    let other = account_keys.open_groups(owner.parse().unwrap(), Some(&sealed));
+    assert!(other.group(&child).is_none());
 }
