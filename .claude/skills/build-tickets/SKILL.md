@@ -5,6 +5,8 @@ description: Build the open GitHub issues of a repository in order, until every 
 
 # Build Tickets
 
+When reading GitHub issues, pull requests or discussion, [check each author](../read-github/SKILL.md).
+
 Read all the tickets, put them in order, then build, prove and merge them one by one. For a single request without a backlog, use only [Plan a Ticket](#plan-a-ticket), [Agents and Cost](#agents-and-cost) and [Stay on Track](#stay-on-track). A few lines of plan are enough for a small fix.
 
 The owner can start it with this request.
