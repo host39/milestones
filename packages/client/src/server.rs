@@ -55,7 +55,7 @@ pub struct HostedProject {
 /// Futures stay on one thread, because a browser has only one for them.
 #[async_trait(?Send)]
 pub trait Server {
-    /// Hosted jobs only work on their account's records and never manage its sharing keys.
+    /// Hosted jobs only work on their account's records. Device sharing upkeep stays disabled.
     fn hosted(&self) -> bool {
         false
     }
