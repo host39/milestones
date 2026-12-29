@@ -9,7 +9,7 @@ use milestones_core::domains::sealed::{
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::domains::taskies::TaskiesFeed;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
-use rsauth::Sealer;
+use rsauth::{AuthError, GroupId, Refusal, RsAuth, Sealer, admit};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -76,6 +76,22 @@ FROM (
 WHERE used <= $4 ORDER BY seq";
 
 const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER BY id FOR UPDATE";
+
+const PARENT_SPACES: &str =
+    "SELECT child.id, goal.id FROM sealed_spaces child JOIN sealed_spaces goal
+       ON goal.owner_id = child.owner_id AND goal.record_id = child.goal_id AND goal.kind = 'goal'
+     WHERE child.id = ANY($1) ORDER BY child.id";
+
+fn refused(refusal: Refusal) -> DomainError {
+    DomainError::business_rule(refusal.to_string(), refusal.code())
+}
+
+fn group_check_failed(error: AuthError) -> DomainError {
+    match error {
+        AuthError::SharingConflict => refused(Refusal::OtherKey),
+        error => DomainError::internal("database.sealed.groups.failed", error),
+    }
+}
 
 macro_rules! changes {
     () => {
@@ -417,6 +433,7 @@ async fn notify(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> DomainResult
 #[derive(Clone)]
 pub struct PgSealedRepository {
     pool: PgPool,
+    auth: RsAuth,
     sealer: Sealer,
     owner_max_bytes: Option<u64>,
     sealed_max_bytes: u64,
@@ -425,16 +442,58 @@ pub struct PgSealedRepository {
 impl PgSealedRepository {
     pub fn new(
         pool: PgPool,
+        auth: RsAuth,
         sealer: Sealer,
         owner_max_bytes: Option<u64>,
         sealed_max_bytes: u64,
     ) -> Self {
         Self {
             pool,
+            auth,
             sealer,
             owner_max_bytes,
             sealed_max_bytes,
         }
+    }
+
+    async fn check_group_keys(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account: Uuid,
+        groups: &[GroupId],
+        parents: &[(Uuid, Uuid)],
+        changes: &[SealedChange],
+    ) -> DomainResult<()> {
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let mut all = groups.to_vec();
+        all.extend(parents.iter().map(|(_, parent)| GroupId::from(*parent)));
+        let mut sharing = self.auth.sharing_on(tx);
+        sharing.lock(&all).await.map_err(group_check_failed)?;
+        let places = sharing
+            .memberships(account.into(), groups)
+            .await
+            .map_err(group_check_failed)?;
+        for group in groups {
+            let place = places
+                .iter()
+                .find(|place| place.group == *group)
+                .ok_or_else(|| refused(Refusal::OtherKey))?;
+            if let Some(parent) = place.through
+                && !parents.contains(&(group.as_uuid(), parent.as_uuid()))
+            {
+                return Err(refused(Refusal::OtherKey));
+            }
+            let status = place.status();
+            for change in changes
+                .iter()
+                .filter(|change| change.space == group.as_uuid())
+            {
+                admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
+            }
+        }
+        Ok(())
     }
 
     /// The hosted engine loads every space the account owns, including removed records.
@@ -728,8 +787,26 @@ impl SealedRepository for PgSealedRepository {
         archive: Option<BackupAudit>,
     ) -> DomainResult<bool> {
         let columns: Columns<'_> = changes.iter().collect();
-        let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
+        let mut ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
+        let shared: Vec<_> = spaces
+            .iter()
+            .filter(|space| space.scope != SpaceScope::Account)
+            .map(|space| space.id)
+            .collect();
         let mut tx = self.pool.begin_session_write().await?;
+        let parents: Vec<(Uuid, Uuid)> = if shared.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(PARENT_SPACES)
+                .bind(&shared)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?
+        };
+        let groups: Vec<GroupId> = shared.iter().copied().map(GroupId::from).collect();
+        self.check_group_keys(&mut tx, account, &groups, &parents, changes)
+            .await?;
+        ids.extend(parents.iter().map(|(_, parent)| *parent));
         let owners: Vec<Uuid> = spaces.iter().map(|space| space.owner).collect();
         sqlx::query("SELECT owner_id FROM sealed_accounts WHERE owner_id=ANY($1) ORDER BY owner_id FOR UPDATE")
             .bind(&owners)
@@ -741,6 +818,16 @@ impl SealedRepository for PgSealedRepository {
             .execute(&mut *tx)
             .await
             .map_err(failed)?;
+        if !shared.is_empty() {
+            let current_parents: Vec<(Uuid, Uuid)> = sqlx::query_as(PARENT_SPACES)
+                .bind(&shared)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            if current_parents != parents {
+                return Ok(false);
+            }
+        }
         // The checks ran before the lock. Repeat them on what is true now.
         let current = sqlx::query_as::<_, SpaceRow>(SPACES)
             .bind(account)

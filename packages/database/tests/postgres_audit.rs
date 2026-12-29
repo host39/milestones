@@ -16,9 +16,9 @@ use crate::fixture_keys::sealer;
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn audit_reports_one_success_for_a_consumed_restore_preview(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let records = PgSealedRepository::new(pool.clone(), sealer(), None, 1024);
+    let records = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 1024);
     let audit = PgAuditRepository::new(pool, sealer());
     let page = PaginationOptions::default();
     let peer = "2001:db8::42";
@@ -60,7 +60,7 @@ async fn audit_reports_one_success_for_a_consumed_restore_preview(pool: PgPool) 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn retention_is_the_only_deletion_path(pool: PgPool) -> TestResult {
-    let (owner, _) = owners(&pool).await?;
+    let (_, owner, _) = owners(&pool).await?;
     let audit = PgAuditRepository::new(pool.clone(), sealer());
     sqlx::query(
         "INSERT INTO security_audit (actor_id, occurred_at, event_type,outcome)

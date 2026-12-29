@@ -13,7 +13,7 @@ milestones-logger = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }
 jiff = { workspace = true }
-rsauth = { workspace = true, features = ["migrate"] }
+rsauth = { workspace = true, features = ["migrate", "postgres"] }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = [
   "json",

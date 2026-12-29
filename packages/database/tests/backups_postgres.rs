@@ -45,9 +45,9 @@ fn batch(account: Space, ids: &[Uuid]) -> Vec<SealedChange> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 100_000);
     let changes = PgChangeRepository::new(pool);
     let account = repo.spaces(owner).await?[0];
     let foreign = repo.spaces(other).await?[0];
@@ -105,9 +105,9 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
 async fn cursor_failure_rolls_back_merged_envelopes_and_public_reservations(
     pool: PgPool,
 ) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 100_000);
     let changes = PgChangeRepository::new(pool.clone());
     let account = repo.spaces(owner).await?[0];
     let ids = [Uuid::now_v7(), Uuid::now_v7()];
@@ -132,9 +132,9 @@ async fn cursor_failure_rolls_back_merged_envelopes_and_public_reservations(
 async fn restored_tombstone_gets_one_local_position_without_live_content(
     pool: PgPool,
 ) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 100_000);
     let changes = PgChangeRepository::new(pool);
     let account = repo.spaces(owner).await?[0];
     let id = Uuid::now_v7();
@@ -191,9 +191,9 @@ async fn behind_barrier<F: Future>(pool: &PgPool, owner: Uuid, write: F) -> F::O
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn owner_barrier_blocks_replacement_and_regular_writes(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 100_000);
     let account = repo.spaces(owner).await?[0];
     let id = Uuid::now_v7();
     assert!(
@@ -224,9 +224,9 @@ async fn owner_barrier_blocks_replacement_and_regular_writes(pool: PgPool) -> Te
 async fn owner_lock_keeps_other_accounts_independent_and_releases_after_rollback(
     pool: PgPool,
 ) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 100_000);
     let foreign = repo.spaces(other).await?[0];
     let preview = repo.backup_position(owner).await?;
     let mut lock = pool.begin().await?;
@@ -256,9 +256,9 @@ async fn owner_lock_keeps_other_accounts_independent_and_releases_after_rollback
 async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
     pool: PgPool,
 ) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 100_000);
     let changes = PgChangeRepository::new(pool);
     let account = repo.spaces(owner).await?[0];
     let foreign = repo.spaces(other).await?[0];
@@ -305,9 +305,9 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn restore_requires_a_successful_audit_write(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let repo = PgSealedRepository::new(pool.clone(), sealer(), None, 100_000);
+    let repo = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 100_000);
     let cursor = PgChangeRepository::new(pool.clone());
     let space = repo.spaces(owner).await?[0];
     let id = Uuid::now_v7();

@@ -3,6 +3,7 @@ mod fixture_sealer;
 
 use milestones_core::BoxError;
 use milestones_core::domains::sealed::SealedRepository;
+use rsauth::{AuthConfig, EncryptionConfig, RsAuth};
 use serde_json::Value;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -65,8 +66,20 @@ async fn a_page_is_read_once_with_old_statistics(
 ) -> Result<(), BoxError> {
     let pool = options.max_connections(1).connect_with(connection).await?;
     let space = import(&pool).await?;
+    let config = AuthConfig::builder()
+        .public_url("https://app.example.org")
+        .opaque_setup(rsauth::opaque::generate_setup())
+        .encryption(EncryptionConfig::new(
+            rsauth::testing::Fakes::ENCRYPTION_KEY,
+        )?)
+        .build()?;
+    let auth = RsAuth::builder()
+        .pool(pool.clone())
+        .config(config)
+        .build()
+        .await?;
     let repository =
-        PgSealedRepository::new(pool.clone(), fixture_sealer::sealer(), None, u64::MAX);
+        PgSealedRepository::new(pool.clone(), auth, fixture_sealer::sealer(), None, u64::MAX);
     let mut after = 0;
     let mut reads = 0.0;
     while after < i64::from(TOTAL) {
