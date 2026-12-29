@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::filter::{clauses_match, date_matches, name_matches};
 use crate::rows::{ProjectRow, ViewRow, WorkRow};
+use crate::spaces::Move;
 use crate::store::{Data, Store, changed, is_live, page, require_current, today};
 
 fn not_found(id: Uuid) -> DomainError {
@@ -389,6 +390,14 @@ impl ProjectRepository for Store {
                     (old.schedule.end() != new.schedule.end(), "end"),
                 ]),
             );
+            if current.goal_id() != project.goal_id() {
+                data.moves.push(Move::Project {
+                    project: edit.id,
+                    previous: current.goal_id(),
+                    destination: project.goal_id(),
+                    confirmed: confirm_sharing,
+                });
+            }
             Ok(())
         })
     }

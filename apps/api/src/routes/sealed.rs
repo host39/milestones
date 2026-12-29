@@ -295,6 +295,7 @@ async fn save_space(
         .service
         .require_initialized(caller.user_id)
         .await?;
+    let _keys = encryption.gate.lock([caller.user_id, id], false).await?;
     encryption.require_manager(caller.user_id, id).await?;
     let history = encryption
         .service

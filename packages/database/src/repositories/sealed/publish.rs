@@ -48,7 +48,8 @@ impl PgSealedRepository {
         if !current.contains(&plan.account)
             || !current.contains(&plan.goal)
             || current.iter().any(|space| {
-                space.id == plan.project.id || space.scope.shared() == plan.project.scope.shared()
+                space.id == plan.project.id
+                    || (space.owner == owner && space.scope.shared() == plan.project.scope.shared())
             })
         {
             return Err(changed());

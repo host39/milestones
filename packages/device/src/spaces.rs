@@ -28,6 +28,21 @@ pub struct Space {
     pub members: Vec<Member>,
 }
 
+/// Placement changes authorized by the current edit.
+#[derive(Clone, Copy)]
+pub enum Move {
+    Project {
+        project: Uuid,
+        previous: Option<Uuid>,
+        destination: Option<Uuid>,
+        confirmed: bool,
+    },
+    Task {
+        project: Uuid,
+        goal: Option<Uuid>,
+    },
+}
+
 /// A row and the spaces it belongs in.
 pub struct Placed {
     pub kind: &'static str,
@@ -337,22 +352,9 @@ impl Store {
         })
     }
 
-    /// Projects whose placement must be reconsidered before publishing this edit.
-    pub fn moved_projects(&self, account: Uuid) -> Vec<(Uuid, Option<Uuid>)> {
-        self.read(|data| {
-            data.projects
-                .pending()
-                .filter_map(|(id, row)| {
-                    let row = row?;
-                    (!row.record().is_deleted()
-                        && row.record().owner() == account
-                        && data
-                            .projects
-                            .differs(id, |a, b| a.header.goal_id() == b.header.goal_id()))
-                    .then_some((id, row.header.goal_id()))
-                })
-                .collect()
-        })
+    /// Confirmations belong only to the current pending move and never travel with a record.
+    pub fn pending_moves(&self) -> Vec<Move> {
+        self.read(|data| data.moves.clone())
     }
 
     /// Live goals and projects of the account, a project with its goal.
