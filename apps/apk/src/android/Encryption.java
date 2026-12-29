@@ -1,8 +1,12 @@
 package app.milestones;
 
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import app.tauri.plugin.Invoke;
 import app.tauri.plugin.JSObject;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
@@ -19,9 +23,22 @@ final class Encryption {
     private String observedStartOver;
 
     Encryption(File directory) {
-        memory = new Memory(new File(directory, "vault-memory"));
+        memory = new Memory(new File(directory, "vault-memory"), Encryption::syncDirectory);
         keys = new Sealed(new File(directory, "keys"), "milestones.encryption");
         records = new File(directory, "records");
+    }
+
+    private static void syncDirectory(File directory) throws IOException {
+        try {
+            FileDescriptor fd = Os.open(directory.getPath(), OsConstants.O_RDONLY | OsConstants.O_DIRECTORY, 0);
+            try {
+                Os.fsync(fd);
+            } finally {
+                Os.close(fd);
+            }
+        } catch (ErrnoException error) {
+            throw new IOException("Could not sync vault memory", error);
+        }
     }
 
     void start(Invoke invoke) {

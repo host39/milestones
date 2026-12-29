@@ -933,13 +933,17 @@ public final class ReaderTest {
     private static void memory() throws Exception {
         File directory = File.createTempFile("vault-memory", null);
         assert directory.delete();
-        Memory memory = new Memory(directory);
+        ArrayList<File> synced = new ArrayList<>();
+        Memory memory = new Memory(directory, synced::add);
         String place = "a".repeat(43);
         String other = "b".repeat(43);
-        String seen = "{\"memory\":{\"access\":\"only_my_devices\",\"epoch\":2}}";
+        String seen = "{\"memory\":{\"access\":\"only_my_devices\",\"epoch\":2},\"sealedGroups\":\""
+                + "x".repeat(48 * 1024) + "\"}";
         assert memory.seen(place) == null && !directory.exists();
         memory.see(place, seen.getBytes(StandardCharsets.UTF_8));
         memory.see(other, "{}".getBytes(StandardCharsets.UTF_8));
+        assert synced.equals(Arrays.asList(directory, directory.getParentFile(), directory,
+                directory.getParentFile()));
         try {
             memory.see(place, new byte[Memory.MAX_BYTES + 1]);
             throw new AssertionError("accepted oversized vault memory");
@@ -948,7 +952,7 @@ public final class ReaderTest {
         }
 
         // A restart reads the same sign-in location even when the server changes its account ID.
-        memory = new Memory(directory);
+        memory = new Memory(directory, synced::add);
         assert memory.seen(place).equals(seen);
         assert memory.seen(other).equals("{}");
         memory.forget(place);

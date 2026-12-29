@@ -133,6 +133,29 @@ test("a cache write is refused when the transaction aborts after its requests su
   expect(await keep(page, ["three", "four"], 2)).toBe(true);
 });
 
+test("the complete vault observation is saved with strict durability", async ({ page }) => {
+  await open(page, "identity");
+  const result = await page.evaluate(async () => {
+    const path = "./storage.js";
+    const { readMemory, remember } = await import(path);
+    const after = JSON.stringify({ memory: { epoch: 2 }, sealedGroups: "x".repeat(48 * 1024) });
+    let durability: IDBTransactionDurability | undefined;
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+      if (this.name === "memory") durability = this.transaction.durability;
+      return put.call(this, value, key);
+    };
+    try {
+      const saved = await remember("place", undefined, after);
+      const stale = await remember("place", undefined, "{}");
+      return { durability, saved, stale, intact: (await readMemory("place")) === after };
+    } finally {
+      IDBObjectStore.prototype.put = put;
+    }
+  });
+  expect(result).toEqual({ durability: "strict", saved: true, stale: false, intact: true });
+});
+
 for (const missing of ["marker", "middle row"]) {
   test(`a missing ${missing} invalidates the cursor even when the last record survived`, async ({
     page,
