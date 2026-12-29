@@ -220,8 +220,12 @@ pub(crate) async fn guard_provider_writes(
         .ok_or(AuthError::Unauthorized)?;
     let principal = auth.verify(credential).await?;
     let ids = std::iter::once(principal.user_id.as_uuid()).chain(target);
-    let _guard = encryption.gate.lock(ids, true).await?;
-    Ok(next.run(request).await)
+    let guard = encryption.gate.lock(ids, true).await?;
+    let response = next.run(request).await;
+    if guard.release().await.is_err() {
+        tracing::warn!("api.encryption.write-lock.release.failed");
+    }
+    Ok(response)
 }
 
 /// Match routes whose commits can invalidate keys, group access or an AI connection.
