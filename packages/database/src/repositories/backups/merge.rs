@@ -30,12 +30,9 @@ const BATCH: usize = 256;
 
 type Document = (Uuid, &'static str, i32, String);
 
-// Never remap an ID that also belongs to this account, even on installations
-// with ambiguous legacy claims. The transaction checks the list again.
-const FOREIGN_IDS: &str = "SELECT id FROM (
-    SELECT id, owner_id FROM record_reservations WHERE id = ANY($1)
-    ORDER BY id FOR SHARE
-) claims GROUP BY id HAVING bool_and(owner_id <> $2) ORDER BY id";
+// The transaction checks the list again.
+const FOREIGN_IDS: &str = "SELECT id FROM record_reservations
+    WHERE id = ANY($1) AND owner_id <> $2 ORDER BY id FOR SHARE";
 
 /// Prepare CPU-intensive search terms on the validation worker, before
 /// acquiring any database connection or holding transactional locks.

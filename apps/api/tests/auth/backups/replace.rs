@@ -150,9 +150,7 @@ async fn api_and_mcp_text_limits_survive_export_preview_and_restore(
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn restoring_a_deleted_project_never_revives_legacy_grants(
-    pool: DbPool,
-) -> Result<(), BoxError> {
+async fn restoring_a_deleted_project_never_revives_grants(pool: DbPool) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
@@ -173,7 +171,6 @@ async fn restoring_a_deleted_project_never_revives_legacy_grants(
         .write("DELETE", &project, Some(FIRST), Value::Null)
         .await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT);
-    crate::sharing::stale_member(&pool, &project, &admin).await;
     let additive = crate::backups::merge::merge(&owner, &archive).await;
     assert_eq!(additive.status, StatusCode::CONFLICT);
     assert_eq!(former.get(&project).await.status, StatusCode::NOT_FOUND);

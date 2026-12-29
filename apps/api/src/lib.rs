@@ -71,31 +71,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         allow_localhost: config.environment.is_local(),
         allowed_origins: config.cors_allowed_origins.clone(),
     };
-    let dependencies = Arc::new(DependencyService::new(Arc::new(
-        PgDependencyRepository::new(db.clone()),
-    )));
-    let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-        db.clone(),
-    ))));
-    let labels = Arc::new(LabelService::new(Arc::new(PgLabelRepository::new(
-        db.clone(),
-    ))));
-    let projects = Arc::new(ProjectService::new(
-        Arc::new(PgProjectRepository::new(db.clone())),
-        Arc::clone(&goals),
-    ));
-    let search = Arc::new(SearchService::new(Arc::new(PgSearchRepository::new(
-        db.clone(),
-    ))));
-    let views = Arc::new(ViewService::new(Arc::new(PgViewRepository::new(
-        db.clone(),
-    ))));
-    let work = Arc::new(WorkService::new(Arc::new(PgWorkRepository::new(
-        db.clone(),
-    ))));
-    let fields = Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
-        db.clone(),
-    ))));
+    let planning = planning(&config, &db, &auth, attachments.as_ref());
     let encryption = Arc::new(Encryption::new(
         &db,
         &auth,
@@ -105,65 +81,12 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let backups = attachments
         .clone()
         .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone()));
-    let sharing = Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
-        db.clone(),
-    ))));
-    let people = People::new(auth.service().clone());
     let mcp = Arc::new(routes::mcp::Mcp::new(
         McpService::new(Arc::new(PgMcpRepository::new(db.clone()))),
         Arc::clone(&encryption),
-        milestones_tools::Services {
-            sharing: Arc::clone(&sharing),
-            people: Arc::new(people.clone()),
-            projects: Arc::clone(&projects),
-            goals: Arc::clone(&goals),
-            work: Arc::clone(&work),
-            dependencies: Arc::clone(&dependencies),
-            fields: Arc::clone(&fields),
-            views: Arc::clone(&views),
-            labels: Arc::clone(&labels),
-            search: Arc::clone(&search),
-            attachments: attachments
-                .as_ref()
-                .map(|storage| Arc::new(storage.metadata(config.attachment_owner_max_bytes))),
-            files: attachments.as_ref().map(|storage| {
-                Arc::new(routes::mcp::AttachedFiles {
-                    storage: Arc::clone(storage),
-                    metadata: storage.metadata(config.attachment_owner_max_bytes),
-                    max_bytes: config.attachment_max_bytes,
-                    owner_max_bytes: config.attachment_owner_max_bytes,
-                }) as Arc<dyn milestones_tools::Files>
-            }),
-            taskies: Arc::new(PgTaskiesPull::new(db.clone())),
-            backups: backups
-                .clone()
-                .map(|exporter| Arc::new(exporter) as Arc<dyn milestones_tools::Backups>),
-        },
+        tools(&config, &planning, attachments.as_ref(), backups.clone()),
         &auth,
     ));
-    let planning = Planning {
-        assistant_replies: Arc::new(PgAssistantReplies::new(db.clone())),
-        attachments: attachments.as_ref().map(|storage| Attachments {
-            service: Arc::new(storage.metadata(config.attachment_owner_max_bytes)),
-            files: storage.clone(),
-        }),
-        changes: Arc::new(PgChangeRepository::new(db.clone())),
-        dependencies,
-        fields,
-        goals,
-        labels,
-        notifications: Arc::new(PgNotificationRepository::new(db.clone())),
-        people,
-        projects,
-        search,
-        sharing,
-        status_updates: Arc::new(StatusUpdateService::new(Arc::new(
-            PgStatusUpdateRepository::new(db.clone()),
-        ))),
-        taskies: Arc::new(PgTaskiesPull::new(db.clone())),
-        views,
-        work,
-    };
     let state = AppState {
         encryption: Arc::clone(&encryption),
         backups,
@@ -248,6 +171,93 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     app.with_state(state)
         .layer(from_fn_with_state(trusted_proxies, warn_untrusted_proxy))
         .layer(from_fn(security_headers))
+}
+
+/// The services behind the planning routes, on the database.
+fn planning(
+    config: &AppConfig,
+    db: &DbPool,
+    auth: &RsAuth,
+    attachments: Option<&Arc<LocalAttachments>>,
+) -> Planning {
+    let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+        db.clone(),
+    ))));
+    Planning {
+        assistant_replies: Arc::new(PgAssistantReplies::new(db.clone())),
+        attachments: attachments.map(|storage| Attachments {
+            service: Arc::new(storage.metadata(config.attachment_owner_max_bytes)),
+            files: storage.clone(),
+        }),
+        changes: Arc::new(PgChangeRepository::new(db.clone())),
+        dependencies: Arc::new(DependencyService::new(Arc::new(
+            PgDependencyRepository::new(db.clone()),
+        ))),
+        fields: Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
+            db.clone(),
+        )))),
+        labels: Arc::new(LabelService::new(Arc::new(PgLabelRepository::new(
+            db.clone(),
+        )))),
+        notifications: Arc::new(PgNotificationRepository::new(db.clone())),
+        people: People::new(auth.service().clone()),
+        projects: Arc::new(ProjectService::new(
+            Arc::new(PgProjectRepository::new(db.clone())),
+            Arc::clone(&goals),
+        )),
+        goals,
+        search: Arc::new(SearchService::new(Arc::new(PgSearchRepository::new(
+            db.clone(),
+        )))),
+        sharing: Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
+            db.clone(),
+        )))),
+        status_updates: Arc::new(StatusUpdateService::new(Arc::new(
+            PgStatusUpdateRepository::new(db.clone()),
+        ))),
+        taskies: Arc::new(PgTaskiesPull::new(db.clone())),
+        views: Arc::new(ViewService::new(Arc::new(PgViewRepository::new(
+            db.clone(),
+        )))),
+        work: Arc::new(WorkService::new(Arc::new(PgWorkRepository::new(
+            db.clone(),
+        )))),
+    }
+}
+
+/// The same services for the tools of AI apps.
+fn tools(
+    config: &AppConfig,
+    planning: &Planning,
+    attachments: Option<&Arc<LocalAttachments>>,
+    backups: Option<crate::storage::backups::Exporter>,
+) -> milestones_tools::Services {
+    milestones_tools::Services {
+        sharing: Arc::clone(&planning.sharing),
+        people: Arc::new(planning.people.clone()),
+        projects: Arc::clone(&planning.projects),
+        goals: Arc::clone(&planning.goals),
+        work: Arc::clone(&planning.work),
+        dependencies: Arc::clone(&planning.dependencies),
+        fields: Arc::clone(&planning.fields),
+        views: Arc::clone(&planning.views),
+        labels: Arc::clone(&planning.labels),
+        search: Arc::clone(&planning.search),
+        attachments: planning
+            .attachments
+            .as_ref()
+            .map(|files| Arc::clone(&files.service)),
+        files: attachments.map(|storage| {
+            Arc::new(routes::mcp::AttachedFiles {
+                storage: Arc::clone(storage),
+                metadata: storage.metadata(config.attachment_owner_max_bytes),
+                max_bytes: config.attachment_max_bytes,
+                owner_max_bytes: config.attachment_owner_max_bytes,
+            }) as Arc<dyn milestones_tools::Files>
+        }),
+        taskies: Arc::clone(&planning.taskies),
+        backups: backups.map(|exporter| Arc::new(exporter) as Arc<dyn milestones_tools::Backups>),
+    }
 }
 
 async fn warn_untrusted_proxy(

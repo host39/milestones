@@ -1,5 +1,7 @@
 //! What the server does every day for accounts it can read. A device does it when it opens.
 
+use std::collections::HashSet;
+
 use jiff::Timestamp;
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -11,11 +13,18 @@ use crate::store::{Data, Store, is_live, today};
 
 impl Data {
     /// Continues iteration calendars that have a schedule, once their last cycle began.
-    fn continue_iterations(&mut self, owner: Uuid, at: Timestamp, today: Date) -> DomainResult<()> {
+    fn continue_iterations(
+        &mut self,
+        owner: Uuid,
+        at: Timestamp,
+        today: Date,
+        paused: &HashSet<Uuid>,
+    ) -> DomainResult<()> {
         let due: Vec<_> = self
             .fields
             .values()
             .filter(|row| is_live(row.record(), owner))
+            .filter(|row| !paused.contains(&row.field.project_id()))
             .filter(|row| {
                 self.live_project(owner, row.field.project_id())
                     .is_some_and(|project| !project.header.fields().archived)
@@ -43,13 +52,14 @@ impl Data {
     }
 
     /// One sample a day for every project, kept for a year.
-    fn sample_progress(&mut self, owner: Uuid, today: Date) {
+    fn sample_progress(&mut self, owner: Uuid, today: Date, paused: &HashSet<Uuid>) {
         let day = today.to_string();
         let first = today.saturating_sub(365.days()).to_string();
         let missing: Vec<Uuid> = self
             .projects
             .values()
             .filter(|row| is_live(row.record(), owner) && !row.samples.contains_key(&day))
+            .filter(|row| !paused.contains(&row.id()))
             .map(|row| row.id())
             .collect();
         for project in missing {
@@ -67,14 +77,19 @@ impl Data {
 }
 
 impl Store {
-    /// Call it after opening and once a day while open.
-    pub fn catch_up(&self, owner: Uuid, now: Timestamp) -> DomainResult<()> {
+    /// Skip projects awaiting a sharing update before making any local changes.
+    pub fn catch_up(
+        &self,
+        owner: Uuid,
+        now: Timestamp,
+        paused: &HashSet<Uuid>,
+    ) -> DomainResult<()> {
         // Records keep microseconds.
         let at = Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now);
         let today = today();
         self.write(|data| {
-            data.continue_iterations(owner, at, today)?;
-            data.sample_progress(owner, today);
+            data.continue_iterations(owner, at, today, paused)?;
+            data.sample_progress(owner, today, paused);
             Ok(())
         })
     }

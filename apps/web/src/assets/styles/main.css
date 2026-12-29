@@ -62,7 +62,11 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 :root:not([data-theme="High Contrast"]) .sidebar { --ms-muted: var(--muted-on-tint); }
 .sidebar { display: flex; flex-direction: column; position: sticky; top: 0; height: 100dvh; width: 17.35rem; flex: 0 0 17.35rem; background: var(--side); border-right: 1px solid var(--ms-line); padding: 0.8rem 0.65rem; overflow-y: auto; }
 .wordmark { display: flex; gap: 0.45rem; align-items: center; font-family: "Outfit Variable", system-ui, sans-serif; font-weight: 650; font-size: 1.24rem; margin: 0.05rem 0.45rem 0.7rem; }
-.wordmark img { width: 1.56rem; height: 1.56rem; }
+.logo { flex: none; width: 1.56rem; height: 1.56rem; background: url("../../../../../docs/brand/logo/svg/milestones-icon.svg") center / contain no-repeat; }
+:root[data-theme="Dark"] .logo { background-image: url("../../../../../docs/brand/logo/svg/milestones-icon-on-dark.svg"); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="Light"]) .logo { background-image: url("../../../../../docs/brand/logo/svg/milestones-icon-on-dark.svg"); }
+}
 .sidebar-search { display: flex; align-items: center; gap: 0.45rem; color: var(--ms-muted); background: var(--ms-surface); border: 1px solid var(--ms-line); border-radius: 8px; padding: 0.32rem 0.52rem; min-height: 2rem; margin-bottom: 0.45rem; text-align: left; }
 .sidebar-search kbd { margin-left: auto; }
 @media (pointer: coarse) { .palette-tabs kbd { display: none; } }
@@ -726,7 +730,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .android-reader button, .reader-dialog select { min-height: 2.75rem; }
 .android-reader .content { padding-bottom: calc(5.3rem + var(--safe-bottom)); }
 .android-reader .mobile-header { display: flex; position: sticky; z-index: 4; top: 0; align-items: center; gap: 0.55rem; min-height: 3.45rem; padding: var(--safe-top) 0 0; background: var(--ms-canvas); }
-.android-reader .mobile-header > img { width: 1.75rem; height: 1.75rem; }
+.android-reader .mobile-header > .logo { width: 1.75rem; height: 1.75rem; }
 .android-reader .mobile-header strong { min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Outfit Variable", sans-serif; font-size: 1.25rem; }
 .android-reader .mobile-header .icon-button { flex: none; min-width: 2.75rem; }
 .android-reader .mobile-header .sidebar-footer { position: relative; flex: none; width: 2.75rem; height: 2.75rem; justify-content: center; }

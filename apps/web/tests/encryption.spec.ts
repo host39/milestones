@@ -237,13 +237,14 @@ async function createKey(page: Page) {
   return { dialog, recovery };
 }
 
-type Change = { kind: string; id: string; version: number; content: object | null };
+type Change = { kind: string; id: string; version: number; content: object; removed?: boolean };
 
 /** Keeps the sealed records of the account. */
 async function sealedRecords(page: Page, server: Awaited<ReturnType<typeof encryption>>) {
   const { records } = server;
-  function save({ kind, id, version, content }: Change) {
-    records.set(`${kind} ${id}`, { kind, id, version, content, fileId: null, seq: ++server.seq });
+  function save({ kind, id, version, content, removed = false }: Change) {
+    const row = { kind, id, version, content, removed, fileId: null, seq: ++server.seq };
+    records.set(`${kind} ${id}`, row);
   }
   await page.route("**/web/api/v1/sealed/**", (route) => {
     const request = route.request();

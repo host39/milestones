@@ -97,6 +97,24 @@ test("task patches distinguish omission, explicit clears and zero values", () =>
   }
 });
 
+test("new task descriptions count UTF-8 bytes while older descriptions remain readable", () => {
+  const description = `${"Café\n".repeat(10_922)}éé`;
+  assert.equal(new TextEncoder().encode(description).byteLength, 64 * 1024);
+  const oldDescription = `${description}.`;
+  for (const schema of [createTaskRequestSchema, patchTaskRequestSchema]) {
+    assert.equal(schema.parse({ title: task.title, description }).description, description);
+    assert.equal(
+      schema.safeParse({ title: task.title, description: oldDescription }).success,
+      false
+    );
+  }
+  assert.equal(
+    taskSchema.parse({ ...task, description: oldDescription }).description,
+    oldDescription
+  );
+  assert.deepEqual(patchTaskRequestSchema.parse({ priority: "high" }), { priority: "high" });
+});
+
 test("bulk changes require distinct, versioned tasks and a shared status or priority", () => {
   const items = Array.from({ length: 50 }, (_, i) => ({
     id: task.id.slice(0, -2) + i.toString(16).padStart(2, "0"),

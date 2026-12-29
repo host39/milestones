@@ -13,7 +13,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::rows::{AttachmentRow, Comment, Event, FieldRow, Inbox, ProjectRow, ViewRow, WorkRow};
+use crate::rows::{
+    AttachmentRow, Comment, Event, FieldRow, Inbox, ProgressRow, ProjectRow, ViewRow, WorkRow,
+};
 use crate::search::Index;
 use crate::spaces::Space;
 use crate::table::Table;
@@ -45,6 +47,7 @@ macro_rules! tables {
 
         impl Data {
             fn commit(&mut self) {
+                self.note_progress();
                 let mut changed = false;
                 $(changed |= self.$table.commit();)+
                 self.cursor += i64::from(changed);
@@ -67,6 +70,9 @@ macro_rules! tables {
             fn pending(&self) -> DomainResult<Vec<Change>> {
                 let mut changes = Vec::new();
                 $(for (id, row) in self.$table.pending() {
+                    if !self.is_changed($kind, id) {
+                        continue;
+                    }
                     changes.push(Change {
                         kind: $kind,
                         id,
@@ -80,6 +86,7 @@ macro_rules! tables {
             pub fn changed(&self) -> Vec<(&'static str, Uuid)> {
                 let mut rows = Vec::new();
                 $(rows.extend(self.$table.pending().map(|(id, _)| ($kind, id)));)+
+                rows.retain(|(kind, id)| self.is_changed(kind, *id));
                 rows
             }
 
@@ -108,6 +115,9 @@ macro_rules! tables {
                     $($kind => self.$table.load(id, content.map(read_row).transpose()?),)+
                     other => return Err(DomainError::internal("device.record.kind", other.to_owned())),
                 }
+                if matches!(kind, "project" | "progress") {
+                    self.apply_progress(id)?;
+                }
                 Ok(())
             }
 
@@ -121,6 +131,7 @@ macro_rules! tables {
 tables! {
     goals: Goal = "goal",
     projects: ProjectRow = "project",
+    progress: ProgressRow = "progress",
     work: WorkRow = "work",
     work_links: AppLinks = "work_links",
     fields: FieldRow = "field",
@@ -146,6 +157,44 @@ fn read_row<T: DeserializeOwned>(content: &[u8]) -> DomainResult<T> {
 }
 
 impl Data {
+    /// Splits off what the owner and the editors both change.
+    fn note_progress(&mut self) {
+        for id in self.projects.touched() {
+            let progress = self.projects.get(id).map(ProjectRow::progress);
+            match progress {
+                Some(progress) if self.progress.get(id) != Some(&progress) => {
+                    self.progress.set(id, progress);
+                }
+                Some(_) => {}
+                None => self.progress.remove(id),
+            }
+        }
+    }
+
+    /// The two records of a project arrive in any order. Without the progress, the project is as
+    /// its owner left it.
+    fn apply_progress(&mut self, id: Uuid) -> DomainResult<()> {
+        let Some(mut row) = self.projects.get(id).cloned() else {
+            return Ok(());
+        };
+        if let Some(progress) = self.progress.get(id) {
+            row.advance_to(*progress)?;
+        }
+        self.progress.load(id, Some(row.progress()));
+        self.projects.load(id, Some(row));
+        Ok(())
+    }
+
+    /// Whether a row that was written has to be uploaded. A project whose tasks changed has only
+    /// new progress.
+    fn is_changed(&self, kind: &str, id: Uuid) -> bool {
+        kind != "project"
+            || self.projects.differs(id, |before, now| {
+                let mut before = before.clone();
+                before.advance_to(now.progress()).is_ok() && before == *now
+            })
+    }
+
     pub fn require_new_id(&self, id: Uuid) -> DomainResult<()> {
         if self.taken(id) {
             return Err(DomainError::business_rule(

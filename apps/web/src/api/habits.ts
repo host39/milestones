@@ -26,6 +26,7 @@ const summary = z.strictObject({
   lastCompletion: z.iso.date().nullable(),
   nextOccurrence: z.iso.date().nullable(),
 });
+const deviceOnly = z.object({ code: z.literal("VAULT_CLOSED") });
 const civilDay = new Intl.DateTimeFormat("sv-SE", {
   year: "numeric",
   month: "2-digit",
@@ -39,7 +40,8 @@ export type HabitSummary = z.infer<typeof summary>;
 export class HabitsSignInError extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    readonly code?: "VAULT_CLOSED"
   ) {
     super(message);
   }
@@ -196,6 +198,16 @@ export class HabitsSession {
     if (response.status === 401) {
       this.#token = undefined;
       this.#lifetime.abort();
+    }
+    if (response.status === 403) {
+      const error: unknown = await response.json().catch(() => undefined);
+      if (deviceOnly.safeParse(error).success) {
+        throw new HabitsSignInError(
+          403,
+          "This Habits account is set to Only My Devices. Open Habits to view its summary.",
+          "VAULT_CLOSED"
+        );
+      }
     }
     return check(response);
   }

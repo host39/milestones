@@ -24,7 +24,7 @@ async fn remove(owner: &Engine<Line>, task: &str) {
 fn visible(keys: &Keys, space: &str, records: &[Value]) -> String {
     let mut text = String::new();
     for row in records {
-        if !row["content"].is_null() {
+        if row["removed"] == false {
             assert_ne!(row["kind"], "work_links");
             let content = open(keys, space, row).expect("the viewer opens every live record");
             text.push_str(&content.to_string());
@@ -125,62 +125,24 @@ async fn new_viewer_receives_only_live_project_content(pool: DbPool) {
     .await;
 
     let mut viewer = Device::new(&router, &root).await;
-    viewer.turn_on().await;
-    let them = me(&root).id;
-    let key = owner.key_of(them).await.expect("key").expect("key");
-    owner
-        .accept_key(them, &key.code, true)
-        .await
-        .expect("accepted");
-    let invite = json!({"account":"root","role":"viewer"});
-    ask(&owner, "POST", &format!("{project}/members"), "", invite).await;
-    let invitations = viewer.client.get("/api/v1/sealed/invitations").await.body;
-    let invitation = &invitations["items"][0];
-    assert_eq!(invitation["role"], "viewer");
-    let space = invitation["spaceId"].as_str().expect("shared space");
-    let accept = viewer
-        .observed(&format!("/api/v1/sealed/spaces/{space}/invitation"))
-        .await;
-    let joined = viewer
-        .client
-        .write("POST", &accept, None, Value::Null)
-        .await;
-    assert_eq!(joined.status, StatusCode::NO_CONTENT);
-    let us = account(&user);
-    let identity = viewer
-        .client
-        .get(&format!("/api/auth/sharing/people/{us}"))
-        .await;
-    let public: PublicKey = serde_json::from_value(identity.body["data"].clone()).expect("owner");
-    viewer.trust.accept(us, &public, true).expect("accepted");
-    let group = viewer
-        .client
-        .get(&format!("/api/auth/sharing/groups/{space}"))
-        .await;
-    let state = serde_json::from_value(group.body["data"].clone()).expect("group state");
-    let group = viewer
-        .identity
-        .open_group(&mut viewer.trust, space, &state)
-        .expect("group");
+    let (space, group) = join(&owner, &user, &project, &mut viewer, "viewer").await;
 
-    let records = viewer.records(space).await;
-    let text = visible(group.keys(), space, &records);
+    let records = viewer.records(&space).await;
+    let text = visible(group.keys(), &space, &records);
     assert!(text.contains("Plant beans") && text.contains("Outside"));
     assert!(!text.contains("Private") && !text.contains("private.example"));
     assert_eq!(get(&owner, &links).await["items"][0], link);
 
     // The viewer still learns that the live task and the last use of its label are gone.
     remove(&owner, &live).await;
-    let after = viewer.records(space).await;
-    let mut marker = after
+    let after = viewer.records(&space).await;
+    let marker = after
         .iter()
         .find(|row| row["kind"] == "work" && row["id"] == current["data"]["id"])
-        .expect("task removal marker")
-        .clone();
-    assert_eq!(marker["content"], Value::Null);
+        .expect("task removal marker");
+    assert_eq!(marker["removed"], true);
     assert_eq!(marker["fileId"], Value::Null);
-    marker["content"] = marker["removal"].take();
-    assert_eq!(open(group.keys(), space, &marker), Some(Value::Null));
-    let text = visible(group.keys(), space, &after);
+    assert_eq!(open(group.keys(), &space, marker), Some(Value::Null));
+    let text = visible(group.keys(), &space, &after);
     assert!(!text.contains("Plant beans") && !text.contains("Outside"));
 }

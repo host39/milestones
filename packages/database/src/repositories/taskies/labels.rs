@@ -1,9 +1,10 @@
 use jiff::Timestamp;
 use milestones_core::{
-    DomainError, DomainResult, LinkApp,
+    AppLinks, DomainError, DomainResult, LinkApp,
     domains::taskies::{Accepted, Fields, PairedLabel, cursor},
     validate_label_links,
 };
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::repositories::{
@@ -74,16 +75,7 @@ impl PgTaskiesPull {
         let project = *project;
         let kind = if parent.is_some() { "subtask" } else { "task" };
         let assigned = labels.contains(&edit.label);
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM projects p JOIN records r USING(owner_id,id,kind)
-              WHERE p.owner_id = $1 AND p.id = $2 AND r.deleted_at IS NULL AND NOT p.archived)",
-        )
-        .bind(owner)
-        .bind(project)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(failed)?;
-        if !active {
+        if !is_active(&mut tx, owner, project).await? {
             return Err(unavailable());
         }
 
@@ -110,38 +102,7 @@ impl PgTaskiesPull {
             let sequence = if assigned {
                 edit.task_base
             } else {
-                let id = Uuid::now_v7();
-                sqlx::query(sql::INSERT_RECORD)
-                    .bind(id)
-                    .bind(owner)
-                    .bind("label_assignment")
-                    .bind(Timestamp::now().as_microsecond())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(failed)?;
-                let inserted = sqlx::query(sql::ASSIGN)
-                    .bind(id)
-                    .bind(owner)
-                    .bind(edit.label)
-                    .bind(project)
-                    .bind(edit.task)
-                    .bind(kind)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(failed)?;
-                if inserted.rows_affected() != 1 {
-                    return Err(unavailable());
-                }
-                sqlx::query("SET CONSTRAINTS advance_owner_cursor IMMEDIATE")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(failed)?;
-                sqlx::query_scalar("SELECT seq FROM record_changes WHERE owner_id = $1 AND id = $2")
-                    .bind(owner)
-                    .bind(id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(failed)?
+                assign(&mut tx, owner, &edit, project, kind).await?
             };
             tx.commit().await.map_err(failed)?;
             return Ok(Accepted {
@@ -156,36 +117,7 @@ impl PgTaskiesPull {
             } else {
                 links.unlink(&edit.label_reference);
             }
-            validate_label_links(&links)?;
-            sqlx::query("UPDATE labels SET label_links = $3 WHERE owner_id = $1 AND id = $2")
-                .bind(owner)
-                .bind(edit.label)
-                .bind(encode_label_links(&links))
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?;
-            sqlx::query(
-                "UPDATE records SET revision = revision + 1, updated_at = GREATEST(updated_at, $3)
-                 WHERE owner_id = $1 AND id = $2 AND kind = 'label' AND deleted_at IS NULL",
-            )
-            .bind(owner)
-            .bind(edit.label)
-            .bind(Timestamp::now().as_microsecond())
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-            sqlx::query("SET CONSTRAINTS advance_owner_cursor IMMEDIATE")
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?;
-            sequence = sqlx::query_scalar(
-                "SELECT seq FROM record_changes WHERE owner_id = $1 AND id = $2",
-            )
-            .bind(owner)
-            .bind(edit.label)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
+            sequence = save_links(&mut tx, owner, edit.label, &links).await?;
         }
         tx.commit().await.map_err(failed)?;
         Ok(Accepted {
@@ -193,4 +125,91 @@ impl PgTaskiesPull {
             sequence: cursor(sequence)?,
         })
     }
+}
+
+async fn is_active(tx: &mut PgConnection, owner: Uuid, project: Uuid) -> DomainResult<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM projects p JOIN records r USING(owner_id,id,kind)
+          WHERE p.owner_id = $1 AND p.id = $2 AND r.deleted_at IS NULL AND NOT p.archived)",
+    )
+    .bind(owner)
+    .bind(project)
+    .fetch_one(tx)
+    .await
+    .map_err(failed)
+}
+
+/// Assigns the label to the task and returns the position of the assignment.
+async fn assign(
+    tx: &mut PgConnection,
+    owner: Uuid,
+    edit: &PairedLabel,
+    project: Uuid,
+    kind: &str,
+) -> DomainResult<i64> {
+    let id = Uuid::now_v7();
+    sqlx::query(sql::INSERT_RECORD)
+        .bind(id)
+        .bind(owner)
+        .bind("label_assignment")
+        .bind(Timestamp::now().as_microsecond())
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    let inserted = sqlx::query(sql::ASSIGN)
+        .bind(id)
+        .bind(owner)
+        .bind(edit.label)
+        .bind(project)
+        .bind(edit.task)
+        .bind(kind)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    if inserted.rows_affected() != 1 {
+        return Err(unavailable());
+    }
+    position(tx, owner, id).await
+}
+
+/// Saves the links of a label and returns its new position.
+async fn save_links(
+    tx: &mut PgConnection,
+    owner: Uuid,
+    label: Uuid,
+    links: &AppLinks,
+) -> DomainResult<i64> {
+    validate_label_links(links)?;
+    sqlx::query("UPDATE labels SET label_links = $3 WHERE owner_id = $1 AND id = $2")
+        .bind(owner)
+        .bind(label)
+        .bind(encode_label_links(links))
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    sqlx::query(
+        "UPDATE records SET revision = revision + 1, updated_at = GREATEST(updated_at, $3)
+         WHERE owner_id = $1 AND id = $2 AND kind = 'label' AND deleted_at IS NULL",
+    )
+    .bind(owner)
+    .bind(label)
+    .bind(Timestamp::now().as_microsecond())
+    .execute(&mut *tx)
+    .await
+    .map_err(failed)?;
+    position(tx, owner, label).await
+}
+
+/// Where a record that this transaction wrote is in the owner's changes.
+async fn position(tx: &mut PgConnection, owner: Uuid, id: Uuid) -> DomainResult<i64> {
+    sqlx::query("SET CONSTRAINTS advance_owner_cursor IMMEDIATE")
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    sqlx::query_scalar("SELECT seq FROM record_changes WHERE owner_id = $1 AND id = $2")
+        .bind(owner)
+        .bind(id)
+        .fetch_one(tx)
+        .await
+        .map_err(failed)
 }

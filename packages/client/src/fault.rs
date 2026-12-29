@@ -71,6 +71,15 @@ impl Fault {
         )
     }
 
+    /// What this device asked for cannot be done, now or on another try with the same content.
+    pub(crate) fn is_refusal(&self) -> bool {
+        match self {
+            Self::Refused(reply) => matches!(reply.status, 400 | 403 | 404 | 413 | 422),
+            Self::Domain(_) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_missing(&self) -> bool {
         matches!(self, Self::Refused(reply) if reply.status == 404)
     }

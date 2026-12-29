@@ -5,12 +5,22 @@
 mod atomic;
 #[path = "encrypted/bridge.rs"]
 mod bridge;
+#[path = "encrypted/broken.rs"]
+mod broken;
+#[path = "encrypted/editor.rs"]
+mod editor;
 #[path = "encrypted/lies.rs"]
 mod lies;
+#[path = "encrypted/planted.rs"]
+mod planted;
 #[path = "encrypted/privacy.rs"]
 mod privacy;
 #[path = "encrypted/recovery.rs"]
 mod recovery;
+#[path = "encrypted/removals.rs"]
+mod removals;
+#[path = "encrypted/targets.rs"]
+mod targets;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -24,7 +34,7 @@ use milestones_contracts::sealed::SealedRecordDto;
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
-use rsauth::vault::{Keys, PublicKey, Slot};
+use rsauth::vault::{Group, Keys, PublicKey, Slot};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -59,6 +69,7 @@ pub struct Line {
     impostor: Rc<RefCell<Option<Impostor>>>,
     unavailable_once: Rc<RefCell<Option<(String, u16)>>>,
     sharing_write_error: Rc<Cell<Option<u16>>>,
+    lose_group_answer: Rc<Cell<bool>>,
     /// What the device keeps for its next start.
     copies: Rc<RefCell<Copies>>,
 }
@@ -70,10 +81,14 @@ impl Server for Line {
         if answer.is_some() {
             return answer;
         }
-        if call.method == "PUT"
-            && call.path.starts_with("/api/auth/sharing/groups/")
-            && let Some(status) = self.sharing_write_error.take()
-        {
+        let group_write =
+            call.method == "PUT" && call.path.starts_with("/api/auth/sharing/groups/");
+        if group_write && self.lose_group_answer.take() {
+            let reply = self.session.send(call).await.expect("group response");
+            assert!(reply.is_success(), "group update returned {}", reply.status);
+            return None;
+        }
+        if group_write && let Some(status) = self.sharing_write_error.take() {
             return Some(Reply {
                 status,
                 headers: Vec::new(),
@@ -157,6 +172,7 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         impostor: Rc::default(),
         unavailable_once: Rc::default(),
         sharing_write_error: Rc::default(),
+        lose_group_answer: Rc::default(),
         copies: Rc::default(),
     }
 }
@@ -231,9 +247,49 @@ pub async fn titles(engine: &Engine<Line>, path: &str) -> Vec<String> {
         .collect()
 }
 
+/// Invites the account "root" to a project. Its device is not the app, so it can do what no app does.
+async fn join(
+    owner: &Engine<Line>,
+    user: &Value,
+    project: &str,
+    member: &mut Device<'_>,
+    role: &str,
+) -> (String, Group) {
+    member.turn_on().await;
+    let them = member.account.parse().expect("account ID");
+    let key = owner.key_of(them).await.expect("key").expect("key");
+    let accepted = owner.accept_key(them, &key.code, true).await;
+    accepted.expect("accepted");
+    let invite = json!({"account":"root","role":role});
+    ask(owner, "POST", &format!("{project}/members"), "", invite).await;
+    let invitations = member.client.get("/api/v1/sealed/invitations").await.body;
+    let invitation = &invitations["items"][0];
+    assert_eq!(invitation["role"], role);
+    let space = invitation["spaceId"].as_str().expect("shared space");
+    let accept = format!("/api/v1/sealed/spaces/{space}/invitation");
+    let accept = member.observed(&accept).await;
+    let joined = member.client.write("POST", &accept, None, Value::Null);
+    assert_eq!(joined.await.status, StatusCode::NO_CONTENT);
+    member.take_seat(space).await;
+    owner.sync().await.expect("sync");
+    let us = account(user);
+    let identity = format!("/api/auth/sharing/people/{us}");
+    let identity = member.client.get(&identity).await.body["data"].clone();
+    let public: PublicKey = serde_json::from_value(identity).expect("owner");
+    member.trust.accept(us, &public, true).expect("accepted");
+    let group = format!("/api/auth/sharing/groups/{space}");
+    let state = member.client.get(&group).await.body["data"].clone();
+    let state = serde_json::from_value(state).expect("group state");
+    let group = member
+        .identity
+        .open_group(&mut member.trust, space, &state)
+        .expect("group");
+    (space.to_owned(), group)
+}
+
 async fn sealed_under(pool: &DbPool, space: &str) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT DISTINCT kid FROM sealed_records WHERE space_id=$1::uuid AND sealed IS NOT NULL AND NOT removed",
+        "SELECT DISTINCT kid FROM sealed_records WHERE space_id=$1::uuid AND NOT removed",
     )
     .bind(space)
     .fetch_all(pool)
@@ -252,51 +308,6 @@ async fn shown(engine: &Engine<Line>, paths: &[String]) -> Vec<Value> {
         shown.push(get(engine, path).await);
     }
     shown
-}
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn historical_removals_keep_their_position_without_recreating_old_work(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
-    let network = line(&router, &user, false);
-    let (owner, keys) = start(&network, &user).await;
-    let (_, tasks) = lies::project(&owner, "Garden", "Keep").await;
-    let account = me(&user).id;
-    let old = uuid::Uuid::now_v7();
-    // The pre-marker schema retained the position and version of an absent record.
-    sqlx::query(
-        "WITH place AS (UPDATE sealed_spaces SET seq=seq+1 WHERE id=$1 RETURNING seq)
-        INSERT INTO sealed_records (space_id,kind,id,version,seq)
-        SELECT $1,'work',$2,3,seq FROM place",
-    )
-    .bind(account)
-    .bind(old)
-    .execute(&pool)
-    .await
-    .expect("historical position");
-    let other = Engine::open(line(&router, &user, false), me(&user), keys, None)
-        .await
-        .expect("open with historical rows");
-    for engine in [&owner, &other] {
-        engine.sync().await.expect("ordinary sync");
-        assert_eq!(titles(engine, &tasks).await, ["Keep"]);
-        assert!(
-            engine
-                .problems()
-                .await
-                .iter()
-                .any(|problem| problem.code == "WENT_BACK")
-        );
-    }
-    let absent: bool = sqlx::query_scalar(
-        "SELECT sealed IS NULL AND version=3 FROM sealed_records WHERE space_id=$1 AND id=$2",
-    )
-    .bind(account)
-    .bind(old)
-    .fetch_one(&pool)
-    .await
-    .expect("old row");
-    assert!(absent);
 }
 
 #[sqlx::test(migrations = false)]
@@ -369,7 +380,7 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
     assert!(first.download(&path).await.is_err());
     assert!(first.problems().await.is_empty());
     let id = data(&attachment, "id");
-    let marker: bool = sqlx::query_scalar("SELECT removed AND sealed IS NOT NULL AND file_id IS NULL FROM sealed_records WHERE space_id=$1 AND id=$2::uuid AND kind='attachment'")
+    let marker: bool = sqlx::query_scalar("SELECT removed AND file_id IS NULL FROM sealed_records WHERE space_id=$1 AND id=$2::uuid AND kind='attachment'")
         .bind(me(&user).id)
         .bind(id)
         .fetch_one(&pool)
@@ -551,6 +562,162 @@ async fn conversions_survive_answers_that_never_arrive(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn goal_and_project_text_accepts_the_escaped_field_limit_on_the_device(pool: DbPool) {
+    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (device, keys) = start(&line(&router, &user, false), &user).await;
+    let hosted = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let limit = milestones_core::domains::hierarchy::MAX_PLANNING_TEXT_BYTES;
+    let original = "\u{1}".repeat(limit);
+    let edited = "\u{2}".repeat(limit);
+    let oversized = format!("{edited}!");
+    let mut paths = Vec::new();
+    for (collection, fields) in [
+        ("/api/v1/goals", &["description", "icon"][..]),
+        (PROJECTS, &["description", "icon", "readme"][..]),
+    ] {
+        let values = |value: &str| {
+            let mut input = json!({"title":"Original"});
+            for field in fields {
+                input[*field] = json!(value);
+            }
+            input
+        };
+        let refused = hosted
+            .write("POST", collection, None, values(&original))
+            .await;
+        assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+        let mut too_long = values(&original);
+        too_long["description"] = json!(oversized);
+        let refused = try_ask(&device, "POST", collection, "", too_long.clone()).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST.as_u16());
+        assert!(titles(&device, collection).await.is_empty());
+
+        let created = ask(&device, "POST", collection, "", values(&original)).await;
+        for field in fields {
+            assert!(data(&created, field) == original, "created {field} differs");
+        }
+        let path = format!("{collection}/{}", data(&created, "id"));
+        let changed = ask(
+            &device,
+            "PATCH",
+            &path,
+            data(&created, "revision"),
+            values(&edited),
+        )
+        .await;
+        let revision = data(&changed, "revision");
+        too_long["title"] = json!("Must not be saved");
+        let refused = try_ask(&device, "PATCH", &path, revision, too_long).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST.as_u16());
+        let error: Value = serde_json::from_slice(&refused.body).expect("field validation");
+        assert_eq!(error["field"], "description");
+        assert_eq!(data(&get(&device, &path).await, "revision"), revision);
+        paths.push((path, fields));
+    }
+
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("new device opens");
+    for (path, fields) in paths {
+        let saved = get(&fresh, &path).await;
+        assert_eq!(data(&saved, "title"), "Original");
+        for field in fields {
+            assert!(data(&saved, field) == edited, "saved {field} differs");
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn task_and_subtask_descriptions_accept_the_escaped_field_limit(pool: DbPool) {
+    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (device, keys) = start(&line(&router, &user, false), &user).await;
+    let project = create(&device, PROJECTS, json!({"title":"Text limits"})).await;
+    let project_path = format!("{PROJECTS}/{project}");
+    let limit = milestones_core::domains::hierarchy::MAX_PLANNING_TEXT_BYTES;
+    let original = "\u{1}".repeat(limit);
+    let edited = "\u{2}".repeat(limit);
+    let oversized = format!("{edited}!");
+
+    // The bulk PATCH shares the task collection path, but it does not write descriptions.
+    let bulk = try_ask(
+        &device,
+        "PATCH",
+        &format!("{project_path}/tasks"),
+        "",
+        json!({"description":original}),
+    )
+    .await;
+    assert_eq!(bulk.status, StatusCode::PAYLOAD_TOO_LARGE.as_u16());
+
+    let mut parent = project_path;
+    let mut saved = Vec::new();
+    for (segment, title) in [("tasks", "Task"), ("subtasks", "Subtask")] {
+        let collection = format!("{parent}/{segment}");
+        let parent_item = get(&device, &parent).await;
+        let parent_revision = data(&parent_item, "revision");
+        let refused_create = try_ask(
+            &device,
+            "POST",
+            &collection,
+            parent_revision,
+            json!({"title":"Above the limit","description":oversized}),
+        )
+        .await;
+        assert_eq!(refused_create.status, StatusCode::BAD_REQUEST.as_u16());
+        assert!(titles(&device, &collection).await.is_empty());
+        let created = ask(
+            &device,
+            "POST",
+            &collection,
+            parent_revision,
+            json!({"title":title,"description":original}),
+        )
+        .await;
+        assert_eq!(data(&created, "description"), original);
+        let item = format!("{collection}/{}", data(&created, "id"));
+        let changed = ask(
+            &device,
+            "PATCH",
+            &item,
+            data(&created, "revision"),
+            json!({"description":edited}),
+        )
+        .await;
+        assert_eq!(data(&changed, "description"), edited);
+        let revision = data(&changed, "revision");
+        let refused_edit = try_ask(
+            &device,
+            "PATCH",
+            &item,
+            revision,
+            json!({"title":"Must not be saved","description":oversized}),
+        )
+        .await;
+        assert_eq!(refused_edit.status, StatusCode::BAD_REQUEST.as_u16());
+        let error: Value = serde_json::from_slice(&refused_edit.body).expect("field error");
+        assert_eq!(error["field"], "description");
+        assert_eq!(error["error"], "Use at most 64 KiB of UTF-8 text.");
+        assert_eq!(data(&get(&device, &item).await, "revision"), revision);
+        saved.push((item.clone(), title));
+        parent = item;
+    }
+
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("new device opens");
+    for (item, title) in saved {
+        let persisted = get(&fresh, &item).await;
+        assert_eq!(data(&persisted, "title"), title);
+        assert_eq!(data(&persisted, "description"), edited);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, true);
@@ -680,7 +847,7 @@ async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
     .bind(them)
     .execute(&pool)
     .await
-    .expect("legacy invitation");
+    .expect("no title");
     let inbox = "/api/v1/invitations";
     let list = get(&recipient, inbox).await;
     assert_eq!(list["items"][0]["title"], "An encrypted project");
@@ -869,7 +1036,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let current = revision(&get(&owner, &taken).await);
     let to = json!({"projectId":outside});
     ask(&owner, "POST", &format!("{taken}/move"), &current, to).await;
-    let removed = "SELECT removed AND sealed IS NOT NULL FROM sealed_records WHERE space_id=$1::uuid AND id=$2::uuid AND kind='work'";
+    let removed = "SELECT removed FROM sealed_records WHERE space_id=$1::uuid AND id=$2::uuid AND kind='work'";
     let marker = || {
         sqlx::query_scalar::<_, bool>(removed)
             .bind(&space)

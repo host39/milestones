@@ -46,8 +46,6 @@ pub(crate) struct State {
     pub resent: Vec<Resent>,
     /// The server served something older than what it had before.
     pub went_back: bool,
-    /// Work recovered from an interrupted project deletion during this unlock.
-    pub recovered: usize,
     /// Keys that were looked for and not found.
     pub unknown: HashSet<(Uuid, String)>,
     /// The server may have something that the store lacks: pull before the next change.
@@ -82,7 +80,6 @@ impl State {
             unapplied: Vec::new(),
             resent: Vec::new(),
             went_back: false,
-            recovered: 0,
             unknown: HashSet::new(),
             behind: true,
             stale: false,

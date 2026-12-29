@@ -224,8 +224,8 @@ async fn enable(
             kind,
             id,
             version: 1,
-            content: Some(content),
-            removal: None,
+            content,
+            removed: false,
             file,
         });
     }

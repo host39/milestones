@@ -626,112 +626,85 @@ impl ProjectView {
                 Ok(true)
             }
             ViewChange::Update(patch) => {
-                let patch = *patch;
-                if patch == ViewPatch::default() {
+                if *patch == ViewPatch::default() {
                     return Err(DomainError::validation(
                         "Choose at least one view field to change.",
                     ));
                 }
-                let name = patch.title.as_deref().map(view_title).transpose()?;
-                let filter = patch
-                    .filter
-                    .as_deref()
-                    .map(|s| view_filter(s, edit.at))
-                    .transpose()?;
-                let layout = patch.layout.unwrap_or(self.layout);
-                let order = patch.order.unwrap_or(self.order);
-                let column = board_column(
-                    layout,
-                    self.board_column_field_id,
-                    patch.board_column_field_id,
-                )?;
-                let swimlane = board_swimlane(layout, self.board_swimlane, patch.board_swimlane)?;
-                let grouping = table_grouping(layout, self.table_grouping, patch.table_grouping)?;
-                let widths = patch.table_column_widths.or_else(|| {
-                    (layout != ViewLayout::Table && !self.table_column_widths.is_empty())
-                        .then(BTreeMap::new)
-                });
-                if let Some(widths) = &widths {
-                    layout.validate_table_column_widths(widths)?;
-                }
-                let columns = patch.table_columns.or_else(|| {
-                    (layout != ViewLayout::Table && !self.table_columns.is_empty()).then(Vec::new)
-                });
-                if let Some(columns) = &columns {
-                    layout.validate_table_columns(columns)?;
-                }
-                let start = roadmap_date(
-                    layout,
-                    self.roadmap_start_field_id,
-                    patch.roadmap_start_field_id,
-                    "roadmapStartFieldId",
-                )?;
-                let end = roadmap_date(
-                    layout,
-                    self.roadmap_end_field_id,
-                    patch.roadmap_end_field_id,
-                    "roadmapEndFieldId",
-                )?;
-                let visible = match patch.visible_field_ids {
-                    Some(ids) => Some(visible_fields(layout, ids)?),
-                    None if layout == ViewLayout::Roadmap => Some(Vec::new()),
-                    None => None,
-                };
-                let project_changed = order != self.order
-                    || visible
-                        .as_ref()
-                        .is_some_and(|ids| *ids != self.visible_field_ids)
-                    || (column, start, end)
-                        != (
-                            self.board_column_field_id,
-                            self.roadmap_start_field_id,
-                            self.roadmap_end_field_id,
-                        );
+                let mut next = self.patched(*patch, edit.at)?;
+                let project_changed = next.project_part() != self.project_part();
                 if project_changed {
                     project.record().related(edit)?;
                 }
-                let changed = project_changed
-                    || layout != self.layout
-                    || swimlane != self.board_swimlane
-                    || grouping != self.table_grouping
-                    || widths
-                        .as_ref()
-                        .is_some_and(|widths| *widths != self.table_column_widths)
-                    || columns
-                        .as_ref()
-                        .is_some_and(|columns| *columns != self.table_columns)
-                    || patch.sort.as_ref().is_some_and(|s| *s != self.sort)
-                    || filter.as_ref().is_some_and(|s| *s != self.filter)
-                    || name.as_ref().is_some_and(|s| *s != self.title);
-                self.record = self.record.checked(edit, changed)?;
-                if let Some(name) = name {
-                    self.title = name;
-                }
-                if let Some(filter) = filter {
-                    self.filter = filter;
-                }
-                if let Some(sort) = patch.sort {
-                    self.sort = sort;
-                }
-                if let Some(ids) = visible {
-                    self.visible_field_ids = ids;
-                }
-                self.layout = layout;
-                self.order = order;
-                self.board_column_field_id = column;
-                self.board_swimlane = swimlane;
-                self.table_grouping = grouping;
-                if let Some(widths) = widths {
-                    self.table_column_widths = widths;
-                }
-                if let Some(columns) = columns {
-                    self.table_columns = columns;
-                }
-                self.roadmap_start_field_id = start;
-                self.roadmap_end_field_id = end;
+                next.record = self.record.checked(edit, next != *self)?;
+                *self = next;
                 Ok(project_changed)
             }
         }
+    }
+
+    /// What also belongs to the project, so that changing it advances the project.
+    fn project_part(&self) -> impl PartialEq {
+        (
+            self.order,
+            self.visible_field_ids.clone(),
+            self.board_column_field_id,
+            self.roadmap_start_field_id,
+            self.roadmap_end_field_id,
+        )
+    }
+
+    fn patched(&self, patch: ViewPatch, at: Timestamp) -> DomainResult<Self> {
+        let mut next = self.clone();
+        let layout = patch.layout.unwrap_or(self.layout);
+        next.layout = layout;
+        next.order = patch.order.unwrap_or(self.order);
+        if let Some(title) = patch.title {
+            next.title = view_title(&title)?;
+        }
+        if let Some(filter) = patch.filter {
+            next.filter = view_filter(&filter, at)?;
+        }
+        if let Some(sort) = patch.sort {
+            next.sort = sort;
+        }
+        next.board_column_field_id = board_column(
+            layout,
+            self.board_column_field_id,
+            patch.board_column_field_id,
+        )?;
+        next.board_swimlane = board_swimlane(layout, self.board_swimlane, patch.board_swimlane)?;
+        next.table_grouping = table_grouping(layout, self.table_grouping, patch.table_grouping)?;
+        if let Some(widths) = patch.table_column_widths {
+            layout.validate_table_column_widths(&widths)?;
+            next.table_column_widths = widths;
+        } else if layout != ViewLayout::Table {
+            next.table_column_widths.clear();
+        }
+        if let Some(columns) = patch.table_columns {
+            layout.validate_table_columns(&columns)?;
+            next.table_columns = columns;
+        } else if layout != ViewLayout::Table {
+            next.table_columns.clear();
+        }
+        next.roadmap_start_field_id = roadmap_date(
+            layout,
+            self.roadmap_start_field_id,
+            patch.roadmap_start_field_id,
+            "roadmapStartFieldId",
+        )?;
+        next.roadmap_end_field_id = roadmap_date(
+            layout,
+            self.roadmap_end_field_id,
+            patch.roadmap_end_field_id,
+            "roadmapEndFieldId",
+        )?;
+        match patch.visible_field_ids {
+            Some(ids) => next.visible_field_ids = visible_fields(layout, ids)?,
+            None if layout == ViewLayout::Roadmap => next.visible_field_ids.clear(),
+            None => {}
+        }
+        Ok(next)
     }
 }
 

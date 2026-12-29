@@ -18,19 +18,21 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use crate::Planning;
 use crate::access::{CanEdit, CanView};
 use crate::input::{Filters, IfMatch, Page, ProjectId, ResourceId, TaskIds};
 pub(crate) use crate::tasks::input::status;
 use crate::tasks::input::{changes, fields};
+use crate::{Planning, device_text_route};
 
-pub fn router() -> OpenApiRouter<Planning> {
+pub fn router(device: bool) -> OpenApiRouter<Planning> {
     OpenApiRouter::new()
-        .routes(routes!(list, create, patch_tasks))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(list, patch_tasks))
+        .routes(device_text_route(routes!(create), device, 1))
+        .routes(routes!(get, delete))
+        .routes(device_text_route(routes!(patch), device, 1))
         .routes(routes!(lookup))
         .routes(routes!(relocate))
-        .merge(subtasks::router())
+        .merge(subtasks::router(device))
         .route_layer(axum::middleware::from_fn(crate::check_expected_owner))
 }
 

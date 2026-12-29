@@ -161,7 +161,8 @@ const SHARES_SEALED: &str = "SELECT
 const POSITION: &str =
     "SELECT history, seq FROM sealed_spaces WHERE id = $1 AND kind = 'account' FOR UPDATE";
 
-const LIVE_RECORDS: &str = "SELECT kind, id FROM sealed_records WHERE space_id = $1 AND sealed IS NOT NULL AND NOT removed AND kind <> 'inbox'";
+const LIVE_RECORDS: &str =
+    "SELECT kind, id FROM sealed_records WHERE space_id = $1 AND NOT removed AND kind <> 'inbox'";
 
 const CLEAR_SEALED: [&str; 7] = [
     "SELECT set_config('milestones.replace_owner', $1::uuid::text, true)",

@@ -7,9 +7,10 @@ use milestones_core::{
     DomainResult, NOTIFICATION_DAYS, Notification, NotificationKind, NotificationRepository,
     NotificationSettings, PaginatedResult, PaginationOptions, Shared, WorkScope, mentions,
 };
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
-use crate::rows::{Choice, Concerned, DirectGrant, Inbox};
+use crate::rows::{Choice, Concerned, DirectGrant, Inbox, Share};
 use crate::store::{Data, Store, page};
 
 /// Something that somebody else did.
@@ -188,6 +189,39 @@ impl Store {
             let mut inbox = data.inbox(account);
             inbox.contacts.entry(fingerprint).or_insert(name);
             data.save_inbox(account, inbox);
+            Ok(())
+        })
+    }
+
+    /// Every group that the account made to share something.
+    pub fn shares(&self, owner: Uuid) -> BTreeMap<Uuid, Share> {
+        self.read(|data| data.inbox(owner).shares)
+    }
+
+    /// Notes what a new group is for. An earlier attempt for the same thing no longer counts.
+    pub fn begin_share(&self, owner: Uuid, space: Uuid, target: Shared) -> DomainResult<()> {
+        self.write(|data| {
+            let mut inbox = data.inbox(owner);
+            for share in inbox.shares.values_mut() {
+                share.ended |= share.target == target;
+            }
+            let share = Share {
+                target,
+                ended: false,
+            };
+            inbox.shares.insert(space, share);
+            data.save_inbox(owner, inbox);
+            Ok(())
+        })
+    }
+
+    pub fn end_share(&self, owner: Uuid, space: Uuid) -> DomainResult<()> {
+        self.write(|data| {
+            let mut inbox = data.inbox(owner);
+            if let Some(share) = inbox.shares.get_mut(&space) {
+                share.ended = true;
+            }
+            data.save_inbox(owner, inbox);
             Ok(())
         })
     }

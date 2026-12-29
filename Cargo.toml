@@ -20,7 +20,6 @@ milestones-core = { path = "packages/core" }
 milestones-database = { path = "packages/database" }
 milestones-device = { path = "packages/device" }
 milestones-logger = { path = "packages/logger" }
-milestones-mcp = { path = "apps/mcp" }
 milestones-middleware = { path = "packages/middleware", default-features = false }
 milestones-planning = { path = "packages/planning" }
 milestones-tools = { path = "packages/tools" }

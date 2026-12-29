@@ -232,9 +232,14 @@ function usePeerData<T>(
       },
       (failure: unknown) => {
         if (request.signal.aborted) return;
-        const status = failure instanceof HabitsSignInError ? failure.status : undefined;
-        if (status === 401) onExpired(session);
-        else setError(status === 409 ? (failure as HabitsSignInError).message : problem);
+        const peerError = failure instanceof HabitsSignInError ? failure : undefined;
+        if (peerError?.status === 401) onExpired(session);
+        else
+          setError(
+            peerError?.status === 409 || peerError?.code === "VAULT_CLOSED"
+              ? peerError.message
+              : problem
+          );
       }
     );
   }, [load, onExpired, problem, session]);

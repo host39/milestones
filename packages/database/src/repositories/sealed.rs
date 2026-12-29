@@ -16,6 +16,9 @@ use crate::repositories::record::reserved;
 use crate::repositories::sharing::reserve_invitation;
 
 mod convert;
+#[cfg(test)]
+#[path = "../../tests/sealed/pages.rs"]
+mod pages;
 mod quota;
 
 pub use convert::{Conversion, PgConversionRepository, SealedInput, Tables};
@@ -51,18 +54,17 @@ const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_i
      FROM sealed_members m JOIN sealed_spaces s ON s.id = m.space_id
      WHERE m.account_id = $1 AND m.accepted_at IS NULL ORDER BY m.created_at, s.id LIMIT $2";
 
-// Bound the page before selecting large text values. PostgreSQL can read
-// octet_length from the TOAST pointer without materializing the payload.
 const PAGE_BYTES: i64 = 4 * 1024 * 1024;
-const RECORDS: &str = "WITH candidates AS MATERIALIZED (
-    SELECT seq, COALESCE(octet_length(kid) + octet_length(sealed), 0) AS bytes
-    FROM sealed_records WHERE space_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
-), page AS (
-    SELECT seq, SUM(bytes) OVER (ORDER BY seq) AS used FROM candidates
-)
-SELECT r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed, r.removed
-FROM page JOIN sealed_records r ON r.space_id = $1 AND r.seq = page.seq
-WHERE page.used <= $4 ORDER BY r.seq";
+// octet_length reads the size from the TOAST pointer without loading the payload.
+const RECORDS: &str = "SELECT version, seq, id, file_id, kind, kid, sealed, removed
+FROM (
+    SELECT candidates.*, SUM(octet_length(kid) + octet_length(sealed)) OVER (ORDER BY seq) AS used
+    FROM (
+        SELECT version, seq, id, file_id, kind, kid, sealed, removed
+        FROM sealed_records WHERE space_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
+    ) AS candidates
+) AS page
+WHERE used <= $4 ORDER BY seq";
 
 const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER BY id FOR UPDATE";
 
@@ -133,7 +135,7 @@ const MOVE_SPACE: &str = "UPDATE sealed_spaces SET goal_id = $4
 
 const DELETE_SPACE: &str = "DELETE FROM sealed_spaces s WHERE s.id = $1 AND s.owner_id = $2
      AND s.kind <> 'account' AND NOT EXISTS (
-       SELECT FROM sealed_records r WHERE r.space_id = s.id AND r.sealed IS NOT NULL AND NOT r.removed)";
+       SELECT FROM sealed_records r WHERE r.space_id = s.id AND NOT r.removed)";
 
 const INVITE: &str =
     "INSERT INTO sealed_members (space_id, account_id, role, invited_as, title_kid, sealed_title)
@@ -253,8 +255,8 @@ struct RecordRow {
     id: Uuid,
     file_id: Option<Uuid>,
     kind: String,
-    kid: Option<String>,
-    sealed: Option<String>,
+    kid: String,
+    sealed: String,
     removed: bool,
 }
 
@@ -262,22 +264,16 @@ impl TryFrom<RecordRow> for SealedRecord {
     type Error = DomainError;
 
     fn try_from(row: RecordRow) -> DomainResult<Self> {
-        let envelope = row
-            .kid
-            .zip(row.sealed)
-            .map(|(kid, data)| Sealed { kid, data });
-        let (content, removal) = if row.removed {
-            (None, envelope)
-        } else {
-            (envelope, None)
-        };
         Ok(Self {
             kind: row.kind.parse().map_err(|kind: String| invalid(kind))?,
             id: row.id,
             version: row.version,
             seq: row.seq,
-            content,
-            removal,
+            content: Sealed {
+                kid: row.kid,
+                data: row.sealed,
+            },
+            removed: row.removed,
             file: row.file_id,
         })
     }
@@ -290,8 +286,8 @@ struct Columns<'a> {
     kinds: Vec<&'static str>,
     ids: Vec<Uuid>,
     versions: Vec<i64>,
-    kids: Vec<Option<&'a str>>,
-    sealed: Vec<Option<&'a str>>,
+    kids: Vec<&'a str>,
+    sealed: Vec<&'a str>,
     files: Vec<Option<Uuid>>,
     removed: Vec<bool>,
 }
@@ -300,19 +296,14 @@ impl<'a> FromIterator<&'a SealedChange> for Columns<'a> {
     fn from_iter<T: IntoIterator<Item = &'a SealedChange>>(changes: T) -> Self {
         let mut columns = Self::default();
         for change in changes {
-            let content = change.content.as_ref().or(change.removal.as_ref());
-            columns.removed.push(change.removal.is_some());
+            columns.removed.push(change.removed);
             columns.spaces.push(change.space);
             columns.kinds.push(change.kind.as_str());
             columns.ids.push(change.id);
             columns.versions.push(change.version);
-            columns.kids.push(content.map(|sealed| sealed.kid.as_str()));
-            columns
-                .sealed
-                .push(content.map(|sealed| sealed.data.as_str()));
-            columns
-                .files
-                .push(change.file.filter(|_| change.content.is_some()));
+            columns.kids.push(&change.content.kid);
+            columns.sealed.push(&change.content.data);
+            columns.files.push(change.file);
         }
         columns
     }
@@ -588,8 +579,7 @@ impl SealedRepository for PgSealedRepository {
             // Repeat the shared-task position check while holding the write lock.
             let check_position = space.scope != SpaceScope::Account
                 && changes.iter().any(|change| {
-                    change.space == space.id
-                        && change.kind.requires_position(change.content.is_none())
+                    change.space == space.id && change.kind.requires_position(change.removed)
                 });
             if now.role != space.role || (check_position && now.seq != space.seq) {
                 return Ok(false);
