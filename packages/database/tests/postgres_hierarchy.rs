@@ -26,10 +26,17 @@ async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> TestResult {
     for table in SCHEMA_TABLES {
         assert!(exists(&pool, table.name).await?, "missing {}", table.name);
     }
+    assert!(exists(&pool, "pending_project_groups").await?);
+    assert!(
+        !SCHEMA_TABLES
+            .iter()
+            .any(|table| table.name == "pending_project_groups")
+    );
     migrate::MIGRATOR.undo(&pool, 0).await?;
     for table in SCHEMA_TABLES {
         assert!(!exists(&pool, table.name).await?, "left {}", table.name);
     }
+    assert!(!exists(&pool, "pending_project_groups").await?);
     assert!(exists(&pool, "auth.users").await?);
     migrate::prepare(&pool, true).await?;
     assert!(exists(&pool, "sealed_records").await?);
@@ -97,6 +104,7 @@ async fn ciphertext_requires_valid_metadata_and_existing_owners(pool: PgPool) ->
         "UPDATE sealed_records SET kid='short'",
         "UPDATE sealed_records SET sealed='readable text'",
         "UPDATE sealed_spaces SET kind='goal' WHERE id=owner_id",
+        "INSERT INTO pending_project_groups (id, owner_id, kid) VALUES (uuidv7(), uuidv7(), 'short')",
     ] {
         rejects(&pool, sql, "23514").await;
     }

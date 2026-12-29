@@ -164,6 +164,14 @@ CREATE INDEX sealed_spaces_owner_idx ON sealed_spaces (owner_id);
 -- the application. The IDs are enough, even after the owning account has started over.
 CREATE TABLE retired_groups (id uuid PRIMARY KEY);
 
+-- A hosted job may create an RSAuth group before it can commit an application space.
+-- Cleanup must still see the reservation if the account starts over or is deleted.
+CREATE TABLE pending_project_groups (
+  id       uuid PRIMARY KEY,
+  owner_id uuid NOT NULL,
+  kid      text NOT NULL CHECK (octet_length(kid) = 22)
+);
+
 CREATE FUNCTION retire_group() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   INSERT INTO retired_groups (id) VALUES (OLD.id) ON CONFLICT DO NOTHING;
@@ -309,7 +317,8 @@ BEGIN
   IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'readonly') THEN
     REVOKE SELECT ON TABLE write_sessions, attachment_storage, attachment_uploads,
       retired_attachments, owner_changes, security_audit, mcp_settings, mcp_actions,
-      mcp_connections, sealed_accounts, sealed_spaces, retired_groups, vault_cleanup,
+      mcp_connections, sealed_accounts, sealed_spaces, retired_groups, pending_project_groups,
+      vault_cleanup,
       sealed_members, sealed_access, sealed_files, sealed_records, record_reservations FROM readonly;
     REVOKE SELECT ON SEQUENCE sealed_records_feed_position_seq FROM readonly;
   END IF;
