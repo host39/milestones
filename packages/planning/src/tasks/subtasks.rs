@@ -9,16 +9,18 @@ use milestones_middleware::{HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::Planning;
 use crate::access::{CanEdit, CanView};
 use crate::input::{Filters, IfMatch, Page, SubtaskIds, TaskIds};
 use crate::tasks::input::changes;
 use crate::tasks::{create_item, details, list_items};
+use crate::{Planning, device_text_route};
 
-pub fn router() -> OpenApiRouter<Planning> {
+pub fn router(device: bool) -> OpenApiRouter<Planning> {
     OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(list))
+        .routes(device_text_route(routes!(create), device, 1))
+        .routes(routes!(get, delete))
+        .routes(device_text_route(routes!(patch), device, 1))
 }
 
 #[utoipa::path(

@@ -45,12 +45,10 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
-
 export function Wordmark() {
   return (
     <div className="wordmark">
-      <img src={logo} alt="" />
+      <span className="logo" aria-hidden />
       Milestones
     </div>
   );
@@ -161,7 +159,7 @@ export function ReaderShell({
                   <ArrowLeft size={18} aria-hidden />
                 </Link>
               ) : (
-                <img src={logo} alt="" />
+                <span className="logo" aria-hidden />
               )}
               <strong>{title}</strong>
               {actions}

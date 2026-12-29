@@ -15,7 +15,6 @@ import { flushSync } from "react-dom";
 
 const Planning = lazy(() => import("@web/planning/page"));
 
-const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 type Verified = NonNullable<Awaited<ReturnType<typeof current>>>;
 type State = Verified | { kind: "loading" } | { kind: "error"; message: string };
 
@@ -286,7 +285,7 @@ export function Session() {
     <main className="auth">
       <div className="auth-panel">
         <div className="wordmark">
-          <img src={logo} alt="" />
+          <span className="logo" aria-hidden />
           Milestones
         </div>
         {warning}

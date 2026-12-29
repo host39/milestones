@@ -431,6 +431,30 @@ test("shows verified account details in phone Settings without requesting them a
   await expect(settings.getByLabel("Theme")).toBeVisible();
 });
 
+test("shows the paler logo only on dark screens", async ({ page }) => {
+  await page.goto(view);
+  const html = page.locator("html");
+  const logo = page.locator(".wordmark .logo");
+  const image = () => logo.evaluate((element) => getComputedStyle(element).backgroundImage);
+  await expect(html).toHaveAttribute("data-theme", "System");
+  await page.emulateMedia({ colorScheme: "light" });
+  const light = await image();
+  await page.emulateMedia({ colorScheme: "dark" });
+  const dark = await image();
+  expect(light).toContain("url(");
+  expect(dark).toContain("url(");
+  expect(dark).not.toBe(light);
+
+  const settings = await openSettings(page);
+  await settings.getByLabel("Theme").selectOption("Light");
+  await expect(html).toHaveAttribute("data-theme", "Light");
+  expect(await image()).toBe(light);
+  await page.emulateMedia({ colorScheme: "light" });
+  await settings.getByLabel("Theme").selectOption("Dark");
+  await expect(html).toHaveAttribute("data-theme", "Dark");
+  expect(await image()).toBe(dark);
+});
+
 test("previews signed-in appearance and persists it only on Done", async ({ page }) => {
   await page.goto(view);
   const html = page.locator("html");
@@ -687,6 +711,7 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
 }) => {
   await page.clock.install();
   await observeStream(page);
+  const releaseFirstError = Promise.withResolvers<void>();
   let checks = 0;
   await page.route("**/web/api/auth/me", (route) =>
     route.fulfill(++checks === 1 ? { json: { data: user } } : { status: 503 })
@@ -694,8 +719,11 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
   let connections = 0;
   let stored = task;
   const delays = [1000, 2000, 4000, 8000, 16000, 30000, 30000];
-  await page.route("**/web/api/v1/changes/stream", (route) => {
-    if (++connections === 1) return route.fulfill({ status: 429 });
+  await page.route("**/web/api/v1/changes/stream", async (route) => {
+    if (++connections === 1) {
+      await releaseFirstError.promise;
+      return route.fulfill({ status: 429 });
+    }
     if (connections <= delays.length) return route.fulfill({ status: 503 });
     stored = { ...task, title: "Train booking updated", revision: "13" };
     return route.fulfill({
@@ -704,7 +732,14 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
     });
   });
   await page.route(viewTasksPath, (route) => route.fulfill(taskList([stored])));
-  await page.goto(view);
+  try {
+    await page.goto(view);
+    await expect(button(page, task.title)).toBeVisible();
+    // Let the workspace mount before pausing the clock that drives stream retries.
+    await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  } finally {
+    releaseFirstError.resolve();
+  }
   await expect.poll(() => checks).toBe(2);
   await expect(button(page, task.title)).toBeVisible();
   const root = page.locator("html");
@@ -712,6 +747,8 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
     await expect(root).toHaveAttribute("data-stream-failures", String(index + 1));
     await page.clock.fastForward(delay);
   }
+  await expect(root).toHaveAttribute("data-stream-deliveries", "1");
+  await page.clock.resume();
   await expect(button(page, "Train booking updated")).toBeVisible();
   expect(connections).toBe(delays.length + 1);
   expect(checks).toBe(2);

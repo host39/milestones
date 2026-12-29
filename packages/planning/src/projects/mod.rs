@@ -18,16 +18,19 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::OWNER_HEADER;
-use crate::Planning;
 use crate::access::CanView;
 use crate::input::{IfMatch, Page, ProjectId, ResourceId};
 use crate::projects::input::{changes, copied, fields, scope};
 use crate::views::layout;
+use crate::{Planning, device_text_route};
 
-pub fn router() -> OpenApiRouter<Planning> {
+pub fn router(device: bool) -> OpenApiRouter<Planning> {
+    // Description, icon and readme each have the common planning text limit.
     OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(list))
+        .routes(device_text_route(routes!(create), device, 3))
+        .routes(routes!(get, delete))
+        .routes(device_text_route(routes!(patch), device, 3))
         .routes(routes!(progress_history))
         .routes(routes!(copy))
 }

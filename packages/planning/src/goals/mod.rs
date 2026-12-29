@@ -15,14 +15,17 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::OWNER_HEADER;
-use crate::Planning;
 use crate::access::CanView;
 use crate::input::{IfMatch, Page, ResourceId};
+use crate::{Planning, device_text_route};
 
-pub fn router() -> OpenApiRouter<Planning> {
+pub fn router(device: bool) -> OpenApiRouter<Planning> {
+    // Both description and icon have the common planning text limit.
     OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(list))
+        .routes(device_text_route(routes!(create), device, 2))
+        .routes(routes!(get, delete))
+        .routes(device_text_route(routes!(patch), device, 2))
 }
 
 pub(super) fn dto(goal: &Goal) -> GoalDto {

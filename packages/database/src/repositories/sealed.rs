@@ -16,6 +16,9 @@ use crate::repositories::record::reserved;
 use crate::repositories::sharing::reserve_invitation;
 
 mod convert;
+#[cfg(test)]
+#[path = "../../tests/sealed/pages.rs"]
+mod pages;
 mod quota;
 
 pub use convert::{Conversion, PgConversionRepository, SealedInput, Tables};
@@ -51,18 +54,17 @@ const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_i
      FROM sealed_members m JOIN sealed_spaces s ON s.id = m.space_id
      WHERE m.account_id = $1 AND m.accepted_at IS NULL ORDER BY m.created_at, s.id LIMIT $2";
 
-// Bound the page before selecting large text values. PostgreSQL can read
-// octet_length from the TOAST pointer without materializing the payload.
 const PAGE_BYTES: i64 = 4 * 1024 * 1024;
-const RECORDS: &str = "WITH candidates AS MATERIALIZED (
-    SELECT seq, octet_length(kid) + octet_length(sealed) AS bytes
-    FROM sealed_records WHERE space_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
-), page AS (
-    SELECT seq, SUM(bytes) OVER (ORDER BY seq) AS used FROM candidates
-)
-SELECT r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed, r.removed
-FROM page JOIN sealed_records r ON r.space_id = $1 AND r.seq = page.seq
-WHERE page.used <= $4 ORDER BY r.seq";
+// octet_length reads the size from the TOAST pointer without loading the payload.
+const RECORDS: &str = "SELECT version, seq, id, file_id, kind, kid, sealed, removed
+FROM (
+    SELECT candidates.*, SUM(octet_length(kid) + octet_length(sealed)) OVER (ORDER BY seq) AS used
+    FROM (
+        SELECT version, seq, id, file_id, kind, kid, sealed, removed
+        FROM sealed_records WHERE space_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
+    ) AS candidates
+) AS page
+WHERE used <= $4 ORDER BY seq";
 
 const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER BY id FOR UPDATE";
 

@@ -30,8 +30,6 @@ import { KeyRound, LogOut } from "lucide-react";
 import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
-const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
-
 type State =
   | { kind: "open"; encrypted: boolean }
   | { kind: "asking" }
@@ -147,7 +145,7 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
     <main className="auth">
       <div className="auth-panel">
         <div className="wordmark">
-          <img src={logo} alt="" />
+          <span className="logo" aria-hidden />
           Milestones
         </div>
         {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
