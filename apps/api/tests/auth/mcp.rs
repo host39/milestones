@@ -916,7 +916,7 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
     migrate::prepare(&pool, true).await.unwrap();
     let setup = RandomTokens.issue().0;
     let auth = tokens(&pool, setup.expose(), true).await;
-    let app = app_with_storage(pool, &auth, None, config());
+    let app = app_with_storage(pool.clone(), &auth, None, config());
     let root = register(&app, "root", Some(setup.expose())).await;
     let collaborator = register(&app, "collaborator", None).await;
     let owner = Client {
@@ -1030,19 +1030,56 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
 
     let mut move_project = move_project;
     move_project["confirmSharing"] = json!(true);
-    let moved = call(&app, &token, "update_project", move_project)
-        .await
-        .unwrap();
-    assert_eq!(moved["goalId"], goal);
-    // The hosted change saves the goal link. A new project group still needs
-    // the owner's device to publish its key on sync.
+    // Abort the app transaction at COMMIT, after the provider has created the
+    // fresh group. Neither the move nor a grant may survive this failure.
+    let principal = auth.service().verify(owner.token).await.unwrap();
+    let groups = auth.sharing().groups(&principal).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'fixture refused publication'; END $$;
+         CREATE CONSTRAINT TRIGGER refuse_publication AFTER INSERT ON sealed_spaces
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind = 'project')
+         EXECUTE FUNCTION refuse_publication();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let failed = rpc(
+        &app,
+        Some(&token),
+        MCP,
+        message(
+            "tools/call",
+            json!({"name":"update_project", "arguments":move_project}),
+        ),
+        &[],
+    )
+    .await;
+    assert_eq!(failed.body["error"]["code"], -32000, "{}", failed.body);
     assert_eq!(
         member.get(&private_path).await.status,
         StatusCode::NOT_FOUND
     );
-    let linked = owner.get(&private_path).await;
-    assert_eq!(linked.status, StatusCode::OK);
-    assert_eq!(linked.body["data"]["goalId"], goal);
+    assert_eq!(auth.sharing().groups(&principal).await.unwrap(), groups);
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM pending_project_groups")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
+    let unchanged = call(&app, &token, "get_project", json!({"projectId":private}))
+        .await
+        .unwrap();
+    assert_eq!(unchanged["goalId"], Value::Null);
+    assert_eq!(unchanged["revision"], 1);
+    sqlx::query("DROP TRIGGER refuse_publication ON sealed_spaces")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let moved = call(&app, &token, "update_project", move_project)
+        .await
+        .unwrap();
+    assert_eq!(moved["goalId"], goal);
+    // No sync by the owner between the hosted move and the recipient opening it.
     let shared = member.get(&private_path).await;
     assert_eq!(shared.status, StatusCode::OK);
     assert_eq!(data(&shared.body, "title"), "Private project");

@@ -125,7 +125,7 @@ fn envelope(content: EnvelopeDto) -> DomainResult<Sealed> {
     Sealed::new(content.kid, content.sealed)
 }
 
-fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
+pub(crate) fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
     Ok(SealedChange {
         space: input.space_id,
         expected_seq: input.expected_seq,

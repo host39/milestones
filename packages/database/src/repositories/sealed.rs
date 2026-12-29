@@ -22,6 +22,7 @@ mod access;
 pub use access::{KeyWriteGuard, KeyWrites};
 mod cleanup;
 mod invitations;
+mod publish;
 mod quota;
 mod replacement;
 

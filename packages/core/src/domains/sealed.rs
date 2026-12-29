@@ -188,6 +188,15 @@ pub struct Space {
     pub seq: i64,
 }
 
+/// The private space and settled audience used to prepare a new inherited project group.
+pub struct ProjectPublication {
+    pub account: Space,
+    pub goal: Space,
+    pub project: Space,
+    pub members: Vec<(Uuid, Role)>,
+    pub kid: String,
+}
+
 /// An account in the space of a goal or project.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpaceMember {
@@ -643,12 +652,17 @@ impl SealedService {
         account: Uuid,
         changes: &[SealedChange],
     ) -> DomainResult<Vec<Space>> {
-        let mut known: HashMap<Uuid, Space> = self
-            .spaces(account)
-            .await?
-            .into_iter()
-            .map(|space| (space.id, space))
-            .collect();
+        Self::check_spaces(account, changes, self.spaces(account).await?)
+    }
+
+    /// Check a batch including a new space to be published in the same transaction.
+    pub fn check_spaces(
+        account: Uuid,
+        changes: &[SealedChange],
+        spaces: Vec<Space>,
+    ) -> DomainResult<Vec<Space>> {
+        let mut known: HashMap<Uuid, Space> =
+            spaces.into_iter().map(|space| (space.id, space)).collect();
         let mut seen = HashSet::new();
         for change in changes {
             let space = known

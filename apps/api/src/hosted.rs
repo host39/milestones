@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
+use milestones_client::{Call, Engine, Fault, HostedProject, Me, Payload, Reply, Server};
+use milestones_contracts::sealed::SaveSealedRequest;
 use milestones_core::domains::mcp::McpGrant;
 use milestones_core::{DomainError, DomainResult, Role};
 use milestones_database::repositories::{WriteSession, with_mcp_write, with_write_session};
@@ -24,6 +25,8 @@ use crate::AppState;
 use crate::admission::Queue;
 use crate::routes::mcp::Mcp;
 use crate::routes::sealed;
+
+mod publish;
 
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 const TOO_LARGE_CODE: &str = "HOSTED_PLANNING_TOO_LARGE";
@@ -248,6 +251,21 @@ impl Server for Transport {
         true
     }
 
+    async fn publish_project(
+        &self,
+        project: HostedProject,
+        records: SaveSealedRequest,
+    ) -> Result<(), Fault> {
+        self.publish(project, records).await.map_err(|error| {
+            let status = error.into_response().status();
+            tracing::warn!(%status, "api.hosted.project.unpublished");
+            Fault::Domain(DomainError::business_rule(
+                "The project could not be shared. Refresh and move it in the Milestones app.",
+                "SHARING_UNAVAILABLE",
+            ))
+        })
+    }
+
     async fn send(&self, call: Call) -> Option<Reply> {
         let response = match self.route(call).await {
             Ok(response) => response,
@@ -312,6 +330,17 @@ impl Transport {
                     "publicKey": public(row.public_key),
                     "sealed": row.sealed.as_str(), "trust": row.trust.as_str(),
                 })))
+            }
+            ("GET", path) if path.starts_with("/api/auth/sharing/people/") => {
+                let id = Uuid::try_parse(path.trim_start_matches("/api/auth/sharing/people/"))
+                    .map_err(|_| AuthError::not_found("Person"))?;
+                self.project_access(owner).await?;
+                let key = vault
+                    .open_for_job(owner.into(), "milestones.mcp.move", async |job| {
+                        sharing.for_job(job).person(id.into()).await
+                    })
+                    .await?;
+                Ok(data(public(key)))
             }
             ("GET", "/api/auth/sharing/groups") => {
                 let items: Vec<_> = sharing.groups(user).await?.into_iter().map(|place| {
