@@ -386,7 +386,7 @@ async fn exceeding_the_attachment_limit_reports_why_without_retrying(
         .back_up(&FULL, None)
         .await
         .expect_err("attachment limit");
-    assert_eq!(failure.code(), "PAYLOAD_TOO_LARGE");
+    assert_eq!(failure.code(), "BACKUP_ATTACHMENT_LIMIT");
     let bytes = owner
         .back_up(
             &BackupChoice {

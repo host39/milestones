@@ -86,9 +86,11 @@ fn export_size(
         ));
     }
     if attachments > MAX_BACKUP_ATTACHMENTS {
-        return Err(limit(
-            "This backup includes more than 256 attachments. Export without attachments or select fewer projects.",
-        ));
+        return Err(Fault::Refused(Reply::error(
+            413,
+            "This backup includes more than 256 attachments. Export without attachments or select fewer projects.".to_owned(),
+            "BACKUP_ATTACHMENT_LIMIT",
+        )));
     }
     let size = sizes.fold(0, u64::saturating_add);
     if size > MAX_BYTES {
@@ -483,9 +485,9 @@ mod tests {
     #[test]
     fn export_checks_selected_rows_and_file_counts_before_reading_the_files() {
         assert_eq!(export_size(100_000, 256, repeat_n(1, 256)).unwrap(), 256);
-        for (rows, files, hint) in [
-            (100_001, 0, "100,000 records"),
-            (257, 257, "256 attachments"),
+        for (rows, files, code, hint) in [
+            (100_001, 0, "PAYLOAD_TOO_LARGE", "100,000 records"),
+            (257, 257, "BACKUP_ATTACHMENT_LIMIT", "256 attachments"),
         ] {
             let sizes =
                 (0..files).map(|_| -> u64 { panic!("over-limit selection read file sizes") });
@@ -493,6 +495,7 @@ mod tests {
                 panic!("expected an actionable limit error");
             };
             assert_eq!(reply.status, 413);
+            assert_eq!(reply.code(), Some(code));
             assert!(String::from_utf8(reply.body).unwrap().contains(hint));
         }
         let missing = export_size(1, 1, std::iter::empty()).unwrap_err();

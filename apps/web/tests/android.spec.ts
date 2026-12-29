@@ -1082,7 +1082,7 @@ test("Android shows recovery guidance and the missing file after a server restor
   await bridge(page, (name) => {
     switch (name) {
       case "plugin:reader|restore":
-        return { ...account, encryption: { state: "unlocked", stay: true } };
+        return { ...account, encryption: { ...defaultVault, stay: true } };
       case "plugin:reader|problems":
         return {
           items: [
@@ -3576,27 +3576,27 @@ test.describe("Android backups", () => {
   });
 
   test("reports an invalid download as a save failure", async ({ page }) => {
-    await open(page, "Download", (name) => (name === "start" ? job : { code: "INVALID_BACKUP" }));
-    await page.getByText("Prepare Backup").tap();
+    await open(page, "Download", () => ({ code: "INVALID_BACKUP" }));
+    await page.getByRole("button", { name: "Next" }).tap();
+    await page.getByLabel("Encrypt Download").uncheck();
     await page.getByText("Download ZIP").tap();
-    await expect(page.getByRole("alert")).toHaveText(
+    const error = page.getByRole("alert").filter({ hasText: "The backup download was invalid" });
+    await expect(error).toHaveText(
       "The backup download was invalid or incomplete. Try saving to a new file."
     );
     await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
 
-  test("explains the attachment limit when preparation fails", async ({ page }) => {
-    await open(page, "Download", () => ({
-      ...job,
-      status: "failed",
-      sizeBytes: null,
-      failureReason: "files",
-    }));
-    await page.getByText("Prepare Backup").tap();
-    await expect(page.getByRole("alert")).toHaveText(
+  test("explains the attachment limit when the device cannot save the backup", async ({ page }) => {
+    await open(page, "Download", () => ({ code: "BACKUP_ATTACHMENT_LIMIT" }));
+    await page.getByRole("button", { name: "Next" }).tap();
+    await page.getByLabel("Encrypt Download").uncheck();
+    await page.getByText("Download ZIP").tap();
+    const error = page.getByRole("alert").filter({ hasText: "more than 256 attachments" });
+    await expect(error).toHaveText(
       "This backup includes more than 256 attachments. Export without attachments or select fewer projects."
     );
-    await expect(page.getByText("Download ZIP")).toHaveCount(0);
+    await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
 
   test("keeps encryption selected but clears passwords after the picker is cancelled", async ({
