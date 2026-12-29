@@ -51,9 +51,7 @@ final class Memory {
     /** The person confirmed that this device may follow the account after a start-over. */
     synchronized void forget(String place) throws IOException {
         File file = file(place);
-        if (file.exists()) {
-            if (!file.delete()) throw new IOException();
-            syncDirectory.sync(directory);
-        }
+        if (file.exists() && !file.delete()) throw new IOException();
+        if (directory.exists()) syncDirectory.sync(directory);
     }
 }
