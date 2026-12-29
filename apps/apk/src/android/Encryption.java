@@ -30,7 +30,7 @@ final class Encryption {
 
     private static void syncDirectory(File directory) throws IOException {
         try {
-            FileDescriptor fd = Os.open(directory.getPath(), OsConstants.O_RDONLY | OsConstants.O_DIRECTORY, 0);
+            FileDescriptor fd = Os.open(directory.getPath(), OsConstants.O_RDONLY, 0);
             try {
                 Os.fsync(fd);
             } finally {
