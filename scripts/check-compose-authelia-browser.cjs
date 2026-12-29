@@ -1,11 +1,12 @@
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { chromium } = require("playwright-core");
+const { verifyMcp } = require("./check-compose-mcp.cjs");
 
-const [executablePath, port, forwardAccount, cookieJar] = process.argv.slice(2);
+const [executablePath, port, forwardAccount, cookieJar, caFile] = process.argv.slice(2);
 const origin = new URL(process.env.WEB_ORIGIN);
 const issuer = new URL(process.env.AUTHELIA_ORIGIN);
-assert(executablePath && /^\d+$/.test(port) && forwardAccount && cookieJar);
+assert(executablePath && /^\d+$/.test(port) && forwardAccount && cookieJar && caFile);
 
 function providerCookies() {
   const cookies = [];
@@ -74,6 +75,8 @@ async function verify() {
       ),
       "Milestones set a Secure, HttpOnly cookie"
     );
+
+    await verifyMcp(page, origin, port, readFileSync(caFile));
 
     const result = await page.evaluate(async () => {
       const me = await fetch("/web/api/auth/me");

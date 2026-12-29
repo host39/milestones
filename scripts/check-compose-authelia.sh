@@ -9,6 +9,7 @@ project="milestones-authelia-smoke-$(basename "$fixture" | tr '[:upper:].' '[:lo
 image=${MILESTONES_SMOKE_API_IMAGE:-milestones-api:self-host}
 export MILESTONES_SMOKE_API_IMAGE=$image
 export AUTH_METHODS=password,oidc,forward
+export AUTH_ACCESS_TOKENS=true
 POSTGRES_ADMIN_PASSWORD=$(openssl rand -hex 32)
 export POSTGRES_ADMIN_PASSWORD
 export WEB_ORIGIN=https://milestones.example.test
@@ -210,7 +211,11 @@ certutil -A -d "sql:$browser_home/.pki/nssdb" -n 'Milestones fixture CA' \
   -t 'C,,' -i "$fixture/root.crt"
 npm install --prefix "$fixture/browser-client" --no-audit --no-fund --no-package-lock --ignore-scripts \
   playwright-core@1.66.1
+mkdir "$fixture/mcp-client"
+cp scripts/fixtures/mcp-sdk/package{,-lock}.json "$fixture/mcp-client/"
+npm ci --prefix "$fixture/mcp-client" --no-audit --no-fund --ignore-scripts
 browser=$(command -v google-chrome || command -v chromium)
 provider_sign_in fixture-member "$fixture/browser-cookies"
-HOME="$browser_home" NODE_PATH="$fixture/browser-client/node_modules" \
-  node scripts/check-compose-authelia-browser.cjs "$browser" "${port##*:}" "$owner" "$fixture/browser-cookies"
+HOME="$browser_home" NODE_PATH="$fixture/browser-client/node_modules:$fixture/mcp-client/node_modules" \
+  node scripts/check-compose-authelia-browser.cjs "$browser" "${port##*:}" "$owner" \
+    "$fixture/browser-cookies" "$fixture/root.crt"
