@@ -1,4 +1,4 @@
-//! Create only a fresh project group. No planning records refer to it until commit.
+//! Publish a fresh project group and its sealed records together.
 
 use std::sync::Arc;
 
@@ -6,10 +6,10 @@ use milestones_client::HostedProject;
 use milestones_contracts::sealed::SaveSealedRequest;
 use milestones_core::domains::mcp::McpGrant;
 use milestones_core::domains::sealed::{SealedService, SpaceScope};
-use milestones_core::{DomainResult, Role};
+use milestones_core::{DomainError, DomainResult, Role};
 use milestones_database::repositories::with_mcp_write;
 use milestones_middleware::{HttpError, TokenCaller};
-use rsauth::{AuthError, GroupInput};
+use rsauth::{AuthError, ChangesInput, GroupChangeInput, Refusal};
 use uuid::Uuid;
 
 use crate::hosted::{Transport, Write, write_required};
@@ -66,86 +66,110 @@ impl Transport {
             .into_iter()
             .map(sealed::change)
             .collect::<DomainResult<Vec<_>>>()?;
-        let spaces =
-            SealedService::check_spaces(owner, &changes, vec![plan.account, plan.project])?;
-        // Key mutations take the exclusive side of this gate. The reservation and
-        // publication transactions never hold a shared-pool connection across RSAuth.
+        SealedService::check_spaces(owner, &changes, vec![plan.account, plan.project])?;
         let ids = [owner, group, plan.goal.id]
             .into_iter()
             .chain(keys.iter().map(|(id, _)| *id));
         let guard = encryption.gate.lock(ids, false).await?;
-        with_mcp_write(
-            owner,
-            caller.token_id,
-            Arc::clone(&consent),
-            encryption.records.reserve_project_group(&plan),
-        )
-        .await?;
-        let result: Result<(), HttpError> = async {
+        let result = async {
             self.write.recheck(owner, &self.state.mcp).await?;
             self.auth
                 .vault()
                 .open_for_job(owner.into(), "milestones.mcp.move", async |job| {
                     let sharing = self.auth.sharing().for_job(job);
-                    let current = sharing.group(plan.goal.id.into(), Some(epoch)).await?.group;
-                    if current.epoch != epoch
-                        || current.members.len() != keys.len() + 1
+                    let goal = plan.goal.id.into();
+                    let project = group.into();
+                    let current = sharing.group(goal, Some(epoch)).await?;
+                    if current.members.len() != keys.len() + 1
                         || !current
-                            .member(owner.into())
-                            .is_some_and(|seat| seat.manager && seat.accepted)
+                            .members
+                            .iter()
+                            .any(|seat| seat.account == owner.into() && seat.accepted)
                     {
-                        return Err(AuthError::SharingConflict);
+                        return Err(AuthError::SharingConflict.into());
                     }
                     for (id, key) in &keys {
                         if !current
-                            .member((*id).into())
-                            .is_some_and(|seat| seat.accepted && !seat.manager)
+                            .members
+                            .iter()
+                            .any(|seat| seat.account == (*id).into() && seat.accepted)
                         {
-                            return Err(AuthError::SharingConflict);
+                            return Err(AuthError::SharingConflict.into());
                         }
                         let now = sharing.person((*id).into()).await?;
                         if key.scheme != now.scheme
                             || key.encryption != now.encryption.as_str()
                             || key.signing != now.signing.as_str()
                         {
-                            return Err(AuthError::SharingConflict);
+                            return Err(AuthError::SharingConflict.into());
                         }
                     }
-                    let grants = change
+                    if changes.iter().any(|row| {
+                        row.space == owner && row.content.kid != job.key().kid().as_str()
+                    }) {
+                        return Err(crate::sealed::refused(Refusal::OtherKey));
+                    }
+
+                    let mut edit = GroupChangeInput::new(group.to_string(), true);
+                    edit.headers = vec![(change.header, change.signature)];
+                    edit.grants = change
                         .grants
                         .into_iter()
                         .map(|grant| (grant.account, grant.sealed))
                         .collect();
-                    let input =
-                        GroupInput::new(change.header, change.signature, change.proof, grants);
-                    let created = sharing.create(input).await?.group;
-                    if created.id.as_uuid() != group
-                        || created.kid.as_str() != plan.kid
-                        || created.epoch != 1
-                    {
-                        return Err(AuthError::SharingConflict);
-                    }
-                    Ok(())
+                    let input = ChangesInput::new(change.proof, vec![edit], Vec::new());
+                    with_mcp_write(owner, caller.token_id, consent, async {
+                        let mut tx = encryption.records.begin_project_publication(owner).await?;
+                        let publish: Result<(), HttpError> = async {
+                            let mut sharing = self.auth.sharing_on(&mut tx);
+                            sharing.change_groups_for(job, &input).await?;
+                            sharing.lock(&[goal, project]).await?;
+                            let places =
+                                sharing.memberships(owner.into(), &[goal, project]).await?;
+                            if !places.iter().any(|place| {
+                                place.group == goal && place.manager && place.epoch == epoch
+                            }) || !places.iter().any(|place| {
+                                place.group == project
+                                    && place.manager
+                                    && place.epoch == 1
+                                    && place.kid.as_str() == plan.kid
+                            }) {
+                                return Err(AuthError::SharingConflict.into());
+                            }
+                            for (id, _) in &keys {
+                                let accepted = sharing.memberships((*id).into(), &[goal]).await?;
+                                if !accepted
+                                    .iter()
+                                    .any(|place| place.group == goal && !place.manager)
+                                {
+                                    return Err(AuthError::SharingConflict.into());
+                                }
+                            }
+                            encryption
+                                .records
+                                .publish_project(&mut tx, &plan, &changes)
+                                .await?;
+                            Ok(())
+                        }
+                        .await;
+                        if let Err(error) = publish {
+                            if tx.rollback().await.is_err() {
+                                tracing::warn!("api.hosted.project.rollback.failed");
+                            }
+                            return Err(error);
+                        }
+                        tx.commit().await.map_err(|error| {
+                            DomainError::internal("api.hosted.project.commit.failed", error)
+                        })?;
+                        Ok(())
+                    })
+                    .await
                 })
-                .await?;
-            encryption.require_manager(owner, group).await?;
-            encryption.admit(owner, &spaces, &changes).await?;
-            self.write.recheck(owner, &self.state.mcp).await?;
-            with_mcp_write(
-                owner,
-                caller.token_id,
-                consent,
-                encryption.records.publish_project(&plan, &changes),
-            )
-            .await?;
-            Ok(())
+                .await
         }
         .await;
-        if result.is_err()
-            && (guard.release().await.is_err()
-                || encryption.discard_unpublished(group).await.is_err())
-        {
-            tracing::warn!("api.hosted.project.cleanup_pending");
+        if guard.release().await.is_err() {
+            tracing::warn!("api.encryption.write-lock.release.failed");
         }
         result
     }

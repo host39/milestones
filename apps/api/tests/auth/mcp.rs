@@ -16,7 +16,7 @@ use milestones_database::repositories::PgMcpRepository;
 use milestones_database::{DbPool, operations::migrate};
 use rsauth::opaque::generate_setup;
 use rsauth::ports::{RandomTokens, TokenIssuer};
-use rsauth::{AuthConfig, EncryptionConfig, RsAuth, Signups};
+use rsauth::{AuthConfig, EncryptionConfig, GroupId, Principal, RsAuth, Signups, Since};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -26,6 +26,16 @@ use crate::resources::Client;
 use crate::sealed::storage;
 use crate::{Reply, config, data, read, register, request, send, unauthorized};
 use milestones_client::{BackupChoice, Engine};
+
+async fn group_ids(auth: &RsAuth, principal: &Principal) -> Vec<GroupId> {
+    let page = auth
+        .sharing()
+        .page(principal, Since::default())
+        .await
+        .unwrap();
+    assert!(!page.more);
+    page.groups.into_iter().map(|group| group.id).collect()
+}
 
 pub(crate) fn app_with_storage(
     pool: DbPool,
@@ -1030,10 +1040,9 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
 
     let mut move_project = move_project;
     move_project["confirmSharing"] = json!(true);
-    // Abort the app transaction at COMMIT, after the provider has created the
-    // fresh group. Neither the move nor a grant may survive this failure.
+    // Fail at COMMIT, after both stores have written their changes.
     let principal = auth.service().verify(owner.token).await.unwrap();
-    let groups = auth.sharing().groups(&principal).await.unwrap();
+    let groups = group_ids(&auth, &principal).await;
     sqlx::raw_sql(
         "CREATE FUNCTION refuse_publication() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN RAISE EXCEPTION 'fixture refused publication'; END $$;
@@ -1060,12 +1069,7 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
         member.get(&private_path).await.status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(auth.sharing().groups(&principal).await.unwrap(), groups);
-    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM pending_project_groups")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(pending, 0);
+    assert_eq!(group_ids(&auth, &principal).await, groups);
     let unchanged = call(&app, &token, "get_project", json!({"projectId":private}))
         .await
         .unwrap();
@@ -1075,9 +1079,22 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
         .execute(&pool)
         .await
         .unwrap();
-    let moved = call(&app, &token, "update_project", move_project)
+    // Pause after the provider writes and before the application writes.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT owner_id FROM sealed_accounts WHERE owner_id=$1 FOR UPDATE")
+        .bind(principal.user_id.as_uuid())
+        .fetch_one(&mut *lock)
         .await
         .unwrap();
+    let moved = call(&app, &token, "update_project", move_project);
+    tokio::pin!(moved);
+    tokio::select! {
+        () = authorization::blocked(&mut lock) => {}
+        _ = &mut moved => panic!("move finished before locking the application account"),
+    }
+    assert_eq!(group_ids(&auth, &principal).await, groups);
+    lock.commit().await.unwrap();
+    let moved = moved.await.unwrap();
     assert_eq!(moved["goalId"], goal);
     // No sync by the owner between the hosted move and the recipient opening it.
     let shared = member.get(&private_path).await;

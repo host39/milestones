@@ -4,7 +4,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use rsauth::ports::{KeyBoxes, Kid as ServerKid, VaultBoxes};
-use rsauth::vault::{Caller, Group, GroupState, RecoveryKey, Seat, SignedHeader};
+use rsauth::vault::{Group, Person, RecoveryKey, Seat, SignedHeader};
 use rsauth::{AccountKey, UserId};
 use serde_json::Value;
 
@@ -187,19 +187,38 @@ fn shared_group_rejects_an_extra_active_member_without_a_signed_seat() {
     )
     .expect("group");
     let mut group = GroupState {
+        id: id.to_string(),
+        own: None,
         headers: vec![SignedHeader {
             header: signed.header,
             signature: signed.signature,
         }],
-        grant: signed.grants[0].sealed.clone(),
-        members: vec![account.to_string()],
+        grant: Some(signed.grants[0].sealed.clone()),
+        slot: None,
+        accepted: true,
+        members: vec![Person {
+            account: account.to_string(),
+            accepted: true,
+            open: true,
+            signing: circle.identity.public().signing,
+        }],
         past: Vec::new(),
-        open_to_server: Vec::new(),
     };
     let server = TestServer::new(json!(group));
     assert!(run(circle.open_group(&Api(&server), id, account, Access::Server)).is_ok());
 
-    group.members.push(extra.to_string());
+    let mut wrong_id = group.clone();
+    wrong_id.id = extra.to_string();
+    let server = TestServer::new(json!(wrong_id));
+    assert!(matches!(
+        run(circle.open_group(&Api(&server), id, account, Access::Server)),
+        Err(Fault::Vault(VaultError::Seal))
+    ));
+
+    group.members.push(Person {
+        account: extra.to_string(),
+        ..group.members[0].clone()
+    });
     let server = TestServer::new(json!(group));
     assert!(matches!(
         run(circle.open_group(&Api(&server), id, account, Access::Server)),

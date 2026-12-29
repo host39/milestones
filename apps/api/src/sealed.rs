@@ -160,35 +160,9 @@ impl Encryption {
         Err(DomainError::not_found("Group", group.to_string()).into())
     }
 
-    /// Reconcile a failed or interrupted group creation. A committed publication
-    /// consumes the marker, even when the caller never received its response.
-    pub(crate) async fn discard_unpublished(
-        &self,
-        group: Uuid,
-    ) -> Result<(), milestones_core::BoxError> {
-        let _guard = match self.gate.lock([group], true).await {
-            Err(error) if error.code() == "ENCRYPTION_BUSY" => return Ok(()),
-            result => result?,
-        };
-        let Some((owner, kid)) = self.records.unpublished_group(group).await? else {
-            return Ok(());
-        };
-        let sharing = &self.keys.sharing;
-        if let Some(place) = sharing.membership(group.into(), owner.into()).await? {
-            if !place.manager || !place.accepted || place.kid.as_str() != kid || place.epoch != 1 {
-                return Err("pending project group changed".into());
-            }
-            sharing.remove(group.into()).await?;
-        }
-        self.records
-            .forget_pending_group(group, owner, &kid)
-            .await?;
-        Ok(())
-    }
-
     pub async fn remove_group(&self, group: Uuid) -> Result<(), HttpError> {
         let _guard = self.gate.lock([group], true).await?;
-        self.keys.sharing.remove(group.into()).await?;
+        self.keys.sharing.remove(&[group.into()]).await?;
         Ok(())
     }
 }
@@ -244,7 +218,8 @@ fn provider_write(path: &str, method: &Method) -> Option<Option<Uuid>> {
         return group.split('/').next()?.parse().ok().map(Some);
     }
     match path {
-        "sharing"
+        "sharing/changes"
+        | "sharing"
         | "vault"
         | "vault/rotate"
         | "vault/server"

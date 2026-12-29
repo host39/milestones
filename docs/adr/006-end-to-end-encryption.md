@@ -20,6 +20,12 @@ Each device records RSAuth vault memory for the server and the sign-in name. `st
 
 Sharing uses dedicated group keys. Roles in the database limit access and signed membership controls which devices can open the records. Devices retain their reviewed trust and sharing history. Removing access excludes the former member from subsequent group keys. Recovery does not automatically republish earlier shared work.
 
+### Sharing Scope
+
+A goal share covers its projects, tasks and subtasks. A project share covers its tasks and subtasks. A task share covers that task and its subtasks. Direct grants add to inherited grants. When a project moves, its inherited audience follows the destination and its direct grants stay with the project. Creating or copying into a shared parent inherits that parent's audience without another prompt.
+
+The hosted move of a private project into a shared goal commits the new RSAuth group and its sealed records in one PostgreSQL transaction. Direct task shares, changes to an already-shared project's inherited audience, and hosted creation and copying into a shared goal remain part of the rollout.
+
 ### A Server That Lies
 
 These expectations apply to changes that devices can verify. The server can withhold data or refuse service. A device can compare a restored or incomplete history only with evidence it has retained. A server with the account's server-held key can read that account's data as allowed by its access setting.
