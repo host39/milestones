@@ -17,8 +17,8 @@ pub struct TableDoc {
     pub omitted_columns: &'static [OmittedColumn],
 }
 
-pub const SCHEMA_OVERVIEW: &str =
-    "Planning content is encrypted. The reporting role can inspect background job schedules.";
+pub const SCHEMA_OVERVIEW: &str = "Planning content is encrypted. The reporting role can inspect \
+    background job schedules. Hosted sharing reservations are private.";
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[TableDoc {
     name: "scheduled_jobs",
