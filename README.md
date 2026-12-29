@@ -148,7 +148,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 
 - [Security policy and supported versions](./SECURITY.md) and [threat model](./docs/security/threat-model.md)
 
-- [Product idea](./docs/product/idea.md), [requirements](./docs/product/requirements.md), [coverage](./docs/product/coverage.md), and [delivery plan](./docs/delivery-plan.md)
+- [Product idea](./docs/IDEA.md), [architecture](./docs/ARCHITECTURE.md), [requirements](./docs/product/requirements.md), [coverage](./docs/product/coverage.md), and [delivery plan](./docs/delivery-plan.md)
 
 - [Planning data model and Taskies mapping](./docs/product/data-model.md)
 
@@ -166,7 +166,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 - **Deployment**: [homelab Docker Compose with PostgreSQL](./docs/deployment-container.md)
 - **Claude Code**: [CLAUDE.md](./CLAUDE.md)
   - **Rules** (auto-applied by path): `.claude/rules/*.md`
-  - **Skills**: [Project skills](.claude/skills/) and the [shared development guide](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md)
+  - **Skills**: [Project skills](.claude/skills/) and the [shared development guide](.claude/DEVELOPMENT.md)
   - **Hooks**: `.claude/hooks/`, wired in `.claude/settings.json`
 
 ---

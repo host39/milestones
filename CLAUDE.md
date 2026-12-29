@@ -2,9 +2,11 @@
 
 Milestones is a self-hosted tool for long-term planning (goals, projects, tasks and subtasks): an axum API and one Rsbuild/React workspace for the browser and the Tauri 2 desktop and Android shells.
 
-Before starting a substantial task, check the current [DotMCP development working agreement](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md) and its linked rules and skills on the default branch. Follow the guidance relevant to the task alongside the user’s latest instructions and this repository’s instructions. If DotMCP is unavailable, use the owner’s reviewed brief and local guidance, and report the access limitation.
+The product is described in [docs/IDEA.md](./docs/IDEA.md) and the design in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md); keep both true.
 
-Start with the [DotMCP development working agreement](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md). Follow its links for the current task, including planning, review and shipping. This file maps those steps to the workspace. When private DotMCP access is unavailable, use the owner's reviewed brief and the repository's own instructions.
+Before starting a substantial task, read the [development working agreement](.claude/DEVELOPMENT.md) and follow the guidance relevant to the task alongside the user's latest instructions and this repository's instructions.
+
+Start with the [development working agreement](.claude/DEVELOPMENT.md). Follow its links for the current task, including planning, review and shipping. This file maps those steps to the workspace.
 
 ## Workspace
 
@@ -26,7 +28,7 @@ The [package map](README.md#package-map) describes the checkout. Read applicable
 
 ## Local Checks
 
-Select checks using [DotMCP's verification guidance](https://github.com/atb00ker/dotmcp/blob/main/development/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root. `make tools` installs what `make wasm` needs once.
+Select checks using [verification guidance](.claude/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root. `make tools` installs what `make wasm` needs once.
 
 | Change | Commands |
 | --- | --- |
@@ -38,14 +40,14 @@ Select checks using [DotMCP's verification guidance](https://github.com/atb00ker
 | Tauri apps | `make native-check` (needs WebKitGTK); `make desktop`, `make dmg`, `make exe` and `make apk` build the packages |
 | Integrated workspace or dependency changes | `make check` formats files, runs lint, type checks, tests and boundaries. CI regenerates TypeScript bindings to check for drift. After a dependency change, `make audit` checks advisories, licenses and sources against [`deny.toml`](deny.toml); the Security workflow runs it too. |
 
-Use `make help` to discover optional targets in this checkout. The Tauri shells use a separate Cargo workspace with platform-specific prerequisites. Consult [platform scope](https://github.com/atb00ker/dotmcp/blob/main/development/rules/PLATFORMS.md) before starting platform work.
+Use `make help` to discover optional targets in this checkout. The Tauri shells use a separate Cargo workspace with platform-specific prerequisites. Consult [platform scope](.claude/skills/ship-change/PLATFORMS.md) before starting platform work.
 
 After a Biome upgrade, run `pnpm biome migrate --write` if fields are deprecated. Keep the local schema path in `biome.json`.
 
 ## Local Safeguards
 
 - [Claude permissions](.claude/settings.json) govern local commands. `make setup`, `make dev` and `make dev-api` start infrastructure. Setup also migrates and seeds. Starting the server can apply migrations. Keep configured database changes and resets under developer control. `make clean` deletes the database volume.
-- Husky runs [staged checks](.husky/pre-commit) and the [push guard](.husky/pre-push). Refresh the cached default after a branch change with `git remote set-head origin --auto`. The [local deletion helper](scripts/delete-merged-branch) requires verified ancestry. Follow [DotMCP shipping](https://github.com/atb00ker/dotmcp/blob/main/development/skills/ship-change/SKILL.md) for rebased changes.
+- Husky runs [staged checks](.husky/pre-commit) and the [push guard](.husky/pre-push). Refresh the cached default after a branch change with `git remote set-head origin --auto`. The [local deletion helper](scripts/delete-merged-branch) requires verified ancestry. Follow [shipping](.claude/skills/ship-change/SKILL.md) for rebased changes.
 
 ## Project Rules
 
@@ -58,5 +60,5 @@ After a Biome upgrade, run `pnpm biome migrate --write` if fields are deprecated
 - `apps/` holds only runnable apps, one folder per platform; shared code lives in `packages/`, and packages never depend on apps (`pnpm boundaries`). Tauri shells keep their files at the folder root: no `src-tauri`.
 - Log with `tracing` macros and dotted keys; no `println!` / `eprintln!` / `dbg!` (Clippy denies them) and no `console.*` outside `apps/web/src/logging.ts` (Biome denies it).
 - TypeScript uses alias imports only (no `./` or `../`); Rust uses `crate::` paths (no `super::` outside test modules).
-- Follow [DotMCP compatibility](https://github.com/atb00ker/dotmcp/blob/main/development/rules/COMPATIBILITY.md) and the [local migration rule](.claude/rules/migrations.md).
+- Follow [compatibility](.claude/skills/code-quality/COMPATIBILITY.md) and the [local migration rule](.claude/rules/migrations.md).
 - Dev uses `apps/api/.env.local` (API port **3000**); the web dev server runs on **4000**.

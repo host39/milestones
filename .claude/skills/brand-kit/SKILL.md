@@ -5,7 +5,7 @@ description: Map approved brand assets to the local docs/brand layout and README
 
 # Brand Assets
 
-Use the [DotMCP brand workflow](https://github.com/atb00ker/dotmcp/blob/main/development/skills/brand-kit-workflow/SKILL.md) for concept selection, project-specific conventions and handoff. Apply the following file layout when a kit is requested.
+Use the [DotMCP brand workflow](../brand-kit-workflow/SKILL.md) for concept selection, project-specific conventions and handoff. Apply the following file layout when a kit is requested.
 
 ## Asset Locations
 
