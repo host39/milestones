@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::*;
+use crate::resources::raw_sessions_with_auth;
 
 const TASK: &str = "Dig";
 
@@ -45,6 +46,107 @@ impl Forger<'_> {
         let reply = self.device.save(change).await;
         (reply.status, reply.body)
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_record_write_waits_for_a_provider_departure(pool: DbPool) {
+    let (router, user, root, auth) = raw_sessions_with_auth(pool.clone()).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let id = create(&owner, PROJECTS, json!({"title":"Beds"})).await;
+    let mut device = Device::new(&router, &root).await;
+    let project = format!("{PROJECTS}/{id}");
+    let (space, group) = join(&owner, &user, &project, &mut device, "editor").await;
+    let editor = Forger {
+        device,
+        space,
+        group,
+    };
+    let (version, progress) = editor.record("progress", &id).await;
+    let private = &editor.device.account;
+    let private_id = Uuid::now_v7().to_string();
+    let private_sealed = seal(
+        &editor.device.keys,
+        private,
+        "project",
+        &private_id,
+        1,
+        &json!({}),
+    );
+    let shared_sealed = seal(
+        editor.group.keys(),
+        &editor.space,
+        "progress",
+        &id,
+        version + 1,
+        &progress,
+    );
+    let changes = json!([
+        {"spaceId":private,"kind":"project","id":private_id,"version":1,
+            "content":private_sealed,"removed":false,"fileId":null},
+        {"spaceId":editor.space,"kind":"progress","id":id,"version":version + 1,
+            "content":shared_sealed,"removed":false,"fileId":null}
+    ]);
+    let principal = auth
+        .service()
+        .verify(data(&root, "token"))
+        .await
+        .expect("editor");
+    let mut leaving = pool.begin().await.expect("provider transaction");
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *leaving)
+        .await
+        .expect("provider connection");
+    auth.sharing_on(&mut leaving)
+        .leave(
+            &principal,
+            editor.space.parse::<Uuid>().expect("group ID").into(),
+        )
+        .await
+        .expect("leave without committing");
+
+    let blocked = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity
+                 WHERE datname=current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(blocker)
+            .fetch_one(&pool)
+            .await
+            .expect("look for the waiting write");
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let mut change = std::pin::pin!(editor.device.save(changes));
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::select! {
+            response = &mut change => {
+                leaving.commit().await.expect("commit departure");
+                response
+            }
+            () = blocked => {
+                leaving.commit().await.expect("commit departure");
+                change.await
+            }
+        }
+    })
+    .await
+    .expect("the write finishes after departure");
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert_eq!(reply.body["code"], "ENCRYPTION_KEY_REPLACED");
+    assert_eq!(editor.record("progress", &id).await.0, version);
+    assert!(
+        editor
+            .device
+            .records(private)
+            .await
+            .iter()
+            .all(|row| row["id"] != private_id)
+    );
 }
 
 #[sqlx::test(migrations = false)]

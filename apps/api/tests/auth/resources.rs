@@ -165,14 +165,15 @@ pub async fn hidden(client: &Client<'_>, path: &str) {
 }
 
 pub async fn sessions(pool: DbPool) -> (Router, Value, Value) {
-    sessions_for(pool, None, crate::config(), Fixture::Device).await
+    sessions_with_storage(pool, None).await
 }
 
 pub async fn sessions_with_storage(
     pool: DbPool,
     files: Option<(Arc<LocalAttachments>, u64)>,
 ) -> (Router, Value, Value) {
-    sessions_for(pool, files, crate::config(), Fixture::Device).await
+    let (router, user, root, _) = sessions_for(pool, files, crate::config(), Fixture::Device).await;
+    (router, user, root)
 }
 
 pub async fn raw_sessions(pool: DbPool) -> (Router, Value, Value) {
@@ -191,7 +192,12 @@ pub async fn raw_sessions_with_config(
     files: Option<(Arc<LocalAttachments>, u64)>,
     app_config: milestones_api::AppConfig,
 ) -> (Router, Value, Value) {
-    sessions_for(pool, files, app_config, Fixture::Server).await
+    let (router, user, root, _) = sessions_for(pool, files, app_config, Fixture::Server).await;
+    (router, user, root)
+}
+
+pub async fn raw_sessions_with_auth(pool: DbPool) -> (Router, Value, Value, RsAuth) {
+    sessions_for(pool, None, crate::config(), Fixture::Server).await
 }
 
 enum Fixture {
@@ -204,7 +210,7 @@ async fn sessions_for(
     files: Option<(Arc<LocalAttachments>, u64)>,
     app_config: milestones_api::AppConfig,
     fixture: Fixture,
-) -> (Router, Value, Value) {
+) -> (Router, Value, Value, RsAuth) {
     let setup = RandomTokens.issue().0;
     let config = AuthConfig::builder()
         .public_url(crate::SERVER)
@@ -232,5 +238,5 @@ async fn sessions_for(
     };
     let root = register(&router, "root", Some(setup.expose())).await;
     let user = register(&router, "gardener", None).await;
-    (router, user, root)
+    (router, user, root, auth)
 }

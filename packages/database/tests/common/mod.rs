@@ -53,9 +53,9 @@ pub async fn invite(auth: &RsAuth, actor: &Principal, name: &str) -> Result<User
     Ok(auth.admin().invite(actor, invitee).await?.user.id)
 }
 
-pub async fn owners(pool: &PgPool) -> Result<(Uuid, Uuid), BoxError> {
+pub async fn owners(pool: &PgPool) -> Result<(RsAuth, Uuid, Uuid), BoxError> {
     let (auth, actor) = administrator(pool).await?;
     let owner = invite(&auth, &actor, "owner").await?;
     let other = invite(&auth, &actor, "other").await?;
-    Ok((owner.as_uuid(), other.as_uuid()))
+    Ok((auth, owner.as_uuid(), other.as_uuid()))
 }

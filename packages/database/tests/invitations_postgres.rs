@@ -19,9 +19,9 @@ use crate::fixture_keys::sealer;
 async fn pending_handle_opens_only_for_its_invitation_and_is_erased_on_acceptance(
     pool: PgPool,
 ) -> TestResult {
-    let (owner, recipient) = owners(&pool).await?;
+    let (auth, owner, recipient) = owners(&pool).await?;
     vaults(&pool, owner, recipient).await?;
-    let records = PgSealedRepository::new(pool.clone(), sealer(), None, 1024);
+    let records = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 1024);
     let actor = ObservedAccount {
         id: owner,
         history: records.spaces(owner).await?[0].history,

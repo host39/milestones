@@ -44,10 +44,10 @@ fn change(space: Space, kind: RecordKind, id: Uuid, version: i64, removed: bool)
 async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
     pool: PgPool,
 ) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
     let changes = PgChangeRepository::new(pool.clone());
-    let records = PgSealedRepository::new(pool.clone(), sealer(), None, 1024);
+    let records = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 1024);
     let account = records.spaces(owner).await?[0];
     assert_eq!(changes.cursor(owner).await?, 0);
     let batch = KINDS.map(|kind| change(account, kind, Uuid::now_v7(), 1, false));
@@ -109,10 +109,10 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn parallel_device_writes_each_advance_the_owner_cursor_once(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
     let changes = PgChangeRepository::new(pool.clone());
-    let records = PgSealedRepository::new(pool, sealer(), None, 1024);
+    let records = PgSealedRepository::new(pool, auth, sealer(), None, 1024);
     let space = records.spaces(owner).await?[0];
     let first = [change(space, RecordKind::Goal, Uuid::now_v7(), 1, false)];
     let second = [change(space, RecordKind::Project, Uuid::now_v7(), 1, false)];
@@ -137,9 +137,9 @@ async fn parallel_device_writes_each_advance_the_owner_cursor_once(pool: PgPool)
 async fn displacing_the_last_reference_retires_only_the_file_used_by_that_write(
     pool: PgPool,
 ) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (auth, owner, other) = owners(&pool).await?;
     vaults(&pool, owner, other).await?;
-    let records = PgSealedRepository::new(pool.clone(), sealer(), None, 1024);
+    let records = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 1024);
     let account = records.spaces(owner).await?[0];
     let [old, replacement, staged] = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
     sqlx::query("INSERT INTO sealed_files (id,owner_id,byte_size) SELECT id,$1,8 FROM unnest($2::uuid[]) AS id")

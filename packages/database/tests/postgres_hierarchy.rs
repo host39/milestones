@@ -16,7 +16,8 @@ use crate::fixture::vaults;
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> TestResult {
-    let accounts = owners(&pool).await?;
+    let (_, owner, other) = owners(&pool).await?;
+    let accounts = (owner, other);
     fixture(&pool, accounts).await?;
     migrate::prepare(&pool, true).await?;
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_records")
@@ -89,7 +90,8 @@ async fn fixture(pool: &PgPool, (owner, other): (Uuid, Uuid)) -> sqlx::Result<()
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn ciphertext_requires_valid_metadata_and_existing_owners(pool: PgPool) -> TestResult {
-    fixture(&pool, owners(&pool).await?).await?;
+    let (_, owner, other) = owners(&pool).await?;
+    fixture(&pool, (owner, other)).await?;
     for sql in [
         "UPDATE sealed_records SET version=0",
         "UPDATE sealed_records SET seq=0",
@@ -116,7 +118,8 @@ async fn ciphertext_requires_valid_metadata_and_existing_owners(pool: PgPool) ->
 async fn tombstones_keep_ids_and_cannot_be_revived_by_a_different_owner(
     pool: PgPool,
 ) -> TestResult {
-    fixture(&pool, owners(&pool).await?).await?;
+    let (_, owner, other) = owners(&pool).await?;
+    fixture(&pool, (owner, other)).await?;
     sqlx::raw_sql(
         "UPDATE sealed_records SET removed=true;
          INSERT INTO sealed_records(space_id,id,seq,kind,version,kid,sealed,removed)
@@ -146,7 +149,7 @@ async fn tombstones_keep_ids_and_cannot_be_revived_by_a_different_owner(
 async fn starting_over_cascades_through_records_memberships_quotas_and_mcp(
     pool: PgPool,
 ) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+    let (_, owner, other) = owners(&pool).await?;
     fixture(&pool, (owner, other)).await?;
     let groups: Vec<Uuid> = sqlx::query_scalar(
         "INSERT INTO sealed_spaces(id,owner_id,kind,record_id)
