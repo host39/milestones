@@ -92,6 +92,7 @@ pub struct Line {
     identity: Rc<RefCell<String>>,
     /// What the device keeps for its next start.
     copies: Rc<RefCell<Copies>>,
+    refuse_cache_once: Rc<Cell<bool>>,
 }
 
 impl Line {
@@ -206,12 +207,16 @@ impl Server for Line {
         records
     }
 
-    async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) {
+    async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) -> bool {
+        if self.refuse_cache_once.replace(false) {
+            return false;
+        }
         let mut copies = self.copies.borrow_mut();
         let copy = copies.entry(self.cache_key(space)).or_default();
         for record in records {
             copy.insert((record.kind.clone(), record.id), record.clone());
         }
+        true
     }
 
     async fn drop_kept(&self, space: uuid::Uuid) {
@@ -247,6 +252,7 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         interrupt_invitation: Rc::default(),
         identity: Rc::default(),
         copies: Rc::default(),
+        refuse_cache_once: Rc::default(),
     }
 }
 

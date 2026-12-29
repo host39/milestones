@@ -47,7 +47,10 @@ function database() {
 }
 
 async function write(store: string, change: (store: IDBObjectStore) => void) {
-  const transaction = (await database()).transaction(store, "readwrite");
+  // A separate memory transaction can advance the saved cursor after a record write.
+  const options: IDBTransactionOptions | undefined =
+    store === records ? { durability: "strict" } : undefined;
+  const transaction = (await database()).transaction(store, "readwrite", options);
   return new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error);
@@ -88,6 +91,7 @@ export function recordCache(account: string) {
 
   return {
     bindCache(fingerprint: string) {
+      if (identity !== fingerprint) leases.clear();
       identity = fingerprint;
     },
     async kept(space: string) {
@@ -111,25 +115,30 @@ export function recordCache(account: string) {
       leases.set(space, session);
       return list;
     },
-    async keep(space: string, list: string) {
+    async keep(space: string, list: string): Promise<boolean> {
       const session = leases.get(space);
-      if (!session) return;
+      if (!session) return false;
+      const cacheIdentity = identity;
+      let saved = false;
       try {
         const page: { kind: string; id: string; seq: number }[] = JSON.parse(list);
         const last = page.at(-1);
-        if (!last) return;
+        if (!last) return false;
         const append = (store: IDBObjectStore, rows: IDBKeyRange) => {
           if (session.replace) store.delete(rows);
           for (const row of page) {
-            const key = [account, identity, space, row.kind, row.id];
+            const key = [account, cacheIdentity, space, row.kind, row.id];
             store.put({ seq: row.seq, record: JSON.stringify(row) } satisfies Row, key);
           }
           // A complete prefix through seq, including tombstones. Updates may skip positions.
           const count = store.count(rows);
           count.onsuccess = () => {
-            const complete = { identity, count: count.result, seq: last.seq };
+            const complete = { identity: cacheIdentity, count: count.result, seq: last.seq };
             const next: Marker = { lease: session.lease, complete };
-            store.put(next, [account, identity, space]);
+            const put = store.put(next, [account, cacheIdentity, space]);
+            put.onsuccess = () => {
+              saved = true;
+            };
           };
         };
         await access(space, (store, rows, marker) => {
@@ -138,14 +147,18 @@ export function recordCache(account: string) {
           const count = store.count(rows);
           count.onsuccess = () => {
             if (marker.complete?.count === count.result) append(store, rows);
-            else leases.delete(space);
           };
         });
-        session.replace = false;
+        if (saved && identity === cacheIdentity && leases.get(space) === session) {
+          session.replace = false;
+          return true;
+        }
       } catch {
-        // Never append beyond a failed page. The last committed prefix still works.
-        leases.delete(space);
+        // The transaction may abort even after its last request succeeded.
       }
+      // Never append beyond a failed page. The last committed prefix still works.
+      if (leases.get(space) === session) leases.delete(space);
+      return false;
     },
     async forgetReviewed(space: string, expected: string) {
       const session = leases.get(space);

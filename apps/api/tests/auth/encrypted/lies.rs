@@ -149,6 +149,40 @@ async fn a_sealed_read_must_reach_the_listed_position(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_declined_cache_page_cannot_hide_an_earlier_record_after_restart(pool: DbPool) {
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
+    let writing = line(&router, &user, false);
+    let reading = line(&router, &user, false);
+    let (writer, keys) = start(&writing, &user).await;
+    create(&writer, PROJECTS, json!({"title":"First"})).await;
+    let reader = Engine::open(reading.clone(), me(&user), keys.clone(), None)
+        .await
+        .expect("open before the cache failure");
+    let account = reader.account();
+    let kept = reading.kept(account).await;
+    assert!(!kept.is_empty());
+
+    create(&writer, PROJECTS, json!({"title":"Uncached"})).await;
+    reading.refuse_cache_once.set(true);
+    reader.sync().await.expect("read without writing the cache");
+    assert!(!reading.refuse_cache_once.get());
+    create(&writer, PROJECTS, json!({"title":"Last"})).await;
+    reader.sync().await.expect("read another page");
+    assert!(
+        reading.kept(account).await == kept,
+        "the saved prefix must stop before the gap"
+    );
+
+    let reopened = Engine::open(reading, me(&user), keys, Some(reader.seen().await))
+        .await
+        .expect("resume from the last saved page");
+    let mut visible = titles(&reopened, PROJECTS).await;
+    visible.sort();
+    assert_eq!(visible, ["First", "Last", "Uncached"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_invalid_invitee_key_leaves_other_work_and_removal_available(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));

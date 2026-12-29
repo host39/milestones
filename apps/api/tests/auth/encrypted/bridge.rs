@@ -27,8 +27,9 @@ impl Server for Phone {
         self.folder.kept(space)
     }
 
-    async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) {
+    async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) -> bool {
         self.folder.keep(space, records).expect("keeps");
+        true
     }
 
     async fn drop_kept(&self, space: uuid::Uuid) {
