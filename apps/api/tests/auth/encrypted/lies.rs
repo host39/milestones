@@ -107,6 +107,48 @@ pub fn claims(space: Uuid, project: Uuid) -> Lie {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_sealed_read_must_reach_the_listed_position(pool: DbPool) {
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
+    let writing = line(&router, &user, false);
+    let reading = line(&router, &user, false);
+    let (writer, keys) = start(&writing, &user).await;
+    let project = create(&writer, PROJECTS, json!({"title":"Before"})).await;
+    let path = format!("{PROJECTS}/{project}");
+    let reader = Engine::open(reading.clone(), me(&user), keys, None)
+        .await
+        .expect("open before the writes");
+    let account = reader.account();
+    let kept = reading.kept(account).await;
+    ask(&writer, "PATCH", &path, "1", json!({"title":"Changed"})).await;
+    ask(&writer, "PATCH", &path, "2", json!({"title":"Latest"})).await;
+
+    let records = format!("/api/v1/sealed/spaces/{account}/records?");
+    reading.lie.replace(Some(Rc::new(move |path, body| {
+        if path.starts_with(&records) {
+            body["items"] = json!([]);
+        }
+    })));
+    assert_eq!(code(reader.sync().await), "TEMPORARILY_UNAVAILABLE");
+    assert_eq!(reading.kept(account).await, kept);
+    assert_eq!(data(&get(&reader, &path).await, "title"), "Before");
+
+    reading.lie.replace(Some(Rc::new(move |path, body| {
+        if path == "/api/v1/sealed/spaces" {
+            let space = &mut body["data"]["spaces"][0];
+            assert_eq!(space["id"], json!(account));
+            let seq = space["seq"].as_i64().expect("space sequence");
+            space["seq"] = json!(seq - 1);
+        }
+    })));
+    reader
+        .sync()
+        .await
+        .expect("the latest row passes the listed position");
+    assert_eq!(data(&get(&reader, &path).await, "title"), "Latest");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_invalid_invitee_key_leaves_other_work_and_removal_available(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
