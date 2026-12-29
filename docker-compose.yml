@@ -11,7 +11,7 @@ services:
       - postgres_data:/var/lib/postgresql
       - ./scripts/init-local-db.sql:/docker-entrypoint-initdb.d/01-init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d milestones"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "milestones"]
       interval: 2s
       timeout: 5s
       retries: 10
