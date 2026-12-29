@@ -5,7 +5,7 @@ description: Review Milestones changes to access, sharing, encryption, sync, bac
 
 # Milestones Security Review
 
-Use this review when changing data access, account or device state, persistence, resource admission, backup and restore, configuration, or an automation connection. Read the local [threat model](../../../docs/security/threat-model.md), [encryption architecture](../../../docs/adr/006-end-to-end-encryption.md), and the applicable DotMCP guidance before making claims about a security boundary.
+Use this review when changing data access, account or device state, persistence, resource admission, backup and restore, configuration, or an automation connection. Read the local [threat model](../../../docs/security/threat-model.md), [encryption architecture](../../../docs/adr/006-end-to-end-encryption.md), and the [development security guidance](../security-check/SKILL.md) before making claims about a security boundary.
 
 ## Review the data path
 

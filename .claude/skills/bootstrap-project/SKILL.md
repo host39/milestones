@@ -36,4 +36,4 @@ Confirm names, IDs, paths, imports, ports, database names, lockfiles and generat
 
 Verify a transfer against the repository ID, expected history, live default branch and current access. Update active URLs, dependency sources and lockfiles as needed. Preserve release pins and private Git identity settings.
 
-Keep reusable tooling in the Rust template and operating preferences in DotMCP. For authorized upstream work, record scope, origin and applicability in `docs/template/changes.md`. Apply reviewed changes individually to authorized consumers and verify each project's checks.
+Keep reusable tooling in the Rust template and operating preferences in the shared development guidance. For authorized upstream work, record scope, origin and applicability in `docs/template/changes.md`. Apply reviewed changes individually to authorized consumers and verify each project's checks.

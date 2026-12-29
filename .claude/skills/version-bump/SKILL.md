@@ -33,5 +33,5 @@ At `1.0.0`, also turn the release wait for dependencies back on in the same chan
 1. Confirm the target version is the one the owner named, and that the repository is on the branch the owner wants released.
 2. Edit the files in the table. Make sure the release's upgrade notes say what an operator or user must do (migrations, new or changed environment variables, changed defaults, whether it may be skipped).
 3. Run `cargo check --workspace` (refreshes `Cargo.lock`), then `make check`.
-4. Commit as `chore(release): vX.Y.Z` and use the [DotMCP shipping workflow](../ship-change/SKILL.md).
+4. Commit as `chore(release): vX.Y.Z` and use the [shipping workflow](../ship-change/SKILL.md).
 5. Only when the owner has authorized a tag, use the verified commit on the default branch after the PR lands. Check whether the tag exists before creating or pushing it.
