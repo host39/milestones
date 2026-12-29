@@ -1,11 +1,34 @@
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
 const { chromium } = require("playwright-core");
 
-const [executablePath, port, forwardAccount] = process.argv.slice(2);
+const [executablePath, port, forwardAccount, cookieJar] = process.argv.slice(2);
 const origin = new URL(process.env.WEB_ORIGIN);
 const issuer = new URL(process.env.AUTHELIA_ORIGIN);
-const password = process.env.AUTHELIA_TEST_PASSWORD;
-assert(executablePath && /^\d+$/.test(port) && forwardAccount && password);
+assert(executablePath && /^\d+$/.test(port) && forwardAccount && cookieJar);
+
+function providerCookies() {
+  const cookies = [];
+  for (const line of readFileSync(cookieJar, "utf8").split("\n")) {
+    const httpOnly = line.startsWith("#HttpOnly_");
+    if (!line || (line.startsWith("#") && !httpOnly)) continue;
+    const [domain, , path, secure, expires, name, value] = line
+      .replace(/^#HttpOnly_/, "")
+      .split("\t");
+    assert(domain && path && name && value && secure === "TRUE", "invalid fixture provider cookie");
+    cookies.push({
+      domain,
+      path,
+      secure: true,
+      httpOnly,
+      expires: Number(expires) || -1,
+      name,
+      value,
+    });
+  }
+  assert(cookies.length > 0, "Authelia issued a provider cookie");
+  return cookies;
+}
 
 async function verify() {
   const mappings = [origin.hostname, issuer.hostname].map(
@@ -16,29 +39,12 @@ async function verify() {
     args: [`--host-resolver-rules=${mappings.join(", ")}`, "--no-proxy-server"],
   });
   try {
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    // Load only the existing provider session. Milestones still performs its
+    // browser authorization and code exchange to open a separate session.
+    await context.addCookies(providerCookies());
+    const page = await context.newPage();
     page.setDefaultTimeout(15_000);
-
-    // Establish the provider session only. The Milestones browser still makes its own
-    // authorization request, exchanges the code, and opens an independent session.
-    await page.goto(new URL("/api/health", issuer).href);
-    const firstFactor = await page.evaluate(
-      async ({ password, targetURL }) => {
-        const response = await fetch("/api/firstfactor", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            username: "fixture-member",
-            password,
-            targetURL,
-            keepMeLoggedIn: false,
-          }),
-        });
-        return response.ok && (await response.json()).status === "OK";
-      },
-      { password, targetURL: origin.href }
-    );
-    assert(firstFactor, "Authelia accepted the disposable account");
 
     await page.goto(origin.href);
     const authorization = page.waitForRequest((request) => {
