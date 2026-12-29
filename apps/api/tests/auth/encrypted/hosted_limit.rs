@@ -215,7 +215,7 @@ async fn provider_key_changes_and_record_writes_exclude_each_other(
         .write("POST", "/api/auth/vault/start-over", None, json!({}))
         .await;
     assert_eq!(held.body["code"], "ENCRYPTION_BUSY");
-    drop(writing);
+    writing.release().await?;
     let invalid = client
         .write("POST", "/api/auth/vault/start-over", None, json!({}))
         .await;
@@ -232,7 +232,7 @@ async fn provider_key_changes_and_record_writes_exclude_each_other(
             .code(),
         "ENCRYPTION_BUSY"
     );
-    drop(changing);
+    changing.release().await?;
     projects(&device, 0..10).await?;
     Ok(())
 }
