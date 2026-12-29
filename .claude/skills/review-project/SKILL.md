@@ -18,7 +18,7 @@ The [working agreement](../../DEVELOPMENT.md) and the target's own instructions 
 ## Before You Read Code
 
 1. **Ask about accessibility.** Before a full review of a product with screens, ask once whether the [accessibility review](../review-accessibility/SKILL.md) should run too. It is a separate skill and off by default. Go on without it until the owner says yes. Never ask in a pull request review or a follow-up.
-2. **Choose the kind of review** from the table below and write down the commit, the scope and the DotMCP commit of the checklist. None of them change until the end, except that each round of a pull request review reads the new head.
+2. **Choose the kind of review** from the table below and write down the commit, the scope and the revision of the local checklist. None of them change until the end, except that each round of a pull request review reads the new head.
 3. **Read what is already known.** Read all open and closed issues on every page, the decision records and `docs/IDEA.md`, `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`, or the documents that do the same job under another name. What is filed, turned down or kept on purpose is no finding, unless its reason no longer holds.
 4. **Run the tools.** Run the formatters, linters, type checks, tests and builds of the project and its [stack](../code-quality/SKILL.md#pick-the-stack). Do not judge by eye what a tool can check. A missing tool rule is one issue and not a list of findings.
 
