@@ -17,7 +17,7 @@ use crate::rows::{
     AttachmentRow, Comment, Event, FieldRow, Inbox, ProgressRow, ProjectRow, ViewRow, WorkRow,
 };
 use crate::search::Index;
-use crate::spaces::Space;
+use crate::spaces::{Move, Space};
 use crate::table::Table;
 
 /// A record that has to be uploaded, or removed when it has no content.
@@ -33,6 +33,7 @@ macro_rules! tables {
         #[derive(Default)]
         pub(crate) struct Data {
             pub spaces: Vec<Space>,
+            pub moves: Vec<Move>,
             pub invitations: Vec<Invitation>,
             pub known: BTreeMap<Uuid, Person>,
             $(pub $table: Table<$row>,)+
@@ -58,10 +59,12 @@ macro_rules! tables {
             }
 
             fn confirm(&mut self) {
+                self.moves.clear();
                 $(self.$table.confirm();)+
             }
 
             fn revert(&mut self) {
+                self.moves.clear();
                 $(self.$table.revert();)+
                 self.index.clear();
                 self.cursor += 1;

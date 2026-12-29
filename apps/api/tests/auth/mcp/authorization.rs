@@ -138,3 +138,95 @@ async fn hosted_requests_recheck_access_after_waiting(pool: DbPool) {
     .await
     .unwrap();
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn hosted_project_move_requires_current_grant_and_provider_seats(pool: DbPool) {
+    migrate::prepare(&pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let app = app_with_storage(pool.clone(), &auth, None, config());
+    let account = register(&app, "root", Some(setup.expose())).await;
+    let colleague = register(&app, "colleague", None).await;
+    let owner = Client {
+        router: &app,
+        token: data(&account, "token"),
+    };
+    let member = Client {
+        router: &app,
+        token: data(&colleague, "token"),
+    };
+    let goal = owner
+        .write(
+            "POST",
+            "/api/v1/goals",
+            None,
+            json!({"title":"Shared goal"}),
+        )
+        .await;
+    let goal = data(&goal.body, "id");
+    let path = format!("/api/v1/goals/{goal}");
+    crate::sharing::join(&owner, &member, &path, "colleague", "editor").await;
+    let private = project(&owner, "Keep private").await;
+    let (writer, id) = connection(&owner, "First", true, false, None).await;
+    let (other, _) = connection(&owner, "Second", true, false, None).await;
+    assert_eq!(member.get(&path).await.status, axum::http::StatusCode::OK);
+    let owner = auth.service().verify(owner.token).await.unwrap();
+    let member = auth.service().verify(member.token).await.unwrap();
+    let groups = auth.sharing().groups(&owner).await.unwrap();
+    assert_eq!(groups.len(), 1);
+    let request = message(
+        "tools/call",
+        json!({"name":"update_project",
+        "arguments":{"projectId":private,"revision":1,"goalId":goal,"confirmSharing":true}}),
+    );
+
+    // The hosted snapshot sees the old grant. Its first write has to wait for this change.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("UPDATE mcp_connections SET project_ids=ARRAY[$1::uuid] WHERE token_id=$2")
+        .bind(private)
+        .bind(id.parse::<Uuid>().unwrap())
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let change = rpc(&app, Some(&writer), MCP, request.clone(), &[]);
+    tokio::pin!(change);
+    tokio::select! {
+        () = blocked(&mut lock) => {}
+        _ = &mut change => panic!("move finished before locking the grant"),
+    }
+    lock.commit().await.unwrap();
+    refused(change.await);
+    assert_eq!(auth.sharing().groups(&owner).await.unwrap(), groups);
+
+    // Keep the app's initial audience intact but make the corresponding provider
+    // seat unavailable before the job asks RSAuth to authorize publication.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE pending_project_groups IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let change = rpc(&app, Some(&other), MCP, request, &[]);
+    tokio::pin!(change);
+    tokio::select! {
+        () = blocked(&mut lock) => {}
+        _ = &mut change => panic!("move finished before reserving the group"),
+    }
+    auth.sharing()
+        .leave(&member, groups[0].group)
+        .await
+        .unwrap();
+    lock.commit().await.unwrap();
+    refused(change.await);
+    assert_eq!(auth.sharing().groups(&owner).await.unwrap(), groups);
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM pending_project_groups")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
+    let unchanged = call(&app, &other, "get_project", json!({"projectId":private}))
+        .await
+        .unwrap();
+    assert_eq!(unchanged["revision"], 1);
+    assert_eq!(unchanged["goalId"], Value::Null);
+}

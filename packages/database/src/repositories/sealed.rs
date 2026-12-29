@@ -796,6 +796,17 @@ impl SealedRepository for PgSealedRepository {
     ) -> DomainResult<Option<Uuid>> {
         let (record, goal, kind) = columns(scope);
         let mut tx = self.begin_observed(owner, id).await?;
+        // Only the hosted publication may bind a group while its receipt is pending.
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pending_project_groups WHERE id=$1)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed)?
+        {
+            return Ok(None);
+        }
         for statement in [SAVE_SPACE, MOVE_SPACE] {
             if let Some(history) = sqlx::query_scalar(statement)
                 .bind(id)

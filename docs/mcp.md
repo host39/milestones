@@ -112,6 +112,8 @@ Turn off **Let AI Apps Connect** and save to pause access while keeping the conn
 
 `get_goal` and `get_project` show who can open the item and whether anyone has a pending invitation. Comments show the author's display name and whether the author owns the project. Ask the owner before retrying `update_project` or `move_task` with `confirmSharing: true` when a move would give new people access.
 
+A confirmed move from a private project into a shared goal can finish through the hosted connector while the owner’s devices are offline. Everyone in the goal must have joined and have a current sharing key. Move the project in the app if it already has a sharing group and its inherited access would change. A task can move into a shared project once its group is available.
+
 ## Backups
 
 Use **Settings** on a device with the account open to create or import a backup. Backup export through AI clients is tracked in [#402](https://github.com/host39/milestones/issues/402).

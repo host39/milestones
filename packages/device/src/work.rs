@@ -12,6 +12,7 @@ use milestones_core::{Role, Shared};
 use uuid::Uuid;
 
 use crate::rows::{Comment, Concerned, WorkRow};
+use crate::spaces::Move;
 use crate::store::{Data, Store, changed, follow, is_live, page, require_current};
 
 fn missing(parent: WorkParent) -> DomainError {
@@ -634,7 +635,15 @@ impl WorkRepository for Store {
         edit: Edit,
         confirm_sharing: bool,
     ) -> DomainResult<WorkHeader> {
-        self.write(|data| data.relocate(source, target, edit, confirm_sharing))
+        self.write(|data| {
+            let item = data.relocate(source, target, edit, confirm_sharing)?;
+            let goal = data.require_project(edit.owner, target)?.header.goal_id();
+            data.moves.push(Move::Task {
+                project: target,
+                goal,
+            });
+            Ok(item)
+        })
     }
 
     async fn list_comments(
