@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
+import type { SharingPage } from "@rsauth/contracts";
 import type { Change, Header, NewVault, RetiredKey, Rotation, Sharing } from "@rsauth/vault";
 import init, { DeviceKey } from "../../../../packages/wasm/pkg/rsauth/rsauth_vault_wasm.js";
 
@@ -133,8 +134,24 @@ export async function encryption(page: Page, server = new VaultServer()) {
   await page.route("**/web/api/auth/vault/retired", (route) =>
     route.fulfill({ json: { items: server.retired, total: server.retired.length } })
   );
-  await page.route("**/web/api/auth/sharing/groups", (route) =>
-    route.fulfill({ json: { items: [], total: 0 } })
+  await page.route(
+    (url) => url.pathname === "/web/api/auth/sharing/groups",
+    (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      if (!server.vault || !server.sharing) {
+        return route.fulfill({ status: 404, json: { error: "Not found", code: "VAULT_MISSING" } });
+      }
+      const data: SharingPage = {
+        history: "01994860-38b2-7123-8316-78234be12241",
+        kid: server.vault.kid,
+        position: 0,
+        revision: server.sharing.revision,
+        more: false,
+        groups: [],
+        gone: [],
+      };
+      return route.fulfill({ json: { data } });
+    }
   );
   await page.route("**/web/api/auth/sharing", (route) => {
     if (route.request().method() === "PUT") {
