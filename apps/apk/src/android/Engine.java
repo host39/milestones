@@ -131,11 +131,6 @@ final class Engine implements Backup.Device {
             if (current == null) throw new Server.Failure("LOCKED");
             JSONObject seen = invoke.getArgs().getJSONObject("seen");
             byte[] bytes = seen.toString().getBytes(StandardCharsets.UTF_8);
-            if (bytes.length > Memory.MAX_BYTES && seen.has("sealedGroups")) {
-                // Rotation can reread the groups. Keep the vault observation readable.
-                seen.remove("sealedGroups");
-                bytes = seen.toString().getBytes(StandardCharsets.UTF_8);
-            }
             memory.see(current, bytes);
             invoke.resolve(new JSObject());
         } catch (Exception unavailable) {

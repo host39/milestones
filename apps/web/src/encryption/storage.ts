@@ -47,10 +47,7 @@ function database() {
 }
 
 async function write(store: string, change: (store: IDBObjectStore) => void) {
-  // A separate memory transaction can advance the saved cursor after a record write.
-  const options: IDBTransactionOptions | undefined =
-    store === records ? { durability: "strict" } : undefined;
-  const transaction = (await database()).transaction(store, "readwrite", options);
+  const transaction = (await database()).transaction(store, "readwrite", { durability: "strict" });
   return new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error);
