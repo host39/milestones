@@ -965,6 +965,41 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   expect(stay).toBe(false);
 });
 
+test("Android shows recovery guidance and the missing file after a server restore", async ({
+  page,
+}) => {
+  const notice = { account: null, target: null, name: null, title: null, count: 1 };
+  await bridge(page, (name) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return { ...account, encryption: { state: "unlocked", stay: true } };
+      case "plugin:reader|problems":
+        return {
+          items: [
+            { ...notice, code: "WENT_BACK", account: owner },
+            { ...notice, code: "FILE_MISSING", title: "Meeting notes.pdf" },
+          ],
+        };
+      case "plugin:reader|sync":
+        return {};
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+  const notices = page.getByRole("region", { name: "Encryption" });
+  await expect(notices).toContainText(
+    "Check your tasks, files and sharing before clearing this device’s saved records."
+  );
+  await expect(notices).toContainText("“Meeting notes.pdf” is missing from the restored records.");
+  await expect(notices).toContainText("If you still need the file, attach the original again.");
+  await expect(page.getByText("Recover Earlier Copy", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Download Earlier ZIP", { exact: true })).toHaveCount(0);
+});
+
 test("Android asks the person before it believes that encryption is off", async ({ page }) => {
   let off = false;
   const asked: string[] = [];
