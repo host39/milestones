@@ -141,8 +141,10 @@ impl Transport {
             Ok(())
         }
         .await;
-        drop(guard);
-        if result.is_err() && encryption.discard_unpublished(group).await.is_err() {
+        if result.is_err()
+            && (guard.release().await.is_err()
+                || encryption.discard_unpublished(group).await.is_err())
+        {
             tracing::warn!("api.hosted.project.cleanup_pending");
         }
         result
