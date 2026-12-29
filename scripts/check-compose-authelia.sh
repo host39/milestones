@@ -186,6 +186,7 @@ status=$(request --cookie "$visitor" "${browser_write[@]}" -X POST \
 
 cookies="$fixture/member-cookies"
 provider_sign_in fixture-member "$cookies"
+cp "$cookies" "$fixture/browser-cookies"
 owner=$(request --fail --cookie "$cookies" --cookie-jar "$cookies" "${browser_write[@]}" \
   -X POST "$WEB_ORIGIN/web/api/auth/forward/session" |
   jq -er '.data.user | select(.displayName == "Fixture Member" and .pending == true) | .id')
@@ -212,5 +213,4 @@ npm install --prefix "$fixture/browser-client" --no-audit --no-fund --no-package
   playwright-core@1.66.1
 browser=$(command -v google-chrome || command -v chromium)
 HOME="$browser_home" NODE_PATH="$fixture/browser-client/node_modules" \
-  AUTHELIA_TEST_PASSWORD="$password" \
-  node scripts/check-compose-authelia-browser.cjs "$browser" "${port##*:}" "$owner"
+  node scripts/check-compose-authelia-browser.cjs "$browser" "${port##*:}" "$owner" "$fixture/browser-cookies"
