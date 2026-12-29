@@ -154,7 +154,11 @@ impl<S: Server> Engine<S> {
         if settled.is_some() {
             ring.retire();
         }
-        let store = Store::default();
+        let store = if device {
+            Store::default()
+        } else {
+            Store::hosted()
+        };
         let services = planning(&store, People::new(Arc::new(store.clone())));
         let mut state = State::new(me.id, ring, seen.memory, circle);
         state.settled = settled;

@@ -32,6 +32,7 @@ macro_rules! tables {
     ($($table:ident: $row:ty = $kind:literal,)+) => {
         #[derive(Default)]
         pub(crate) struct Data {
+            pub hosted: bool,
             pub spaces: Vec<Space>,
             pub moves: Vec<Move>,
             pub invitations: Vec<Invitation>,
@@ -214,6 +215,14 @@ impl Data {
 pub struct Store(Arc<Mutex<Data>>);
 
 impl Store {
+    /// A hosted job can publish inherited access only for a confirmed project move.
+    pub fn hosted() -> Self {
+        Self(Arc::new(Mutex::new(Data {
+            hosted: true,
+            ..Data::default()
+        })))
+    }
+
     // A write that panicked was not committed: the next one starts by undoing it.
     pub(crate) fn lock(&self) -> MutexGuard<'_, Data> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
