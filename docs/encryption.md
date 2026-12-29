@@ -29,6 +29,8 @@ A server restore may bring back older records, keys or shares. An account the se
 
 When the app reports missing work or conflicts, review the server’s current records. You can save the available earlier private planning copy from the recovery notice. Earlier shared copies can stay on the device for recovery work. This release offers no automatic shared replay and no way to open or export an earlier shared copy. **Signing out clears the copies kept by this browser.** Read the recovery notice before signing out or clearing site data.
 
+The Android app can also show the restore notice. If missing work was saved on your phone, keep Milestones installed and leave its app data in place. To download an earlier ZIP, use a browser that saved its own copy of the work before the restore.
+
 ## Devices and Account Recovery
 
 Milestones keeps the Home directory in memory while the workspace is open. It asks the browser to delete the retired plaintext Home cache when the app starts and when the workspace closes. Milestones never creates, reads or migrates that cache.
