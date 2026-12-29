@@ -2,6 +2,8 @@
 
 Use Docker Compose v2 on a Linux host. The [image](../apps/api/Dockerfile) uses a scratch runtime. One non-root Rust binary serves the bundled web app and API. [Compose](../deploy/compose.yml) keeps PostgreSQL and attachments on separate local volumes.
 
+For an existing PostgreSQL 18 volume, follow [Upgrade PostgreSQL 18 to 19](#upgrade-postgresql-18-to-19) before starting the current Compose file.
+
 ## First Start
 
 Build the image from the repository root. Store the environment file outside the checkout.
@@ -245,4 +247,14 @@ Use the restored instance to sign in, open a project, and download an attachment
 
 If the source stack used the Milestones login as its PostgreSQL superuser, use this backup and restore procedure with a fresh project to set up the separate roles. PostgreSQL runs the initialization SQL when the destination data volume is empty.
 
-Before upgrading, keep the current image tag or Git revision and take a backup. Check the release notes for changes to the pre-1.0 migration baseline. With the new checkout, use the same Compose project and environment file to build the API image and stop the API container. If automatic migration is disabled, run `docker compose run --rm api migrate` with the same file and project options. Start the new image and check readiness and sign-in. If migrations fail, inspect the API logs and preserve both volumes. Roll back using the saved version and its matching backup.
+For an application update within the same PostgreSQL major version, keep the current image tag or Git revision and take a backup. Check the release notes for changes to the pre-1.0 migration baseline. With the new checkout, use the same Compose project and environment file to build the API image and stop the API container. If automatic migration is disabled, run `docker compose run --rm api migrate` with the same file and project options. Start the new image and check readiness and sign-in. If migrations fail, inspect the API logs and preserve both volumes. Roll back using the saved version and its matching backup.
+
+### Upgrade PostgreSQL 18 to 19
+
+Use the [installation backup and restore commands](#backups-and-upgrades) to move the database and attachments into a new Compose project with fresh volumes. Keep the Milestones schema, API image and deployment secrets the same during the database upgrade.
+
+1. Close public access and stop other writers before taking a fresh installation backup. Run `installation-backup.sh backup` with the PostgreSQL 18 checkout and the existing project name. The script restarts the source API when it finishes. Keep public access closed and stop the source stack after the backup succeeds. Keep its Compose file and both volumes.
+2. Run `installation-backup.sh restore` from the PostgreSQL 19 checkout. Use the same environment file, a new project name, and the backup directory containing both the dump and attachment archive. Verify readiness, sign in, open an existing project and download an attachment before switching public traffic to the new project.
+3. To roll back before reopening writes, stop the new stack and start the original PostgreSQL 18 project with its saved Compose file, API image and environment. Once clients write to PostgreSQL 19, returning to the original volumes would lose the new writes.
+
+For the root `docker-compose.yml` development database, stop writers and take a custom-format `pg_dump` from the old project. Stop its database service to free port `5432`. Start PostgreSQL 19 under a new project name and restore the dump into its fresh volume with `pg_restore --exit-on-error --single-transaction`. Use the installation procedure above for a hosted stack with attachments.
