@@ -230,3 +230,107 @@ async fn hosted_project_move_requires_current_grant_and_provider_seats(pool: DbP
     assert_eq!(unchanged["revision"], 1);
     assert_eq!(unchanged["goalId"], Value::Null);
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn hosted_create_and_copy_refuse_shared_goals_before_writing(pool: DbPool) {
+    migrate::prepare(&pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let app = app_with_storage(pool.clone(), &auth, None, config());
+    let account = register(&app, "root", Some(setup.expose())).await;
+    let colleague = register(&app, "colleague", None).await;
+    let owner = Client {
+        router: &app,
+        token: data(&account, "token"),
+    };
+    let member = Client {
+        router: &app,
+        token: data(&colleague, "token"),
+    };
+    let shared = owner
+        .write("POST", "/api/v1/goals", None, json!({"title":"Shared"}))
+        .await;
+    let shared = data(&shared.body, "id");
+    crate::sharing::join(
+        &owner,
+        &member,
+        &format!("/api/v1/goals/{shared}"),
+        "colleague",
+        "editor",
+    )
+    .await;
+    let private = owner
+        .write("POST", "/api/v1/goals", None, json!({"title":"Private"}))
+        .await;
+    let private = data(&private.body, "id");
+    let (writer, _) = connection(&owner, "Planner", true, false, None).await;
+    let created = call(
+        &app,
+        &writer,
+        "create_project",
+        json!({"title":"Original","goalId":private,"readme":"Private notes"}),
+    )
+    .await
+    .unwrap();
+    let source = &created["id"];
+    call(
+        &app,
+        &writer,
+        "create_task",
+        json!({"projectId":source,"title":"Original task"}),
+    )
+    .await
+    .unwrap();
+
+    let principal = auth.service().verify(owner.token).await.unwrap();
+    let groups = auth.sharing().groups(&principal).await.unwrap();
+    let before = call(&app, &writer, "list_projects", json!({}))
+        .await
+        .unwrap();
+    let positions = || {
+        sqlx::query_as::<_, (Uuid, i64)>("SELECT id,seq FROM sealed_spaces ORDER BY id")
+            .fetch_all(&pool)
+    };
+    let unchanged = positions().await.unwrap();
+    for (tool, arguments) in [
+        (
+            "create_project",
+            json!({"title":"Shared project","goalId":shared}),
+        ),
+        (
+            "copy_project",
+            json!({"title":"Shared copy","projectId":source,"goalId":shared,"includeTasks":true}),
+        ),
+    ] {
+        let refusal = call(&app, &writer, tool, arguments).await.unwrap_err();
+        assert!(refusal.contains("Milestones app"), "{refusal}");
+        assert_eq!(positions().await.unwrap(), unchanged);
+        assert_eq!(auth.sharing().groups(&principal).await.unwrap(), groups);
+        assert_eq!(
+            call(&app, &writer, "list_projects", json!({}))
+                .await
+                .unwrap(),
+            before
+        );
+    }
+    let copied = call(
+        &app,
+        &writer,
+        "copy_project",
+        json!({"title":"Private copy","projectId":source,"goalId":private,"includeTasks":true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(copied["goalId"], private);
+    assert_ne!(&copied["id"], source);
+    let copy = copied["id"].as_str().unwrap();
+    let tasks = call(&app, &writer, "list_tasks", json!({"projectId":copy}))
+        .await
+        .unwrap();
+    assert_eq!(tasks["items"][0]["title"], "Original task");
+    assert_eq!(
+        member.get(&format!("/api/v1/projects/{copy}")).await.status,
+        axum::http::StatusCode::NOT_FOUND
+    );
+}
