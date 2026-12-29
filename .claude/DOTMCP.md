@@ -1,6 +1,6 @@
 # Local Development Skills
 
-A copy of release 1 of the development guidance in DotMCP (`atb00ker/dotmcp`), from commit `793a83ce9d20445c30f8b641d56ea6fa47407157c933bd075f85c092d1c002b7`.
+A copy of release 2 of the development guidance in DotMCP (`atb00ker/dotmcp`), from commit `d422d43b788cdd4f76819b8ea56d6e4226e3649407cc4fb1a47da7d54ee10063`.
 
 Do not edit the files listed here. Change them in DotMCP, which refreshes this copy. Skills that are not listed belong to this repository.
 
@@ -15,7 +15,7 @@ Do not edit the files listed here. Change them in DotMCP, which refreshes this c
 | `development/skills/bootstrap-project` | 1 |
 | `development/skills/brand-kit-workflow` | 1 |
 | `development/skills/build-tickets` | 1 |
-| `development/skills/code-quality` | 1 |
+| `development/skills/code-quality` | 2 |
 | `development/skills/create-tickets` | 1 |
 | `development/skills/dependency-updates` | 1 |
 | `development/skills/homelab-deploy` | 1 |

@@ -48,11 +48,19 @@ Confirm that each tool covers the intended files. A rule that is only a warning 
 | **QLT-03** Keep the control flow simple. Return early, keep the main path on the left, and choose the data structure that fits. | A reader has to track three nested conditions, or a list is searched where a map belongs. |
 | **QLT-04** Use the types and idioms of the language, before cleverness and before habits of another language. | The language or its standard library has a common form for this, and the code writes its own. |
 | **QLT-05** Look like the code next to it. | A sibling solves the same thing in another way, breaks no rule here, and the change gives no reason. |
-| **QLT-06** A comment gives a reason, a limit or a promise that the code cannot show. | It repeats the code, or it is no longer true. |
+| **QLT-06** [Omit comments by default](#code-comments). | A comment repeats the code, adds no useful context or gives an outdated reason. |
 | **QLT-07** Exceptions to a lint are narrow and carry their reason. | A suppression has no reason, or covers more than one line or item. |
 | **QLT-08** Keep the diff to its purpose. | It has unrelated formatting, renames or rewrites. |
 
 Speed has rules of its own. Follow the [performance checks](PERFORMANCE.md) that fit the change, and measure before you add complexity for speed.
+
+## Code Comments
+
+Most code needs no comment. First try a clearer name or simpler control flow. If a reader would still miss an important reason, leave one short comment beside the decision. Explain the business rule, hidden constraint or surprising dependency that makes the code necessary. When control passes between callbacks or files, explain the one connection a reader might miss. Skip step-by-step narration.
+
+For example, above `expiresAt <= now`, omit `// Check whether the hold has expired`. If the boundary matters for settlement, a useful comment is `// Settlement takes ownership at the exact expiry instant.`
+
+Before submitting, read the changed code without each new comment. If nothing important is lost, delete the comment. Keep required documentation, safety notes and tool directives.
 
 ## Review
 

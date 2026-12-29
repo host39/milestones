@@ -30,6 +30,8 @@ async fn conversion_refuses_an_oversized_account_before_replacing_plaintext(pool
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usage(pool: DbPool) {
+    const PAGE_BYTES: usize = 4 * 1024 * 1024;
+
     let mut settings = config();
     settings.sealed_owner_max_bytes = 1024;
     let (router, user, _) = sessions_with_config(pool.clone(), None, settings).await;
@@ -47,21 +49,23 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
     );
     done(&device.save(json!([{"spaceId":space,"kind":"goal","id":id,"version":1,"content":content,"fileId":null}])).await);
 
-    // Simulate records already present when an operator lowers the limit.
-    // These opaque payloads are only counted and paged, never decrypted.
+    // Seed above the configured quota to model an operator lowering it.
     let account = Uuid::parse_str(space).unwrap();
     sqlx::query("UPDATE sealed_records SET sealed=repeat('a',$2) WHERE space_id=$1")
         .bind(account)
-        .bind(MAX_SEALED as i32)
+        .bind(i32::try_from(MAX_SEALED).unwrap())
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query(
         "INSERT INTO sealed_records(space_id, id, seq, kind, version, kid, sealed)
-        SELECT space_id, gen_random_uuid(), n, kind, version, kid, sealed
+        SELECT space_id, gen_random_uuid(), n, kind, version, kid,
+               CASE WHEN n = 2 THEN repeat('a', $2 - octet_length(sealed) - 2 * octet_length(kid))
+                    ELSE sealed END
         FROM sealed_records CROSS JOIN generate_series(2, 6) n WHERE space_id=$1 AND seq=1",
     )
     .bind(account)
+    .bind(i32::try_from(PAGE_BYTES + 1).unwrap())
     .execute(&pool)
     .await
     .unwrap();
@@ -72,8 +76,12 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
         .unwrap();
     let path = format!("{SEALED}/spaces/{space}/records?after=0&limit=1000");
     let read = || device.client.get(&path);
+    let envelope_bytes = |item: &Value| {
+        let content = &item["content"];
+        content["kid"].as_str().unwrap().len() + content["sealed"].as_str().unwrap().len()
+    };
     let (one, two, three) = tokio::join!(read(), read(), read());
-    for page in [one, two, three] {
+    for page in [&one, &two, &three] {
         assert_eq!(page.status, StatusCode::OK);
         let items = page.body["items"].as_array().unwrap();
         assert_eq!(items.len(), 1);
@@ -84,7 +92,32 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
         );
     }
     let next = device.client.get(&path.replace("after=0", "after=1")).await;
+    assert_eq!(next.status, StatusCode::OK);
     assert_eq!(next.body["items"][0]["seq"], 2);
+    assert_eq!(
+        envelope_bytes(&one.body["items"][0]) + envelope_bytes(&next.body["items"][0]),
+        PAGE_BYTES + 1
+    );
+
+    sqlx::query("UPDATE sealed_records SET sealed=left(sealed,-1) WHERE space_id=$1 AND seq=2")
+        .bind(account)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let exact = read().await;
+    assert_eq!(exact.status, StatusCode::OK);
+    let items = exact.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["seq"], 1);
+    assert_eq!(items[1]["seq"], 2);
+    assert_eq!(items.iter().map(envelope_bytes).sum::<usize>(), PAGE_BYTES);
+    let after = &items[1]["seq"];
+    let next = device
+        .client
+        .get(&path.replace("after=0", &format!("after={after}")))
+        .await;
+    assert_eq!(next.status, StatusCode::OK);
+    assert_eq!(next.body["items"][0]["seq"], 3);
 
     let new_id = Uuid::now_v7().to_string();
     let change = |id: &str, version: i64, content: Value| json!([{"spaceId":space,"kind":"goal","id":id,"version":version,"content":content,"fileId":null}]);
