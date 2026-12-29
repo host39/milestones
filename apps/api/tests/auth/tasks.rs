@@ -197,7 +197,7 @@ async fn invalid_bodies(client: &Client<'_>, collection: &str, item: &str) {
                 method,
                 path,
                 Some(FIRST),
-                json!({"title":"x".repeat(64 * 1024)}),
+                json!({"title":"x".repeat(2 * 1024 * 1024)}),
             )
             .await;
         failure(&large, StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE");
