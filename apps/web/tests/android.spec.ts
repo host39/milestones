@@ -179,7 +179,13 @@ for (const passwordRecovery of [false, true]) {
     await bridge(page, (name) => {
       switch (name) {
         case "plugin:reader|restore":
-          return { origin, password: true, passwordRecovery };
+          return {
+            origin,
+            password: true,
+            passwordRecovery,
+            administratorPasswordEnrollment: !passwordRecovery,
+            administratorMfaReset: true,
+          };
         case "plugin:reader|start":
           return { code: "ACCOUNT_LOCKED" };
         default:
@@ -194,8 +200,31 @@ for (const passwordRecovery of [false, true]) {
     await expect(alert).toContainText("ask your administrator");
     if (passwordRecovery) await expect(alert).toContainText("password recovery by email");
     else await expect(alert).not.toContainText("password recovery by email");
+    if (passwordRecovery) await expect(alert).not.toContainText("enroll a replacement password");
+    else await expect(alert).toContainText("enroll a replacement password");
+    await expect(alert).not.toContainText("resetting them");
   });
 }
+
+test("Android offers administrator MFA reset only for a verification barrier", async ({ page }) => {
+  await bridge(page, (name) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return { origin, password: true, administratorMfaReset: true };
+      case "plugin:reader|start":
+        return { code: "MFA" };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByLabel("Username").fill("casey");
+  await page.getByLabel("Password").fill("fixture password");
+  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Sign in on the web");
+  await expect(alert).toContainText("ask an administrator about resetting them");
+});
 
 test("lists Android sessions and ends only the selected other devices", async ({ page }) => {
   const date = "2026-03-25T00:00:00Z";

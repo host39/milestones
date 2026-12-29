@@ -12,7 +12,7 @@ import {
 } from "@web/android/api";
 import { Reader } from "@web/android/reader";
 import { Unlock } from "@web/android/unlock";
-import { messages } from "@web/auth/messages";
+import { messages, type RecoveryOptions } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { type SubmitEvent, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -41,7 +41,7 @@ function SignInForm({
   update: (
     action: () => Promise<Connection>,
     clear?: boolean,
-    passwordRecovery?: boolean
+    recovery?: RecoveryOptions
   ) => Promise<void>;
   changeServer: () => void;
 }) {
@@ -56,7 +56,7 @@ function SignInForm({
     void update(
       () => signIn(origin, String(fields.get("username")).trim(), String(fields.get("password"))),
       false,
-      guest.passwordRecovery
+      guest
     );
   }
 
@@ -158,7 +158,7 @@ export default function Android() {
   }, [opened, navigate]);
 
   const update = useCallback(
-    async (action: () => Promise<Connection>, clear = false, passwordRecovery = false) => {
+    async (action: () => Promise<Connection>, clear = false, recovery: RecoveryOptions = {}) => {
       const current = ++version.current;
       if (clear) setConnection(undefined);
       setBusy(true);
@@ -169,7 +169,7 @@ export default function Android() {
       } catch (caught) {
         if (current !== version.current) return;
         if (code(caught) === "DENIED") setConnection({});
-        setError(message(caught, passwordRecovery));
+        setError(message(caught, recovery));
       } finally {
         if (current === version.current) setBusy(false);
       }

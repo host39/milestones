@@ -52,6 +52,25 @@ export const messages = {
   retryIn: (seconds: number) => `Try again in ${seconds} seconds.`,
 };
 
-export function withPasswordRecovery(message: string, available: boolean) {
-  return available ? `${message} This server also offers password recovery by email.` : message;
+export type RecoveryOptions = {
+  passwordRecovery?: boolean;
+  administratorPasswordEnrollment?: boolean;
+  administratorMfaReset?: boolean;
+};
+
+export function withPasswordRecovery(message: string, options: RecoveryOptions, eligible = true) {
+  if (!eligible) return message;
+  const email = options.passwordRecovery
+    ? " This server also offers password recovery by email."
+    : "";
+  const enrollment = options.administratorPasswordEnrollment
+    ? " An administrator can help you enroll a replacement password."
+    : "";
+  return `${message}${email}${enrollment}`;
+}
+
+export function withMfaRecovery(message: string, available?: boolean) {
+  return available
+    ? `${message} If you lost access to your verification methods, ask an administrator about resetting them.`
+    : message;
 }

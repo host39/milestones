@@ -360,13 +360,18 @@ test("first administrator setup, session restoration and logout stay on the cook
   expect(workers).toEqual([origin, origin, origin, origin]);
 });
 
-test("a server advertising email recovery offers it after password lockout", async ({ page }) => {
+test("password lockout offers only the recovery methods advertised by the server", async ({
+  page,
+}) => {
+  let administratorPasswordEnrollment = false;
   await page.route("**/web/api/auth/**", (route) => {
     switch (new URL(route.request().url()).pathname.split("/").at(-1)) {
       case "me":
         return route.fulfill({ status: 401 });
       case "setup":
-        return route.fulfill({ json: { data: { ...setup, passwordRecovery: true } } });
+        return route.fulfill({
+          json: { data: { ...setup, passwordRecovery: true, administratorPasswordEnrollment } },
+        });
       case "start":
         return route.fulfill({ status: 429, json: { error: "Locked", code: "ACCOUNT_LOCKED" } });
       default:
@@ -378,6 +383,11 @@ test("a server advertising email recovery offers it after password lockout", asy
   const alert = page.getByRole("alert");
   await expect(alert).toContainText("ask your administrator");
   await expect(alert).toContainText("password recovery by email");
+  await expect(alert).not.toContainText("enroll a replacement password");
+  administratorPasswordEnrollment = true;
+  await page.reload();
+  await signIn(page);
+  await expect(alert).toContainText("enroll a replacement password");
 });
 
 for (const enrollment of [false, true]) {

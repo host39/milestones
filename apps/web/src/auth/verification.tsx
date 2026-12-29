@@ -1,16 +1,17 @@
 import { AuthError, explain, verify } from "@web/auth/api";
-import { messages } from "@web/auth/messages";
+import { messages, withMfaRecovery } from "@web/auth/messages";
 import type { Challenge } from "@web/auth/password";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { useEffect, useState } from "react";
 
 type Props = {
   challenge: Challenge;
+  administratorMfaReset: boolean;
   onSignedIn: () => void;
   cancel: (reason: string) => void;
 };
 
-export function Verification({ challenge, onSignedIn, cancel }: Props) {
+export function Verification({ challenge, administratorMfaReset, onSignedIn, cancel }: Props) {
   const { step, secret } = challenge;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -88,7 +89,9 @@ export function Verification({ challenge, onSignedIn, cancel }: Props) {
               {messages.key}
             </button>
           )}
-          {!key && !totp && !recovery && <p>{messages.unsupportedFactor}</p>}
+          {!key && !totp && !recovery && (
+            <p>{withMfaRecovery(messages.unsupportedFactor, administratorMfaReset)}</p>
+          )}
           {error && <p role="alert">{error}</p>}
           <button type="button" className="text-button" onClick={() => cancel("")}>
             {messages.cancel}

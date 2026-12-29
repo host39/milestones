@@ -119,7 +119,7 @@ function PasswordSignIn({ setup, onSignedIn, alternative }: Props & { alternativ
         !register &&
         caught instanceof AuthError &&
         (caught.code === "INVALID_CREDENTIALS" || caught.code === "ACCOUNT_LOCKED");
-      setError(withPasswordRecovery(error, passwordDenied && setup.passwordRecovery));
+      setError(withPasswordRecovery(error, setup, passwordDenied));
     } finally {
       setBusy(false);
     }
@@ -129,6 +129,7 @@ function PasswordSignIn({ setup, onSignedIn, alternative }: Props & { alternativ
     return (
       <Verification
         challenge={challenge}
+        administratorMfaReset={setup.administratorMfaReset}
         onSignedIn={onSignedIn}
         cancel={(reason) => {
           setChallenge(undefined);

@@ -417,6 +417,8 @@ public final class ReaderPlugin extends Plugin {
     private static final class LoginOptions {
         final boolean password;
         final boolean passwordRecovery;
+        final boolean administratorPasswordEnrollment;
+        final boolean administratorMfaReset;
         final JSONObject oidc;
         final String provider;
 
@@ -431,13 +433,17 @@ public final class ReaderPlugin extends Plugin {
             }
             password = passwordEnabled;
             passwordRecovery = password && setup.optBoolean("passwordRecovery");
+            administratorPasswordEnrollment = password && setup.optBoolean("administratorPasswordEnrollment");
+            administratorMfaReset = setup.optBoolean("administratorMfaReset");
             oidc = oidcEnabled ? setup.getJSONObject("oidc") : null;
             provider = oidc == null ? null : text(oidc, "name", 256);
             if (!password && oidc == null) throw new Server.Failure("SIGN_IN_METHOD");
         }
 
         JSObject guest(Server server) {
-            JSObject guest = origin(server).put("password", password).put("passwordRecovery", passwordRecovery);
+            JSObject guest = origin(server).put("password", password).put("passwordRecovery", passwordRecovery)
+                    .put("administratorPasswordEnrollment", administratorPasswordEnrollment)
+                    .put("administratorMfaReset", administratorMfaReset);
             if (provider != null) guest.put("oidc", provider);
             return guest;
         }
