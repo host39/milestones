@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -11,6 +11,8 @@ use serde_json::Value;
 use super::*;
 use crate::keys::Circle;
 use crate::server::{Call, Payload, Reply};
+
+mod inherited;
 
 struct TestServer {
     response: Value,
@@ -56,6 +58,99 @@ fn run<T>(future: impl Future<Output = T>) -> T {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("a mock transport should answer immediately"),
     }
+}
+
+#[test]
+fn a_busy_group_detail_is_retried_after_the_completed_page() {
+    struct SharingServer {
+        id: String,
+        kid: String,
+        retries: Cell<usize>,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl Server for SharingServer {
+        async fn send(&self, call: Call) -> Option<Reply> {
+            assert_eq!(call.method, "GET");
+            if call.path == format!("{GROUPS}/{}?from=0", self.id) {
+                let attempt = self.retries.get();
+                self.retries.set(attempt + 1);
+                return Some(if attempt == 0 {
+                    Reply::error(503, "Try again".to_owned(), "TEMPORARILY_UNAVAILABLE")
+                } else {
+                    Reply::error(404, "Group missing".to_owned(), "ENTITY_NOT_FOUND")
+                });
+            }
+            let groups = if call.path == format!("{GROUPS}?since=0") {
+                vec![GroupState {
+                    id: self.id.clone(),
+                    own: None,
+                    headers: Vec::new(),
+                    grant: None,
+                    slot: None,
+                    past: Vec::new(),
+                    accepted: true,
+                    members: Vec::new(),
+                }]
+            } else {
+                assert_eq!(call.path, format!("{GROUPS}?since=1"));
+                Vec::new()
+            };
+            let page = GroupPage {
+                history: Uuid::from_u128(3).to_string(),
+                kid: self.kid.clone(),
+                position: 1,
+                revision: 1,
+                more: false,
+                groups,
+                gone: Vec::new(),
+            };
+            Some(Reply::json(200, &json!({ "data": page })))
+        }
+    }
+
+    let identity =
+        Identity::generate(&mut random, &Uuid::from_u128(1).to_string()).expect("identity");
+    let keys = Keys::generate(&mut random);
+    let server = SharingServer {
+        id: Uuid::from_u128(2).to_string(),
+        kid: keys.kid().to_string(),
+        retries: Cell::new(0),
+    };
+    let caller = Caller {
+        identity: &identity,
+        keys: &keys,
+        access: Access::Server,
+    };
+    let mut ring = KeyRing::new();
+    let mut trust = Trust::new();
+
+    let pending = run(read_group_round(
+        &Api(&server),
+        caller,
+        1,
+        &mut ring,
+        &mut trust,
+    ))
+    .expect("keep the completed page despite a busy retry");
+    assert!(
+        pending
+            .get(&server.id)
+            .is_some_and(Fault::is_temporary_read)
+    );
+    assert_eq!(server.retries.get(), 1);
+
+    let pending = run(read_group_round(
+        &Api(&server),
+        caller,
+        1,
+        &mut ring,
+        &mut trust,
+    ))
+    .expect("retry after a page with no new changes");
+    assert!(pending.is_empty());
+    assert!(ring.group(&server.id).is_none());
+    assert_eq!(server.retries.get(), 2);
 }
 
 fn header(account: Uuid, keys: &Keys, server: Option<&str>, epoch: i64) -> Header {

@@ -1,5 +1,7 @@
 //! An account always has sealed records. The vault controls who can open them.
 
+use std::collections::BTreeMap;
+
 use rsauth::vault::{
     Access, Caller, Current, DeviceKey, GroupPage, GroupState, Header, Identity, KeyRing, Keys,
     Memory, RetiredKey, Slot, Standing, Trust, VaultError, standing,
@@ -49,6 +51,62 @@ pub(crate) async fn read<S: Server>(
     };
     let retired = api.list(format!("{VAULT}/retired")).await?;
     Ok((header, retired))
+}
+
+/// Reads a complete sharing round, keeping unsuccessful individual reads queued in the key ring.
+pub(crate) async fn read_group_round<S: Server>(
+    api: &Api<'_, S>,
+    caller: Caller<'_>,
+    revision: i64,
+    ring: &mut KeyRing,
+    trust: &mut Trust,
+) -> Result<BTreeMap<String, Fault>, Fault> {
+    // A failed page or fatal retry must leave the caller able to repeat this round.
+    let mut next = ring.clone();
+    let mut checked_trust = trust.clone();
+    let mut round = next.begin(caller.access, &checked_trust);
+    loop {
+        let page: GroupPage = api.get(format!("{GROUPS}?{}", round.query())).await?;
+        if caller.access == Access::OnlyMyDevices && !page.more && page.position < trust.position()
+        {
+            return Err(VaultError::Restored.into());
+        }
+        if !round.add(caller.keys, page)? {
+            break;
+        }
+    }
+    if round.revision() != revision {
+        return Err(Fault::rule(
+            "Sharing changed while reading your groups. Try again.",
+            "SHARING_CONFLICT",
+        ));
+    }
+
+    let waiting = next.apply(caller, &mut checked_trust, round)?;
+    let mut problems = BTreeMap::new();
+    let mut answers = Vec::new();
+    for (id, from) in waiting {
+        match api
+            .find::<GroupState>(format!("{GROUPS}/{id}?from={from}"))
+            .await
+        {
+            Ok(group) => answers.push((id, group)),
+            Err(fault) if fault.is_temporary_read() => {
+                problems.insert(id, fault);
+            }
+            Err(fault) => return Err(fault),
+        }
+    }
+    if !answers.is_empty() {
+        problems.extend(
+            next.retry(caller, &mut checked_trust, answers)?
+                .into_iter()
+                .map(|(id, fault)| (id, fault.into())),
+        );
+    }
+    *ring = next;
+    *trust = checked_trust;
+    Ok(problems)
 }
 
 pub(crate) fn locked() -> Fault {
@@ -285,42 +343,17 @@ impl<S: Server> Engine<S> {
         };
         let mut groups = KeyRing::new();
         let mut trust = state.circle.trust.clone();
-        let mut round = groups.begin(caller.access, &trust);
-        loop {
-            let page: GroupPage = api.get(format!("{GROUPS}?{}", round.query())).await?;
-            if caller.access == Access::OnlyMyDevices
-                && !page.more
-                && page.position < trust.position()
-            {
-                return Err(VaultError::Restored.into());
+        let revision = state.circle.vault_state().revision;
+        let problems = match read_group_round(&api, caller, revision, &mut groups, &mut trust).await
+        {
+            Ok(problems) => problems,
+            Err(fault) => {
+                state.stale |= fault.is_behind();
+                return Err(fault);
             }
-            if !round.add(caller.keys, page)? {
-                break;
-            }
-        }
-        if round.revision() != state.circle.vault_state().revision {
-            state.stale = true;
-            return Err(Fault::rule(
-                "Sharing changed while preparing to replace your key. Try again.",
-                "SHARING_CONFLICT",
-            ));
-        }
-        let waiting = groups.apply(caller, &mut trust, round)?;
-        if !waiting.is_empty() {
-            let mut answers = Vec::new();
-            for (id, from) in waiting {
-                let group = api
-                    .find::<GroupState>(format!("{GROUPS}/{id}?from={from}"))
-                    .await?;
-                answers.push((id, group));
-            }
-            if let Some((_, error)) = groups
-                .retry(caller, &mut trust, answers)?
-                .into_iter()
-                .next()
-            {
-                return Err(error.into());
-            }
+        };
+        if let Some((_, fault)) = problems.into_iter().next() {
+            return Err(fault);
         }
         for (id, group) in groups.groups() {
             let Some(signed) = group.header() else {
