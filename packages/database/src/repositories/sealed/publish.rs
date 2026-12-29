@@ -1,5 +1,4 @@
 //! Publish the first records of a project group together with the owner's private move.
-//! A reservation survives an interrupted provider call, but never a successful publication.
 
 use milestones_core::domains::sealed::{
     ProjectPublication, RecordKind, SealedChange, Space, SpaceScope,
@@ -21,25 +20,31 @@ fn changed() -> DomainError {
 }
 
 impl PgSealedRepository {
-    async fn lock_audience(
+    pub async fn begin_project_publication(
         &self,
-        plan: &ProjectPublication,
+        owner: Uuid,
     ) -> DomainResult<Transaction<'static, Postgres>> {
+        self.pool.begin_write(owner).await
+    }
+
+    async fn lock_audience(
+        tx: &mut Transaction<'_, Postgres>,
+        plan: &ProjectPublication,
+    ) -> DomainResult<()> {
         let owner = plan.account.id;
-        let mut tx = self.pool.begin_write(owner).await?;
         sqlx::query("SELECT owner_id FROM sealed_accounts WHERE owner_id=$1 FOR UPDATE")
             .bind(owner)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(failed)?;
         sqlx::query(LOCK_SPACES)
             .bind(vec![owner, plan.goal.id, plan.project.id])
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(failed)?;
         let current = sqlx::query_as::<_, SpaceRow>(SPACES)
             .bind(owner)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await
             .map_err(failed)?
             .into_iter()
@@ -59,7 +64,7 @@ impl PgSealedRepository {
              WHERE space_id=$1 ORDER BY account_id FOR SHARE",
         )
         .bind(plan.goal.id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(failed)?;
         if members.len() != plan.members.len()
@@ -73,24 +78,12 @@ impl PgSealedRepository {
         {
             return Err(changed());
         }
-        Ok(tx)
-    }
-
-    /// Check the observed audience both before staging any keys and at publication.
-    pub async fn reserve_project_group(&self, plan: &ProjectPublication) -> DomainResult<()> {
-        let mut tx = self.lock_audience(plan).await?;
-        sqlx::query("INSERT INTO pending_project_groups (id,owner_id,kid) VALUES ($1,$2,$3)")
-            .bind(plan.project.id)
-            .bind(plan.account.id)
-            .bind(&plan.kid)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        tx.commit().await.map_err(failed)
+        Ok(())
     }
 
     pub async fn publish_project(
         &self,
+        tx: &mut Transaction<'_, Postgres>,
         plan: &ProjectPublication,
         changes: &[SealedChange],
     ) -> DomainResult<()> {
@@ -125,10 +118,7 @@ impl PgSealedRepository {
         {
             return Err(changed());
         }
-        let mut tx = self.lock_audience(plan).await?;
-        sqlx::query("DELETE FROM pending_project_groups WHERE id=$1 AND owner_id=$2 AND kid=$3 RETURNING id")
-            .bind(group).bind(owner).bind(&plan.kid)
-            .fetch_optional(&mut *tx).await.map_err(failed)?.ok_or_else(changed)?;
+        Self::lock_audience(tx, plan).await?;
         sqlx::query(
             "INSERT INTO sealed_spaces(id, owner_id, history, kind, record_id, goal_id)
                      VALUES ($1,$2,$3,'project',$4,$5)",
@@ -138,53 +128,12 @@ impl PgSealedRepository {
         .bind(plan.project.history)
         .bind(id)
         .bind(goal)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(failed)?;
-        if !write(
-            &mut tx,
-            &changes.iter().collect(),
-            Some(self.sealed_max_bytes),
-        )
-        .await?
-        {
+        if !write(tx, &changes.iter().collect(), Some(self.sealed_max_bytes)).await? {
             return Err(changed());
         }
-        tx.commit().await.map_err(failed)
-    }
-
-    pub async fn pending_groups(&self) -> DomainResult<Vec<Uuid>> {
-        sqlx::query_scalar("SELECT id FROM pending_project_groups")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)
-    }
-
-    /// Lock the marker so even a lost COMMIT response cannot undo a published group.
-    pub async fn unpublished_group(&self, group: Uuid) -> DomainResult<Option<(Uuid, String)>> {
-        sqlx::query_as(
-            "SELECT owner_id,kid FROM pending_project_groups
-            WHERE id=$1 AND NOT EXISTS (SELECT FROM sealed_spaces WHERE id=$1) FOR UPDATE",
-        )
-        .bind(group)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)
-    }
-
-    pub async fn forget_pending_group(
-        &self,
-        group: Uuid,
-        owner: Uuid,
-        kid: &str,
-    ) -> DomainResult<()> {
-        sqlx::query("DELETE FROM pending_project_groups WHERE id=$1 AND owner_id=$2 AND kid=$3")
-            .bind(group)
-            .bind(owner)
-            .bind(kid)
-            .execute(&self.pool)
-            .await
-            .map_err(failed)?;
         Ok(())
     }
 }

@@ -631,7 +631,7 @@ async fn vault_creation_and_renewal_survive_answers_that_never_arrive(pool: DbPo
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn goal_and_project_text_accepts_the_escaped_field_limit_on_the_device(pool: DbPool) {
-    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (router, user, admin) = raw_sessions_with_storage(pool, None).await;
     let (device, keys) = start(&line(&router, &user, false), &user).await;
     let hosted = Client {
         router: &router,
@@ -656,7 +656,7 @@ async fn goal_and_project_text_accepts_the_escaped_field_limit_on_the_device(poo
         let refused = hosted
             .write("POST", collection, None, values(&original))
             .await;
-        assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(refused.status, StatusCode::NOT_FOUND);
         let mut too_long = values(&original);
         too_long["description"] = json!(oversized);
         let refused = try_ask(&device, "POST", collection, "", too_long.clone()).await;
@@ -701,7 +701,7 @@ async fn goal_and_project_text_accepts_the_escaped_field_limit_on_the_device(poo
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn task_and_subtask_descriptions_accept_the_escaped_field_limit(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool, None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
     let (device, keys) = start(&line(&router, &user, false), &user).await;
     let project = create(&device, PROJECTS, json!({"title":"Text limits"})).await;
     let project_path = format!("{PROJECTS}/{project}");

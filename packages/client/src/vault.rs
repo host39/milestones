@@ -1,8 +1,8 @@
 //! An account always has sealed records. The vault controls who can open them.
 
 use rsauth::vault::{
-    Access, Current, DeviceKey, Header, Identity, Keys, Memory, RetiredKey, Slot, Standing,
-    VaultError, standing,
+    Access, Caller, Current, DeviceKey, GroupPage, GroupState, Header, Identity, KeyRing, Keys,
+    Memory, RetiredKey, Slot, Standing, Trust, VaultError, standing,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::engine::{Engine, require_recovery};
 use crate::fault::Fault;
-use crate::keys::{GROUPS, Membership, VAULT};
+use crate::keys::{GROUPS, VAULT};
 use crate::random;
 use crate::server::{Api, Server};
 use crate::state::State;
@@ -209,12 +209,14 @@ impl<S: Server> Engine<S> {
         if header.access() != Access::Server {
             return Err(VaultError::OnlyMyDevices.into());
         }
-        let groups = self.open_groups(&mut state).await?;
+        let (groups, trust) = self.rotation_groups(&mut state).await?;
+        let mut sharing = state.circle.vault_state();
+        sharing.trust = &trust;
         let closing = keys.only_my_devices(
             &mut random,
             current(&state, &header),
             slots,
-            state.circle.vault_state(),
+            sharing,
             &groups,
         )?;
         let circle = state.circle.renewed(closing.identity, closing.trust);
@@ -240,8 +242,7 @@ impl<S: Server> Engine<S> {
                 None
             }
         };
-        self.open_groups(&mut state).await?;
-        let mut trust = state.circle.trust.clone();
+        let (groups, mut trust) = self.rotation_groups(&mut state).await?;
         let identity = trust.replace(&mut random, &state.circle.identity)?;
         let circle = state.circle.renewed(identity, trust);
         let mut sharing = circle.vault_state();
@@ -251,6 +252,7 @@ impl<S: Server> Engine<S> {
             current(&state, &header),
             slots,
             sharing,
+            &groups,
             server.as_deref(),
         )?;
         self.api()
@@ -274,27 +276,75 @@ impl<S: Server> Engine<S> {
         self.read_vault(state).await
     }
 
-    async fn open_groups(&self, state: &mut State) -> Result<Vec<String>, Fault> {
+    async fn rotation_groups(&self, state: &mut State) -> Result<(KeyRing, Trust), Fault> {
         let api = self.api();
-        let access = state.access();
-        let mut ids = Vec::new();
-        for membership in api.list::<Membership>(GROUPS.to_owned()).await? {
-            let id = membership.id;
-            let owner = match state.spaces.get(&id) {
-                Some(held) => Some(held.info.owner.id),
-                None if membership.manager => Some(self.account()),
-                None => None,
+        let caller = Caller {
+            identity: &state.circle.identity,
+            keys: &state.ring.current,
+            access: state.access(),
+        };
+        let mut groups = KeyRing::new();
+        let mut trust = state.circle.trust.clone();
+        let mut round = groups.begin(caller.access, &trust);
+        loop {
+            let page: GroupPage = api.get(format!("{GROUPS}?{}", round.query())).await?;
+            if caller.access == Access::OnlyMyDevices
+                && !page.more
+                && page.position < trust.position()
+            {
+                return Err(VaultError::Restored.into());
+            }
+            if !round.add(caller.keys, page)? {
+                break;
+            }
+        }
+        if round.revision() != state.circle.vault_state().revision {
+            state.stale = true;
+            return Err(Fault::rule(
+                "Sharing changed while preparing to replace your key. Try again.",
+                "SHARING_CONFLICT",
+            ));
+        }
+        let waiting = groups.apply(caller, &mut trust, round)?;
+        if !waiting.is_empty() {
+            let mut answers = Vec::new();
+            for (id, from) in waiting {
+                let group = api
+                    .find::<GroupState>(format!("{GROUPS}/{id}?from={from}"))
+                    .await?;
+                answers.push((id, group));
+            }
+            if let Some((_, error)) = groups
+                .retry(caller, &mut trust, answers)?
+                .into_iter()
+                .next()
+            {
+                return Err(error.into());
+            }
+        }
+        for (id, group) in groups.groups() {
+            let Some(signed) = group.header() else {
+                // The ring checked that the private slot opens with this account's key.
+                continue;
             };
-            let Some(owner) = owner else {
+            let id = id.parse::<Uuid>().map_err(|_| VaultError::Seal)?;
+            let owner = state
+                .spaces
+                .get(&id)
+                .map_or(self.account(), |held| held.info.owner.id);
+            let owner = owner.to_string();
+            if !signed
+                .managers()
+                .map(|member| member.account.as_str())
+                .eq([owner.as_str()])
+            {
                 return Err(Fault::rule(
                     "Finish joining or leaving your shared spaces before replacing your key.",
                     "SHARING_UNAVAILABLE",
                 ));
-            };
-            state.circle.open_group(&api, id, owner, access).await?;
-            ids.push(id.to_string());
+            }
         }
-        Ok(ids)
+        Ok((groups, trust))
     }
 
     async fn finish_rotation(&self, state: &mut State) {

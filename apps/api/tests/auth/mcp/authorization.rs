@@ -10,11 +10,13 @@ use sqlx::PgConnection;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::mcp::{MCP, app_with_storage, call, connection, message, project, rpc, tokens};
+use crate::mcp::{
+    MCP, app_with_storage, call, connection, group_ids, message, project, rpc, tokens,
+};
 use crate::resources::Client;
 use crate::{Reply, config, data, register};
 
-async fn blocked(connection: &mut PgConnection) {
+pub(super) async fn blocked(connection: &mut PgConnection) {
     timeout(Duration::from_secs(10), async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
@@ -169,11 +171,11 @@ async fn hosted_project_move_requires_current_grant_and_provider_seats(pool: DbP
     crate::sharing::join(&owner, &member, &path, "colleague", "editor").await;
     let private = project(&owner, "Keep private").await;
     let (writer, id) = connection(&owner, "First", true, false, None).await;
-    let (other, _) = connection(&owner, "Second", true, false, None).await;
+    let (other, other_id) = connection(&owner, "Second", true, false, None).await;
     assert_eq!(member.get(&path).await.status, axum::http::StatusCode::OK);
     let owner = auth.service().verify(owner.token).await.unwrap();
     let member = auth.service().verify(member.token).await.unwrap();
-    let groups = auth.sharing().groups(&owner).await.unwrap();
+    let groups = group_ids(&auth, &owner).await;
     assert_eq!(groups.len(), 1);
     let request = message(
         "tools/call",
@@ -197,33 +199,26 @@ async fn hosted_project_move_requires_current_grant_and_provider_seats(pool: DbP
     }
     lock.commit().await.unwrap();
     refused(change.await);
-    assert_eq!(auth.sharing().groups(&owner).await.unwrap(), groups);
+    assert_eq!(group_ids(&auth, &owner).await, groups);
 
     // Keep the app's initial audience intact but make the corresponding provider
     // seat unavailable before the job asks RSAuth to authorize publication.
     let mut lock = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE pending_project_groups IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *lock)
+    sqlx::query("SELECT token_id FROM mcp_connections WHERE token_id=$1 FOR UPDATE")
+        .bind(other_id.parse::<Uuid>().unwrap())
+        .fetch_one(&mut *lock)
         .await
         .unwrap();
     let change = rpc(&app, Some(&other), MCP, request, &[]);
     tokio::pin!(change);
     tokio::select! {
         () = blocked(&mut lock) => {}
-        _ = &mut change => panic!("move finished before reserving the group"),
+        _ = &mut change => panic!("move finished before locking the grant"),
     }
-    auth.sharing()
-        .leave(&member, groups[0].group)
-        .await
-        .unwrap();
+    auth.sharing().leave(&member, groups[0]).await.unwrap();
     lock.commit().await.unwrap();
     refused(change.await);
-    assert_eq!(auth.sharing().groups(&owner).await.unwrap(), groups);
-    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM pending_project_groups")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(pending, 0);
+    assert_eq!(group_ids(&auth, &owner).await, groups);
     let unchanged = call(&app, &other, "get_project", json!({"projectId":private}))
         .await
         .unwrap();
@@ -284,7 +279,7 @@ async fn hosted_create_and_copy_refuse_shared_goals_before_writing(pool: DbPool)
     .unwrap();
 
     let principal = auth.service().verify(owner.token).await.unwrap();
-    let groups = auth.sharing().groups(&principal).await.unwrap();
+    let groups = group_ids(&auth, &principal).await;
     let before = call(&app, &writer, "list_projects", json!({}))
         .await
         .unwrap();
@@ -306,7 +301,7 @@ async fn hosted_create_and_copy_refuse_shared_goals_before_writing(pool: DbPool)
         let refusal = call(&app, &writer, tool, arguments).await.unwrap_err();
         assert!(refusal.contains("Milestones app"), "{refusal}");
         assert_eq!(positions().await.unwrap(), unchanged);
-        assert_eq!(auth.sharing().groups(&principal).await.unwrap(), groups);
+        assert_eq!(group_ids(&auth, &principal).await, groups);
         assert_eq!(
             call(&app, &writer, "list_projects", json!({}))
                 .await

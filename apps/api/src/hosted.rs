@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::extract::Query;
+use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use milestones_client::{Call, Engine, Fault, HostedProject, Me, Payload, Reply, Server};
 use milestones_contracts::sealed::SaveSealedRequest;
@@ -14,8 +15,9 @@ use milestones_core::domains::mcp::McpGrant;
 use milestones_core::{DomainError, DomainResult, Role};
 use milestones_database::repositories::{WriteSession, with_mcp_write, with_write_session};
 use milestones_middleware::{Caller, HttpError, StreamSession, StreamVerifier, TokenCaller};
-use rsauth::vault::{DataKey, Keys, Kid};
-use rsauth::{AuthError, AuthMethod, AuthService, Principal, PublicKey, RsAuth, Vault};
+use rsauth::contracts::SharingGroupsQuery;
+use rsauth::vault::{DataKey, Keys, Kid, group_of, page_of};
+use rsauth::{AuthError, AuthMethod, Principal, PublicKey, RsAuth, Since, Vault};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -35,7 +37,7 @@ const TOO_LARGE_MESSAGE: &str =
 const JOB_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Hosted {
-    auth: Arc<AuthService>,
+    auth: RsAuth,
     slots: Queue,
     verifier: StreamVerifier,
 }
@@ -43,7 +45,7 @@ pub(crate) struct Hosted {
 impl Hosted {
     pub(crate) fn new(auth: &RsAuth) -> Self {
         Self {
-            auth: Arc::clone(auth.service()),
+            auth: auth.clone(),
             slots: Queue::new(1, "HOSTED_PLANNING_BUSY"),
             verifier: StreamVerifier::new(auth),
         }
@@ -101,6 +103,7 @@ impl Hosted {
             let keys_guard = state.encryption.guard_records(owner, &[]).await?;
             let user = self
                 .auth
+                .service()
                 .user(owner.into())
                 .await?
                 .filter(rsauth::User::is_active)
@@ -120,7 +123,7 @@ impl Hosted {
         // This principal only reaches the provider's read APIs in Transport.
         let principal =
             Principal::external(user.id, user.username, user.role, AuthMethod::Password);
-        let auth = Arc::clone(&self.auth);
+        let auth = self.auth.clone();
         let runtime = tokio::runtime::Handle::current();
         let remaining = JOB_TIMEOUT.saturating_sub(started.elapsed());
         self.auth
@@ -191,7 +194,7 @@ pub(crate) async fn hosted_fault(fault: Fault) -> HttpError {
 
 pub(crate) struct Transport {
     state: AppState,
-    auth: Arc<AuthService>,
+    auth: RsAuth,
     principal: Principal,
     budget: Cell<usize>,
     write: Write,
@@ -343,10 +346,19 @@ impl Transport {
                 Ok(data(public(key)))
             }
             ("GET", "/api/auth/sharing/groups") => {
-                let items: Vec<_> = sharing.groups(user).await?.into_iter().map(|place| {
-                    json!({"id": place.group.to_string(), "manager": place.manager, "accepted": place.accepted})
-                }).collect();
-                Ok(list(items))
+                let uri: Uri = call
+                    .path
+                    .parse()
+                    .map_err(|_| AuthError::validation("query", "Invalid sharing page."))?;
+                let Query(query) = Query::<SharingGroupsQuery>::try_from_uri(&uri)
+                    .map_err(|_| AuthError::validation("query", "Invalid sharing page."))?;
+                let since = Since {
+                    since: query.since.unwrap_or_default(),
+                    after: query.after,
+                    seen: query.seen,
+                };
+                let page = sharing.page(user, since).await?;
+                Ok(data(page_of(&page)))
             }
             ("GET", path) if path.starts_with("/api/auth/sharing/groups/") => {
                 let id = Uuid::try_parse(path.trim_start_matches("/api/auth/sharing/groups/"))
@@ -360,17 +372,7 @@ impl Transport {
                     .strip_prefix("from=")
                     .and_then(|epoch| epoch.parse().ok());
                 let view = sharing.group(user, id.into(), from).await?;
-                Ok(data(json!({
-                    "grant": view.grant.as_str(),
-                    "headers": view.headers.iter().map(|row| json!({
-                        "header": row.header, "signature": row.signature.as_str(),
-                    })).collect::<Vec<_>>(),
-                    "past": view.past.iter().map(|row| json!({
-                        "kid": row.kid.as_str(), "nextKid": row.next_kid.as_str(), "wrap": row.wrap.as_str(),
-                    })).collect::<Vec<_>>(),
-                    "members": view.group.members.iter().map(|row| row.user_id.to_string()).collect::<Vec<_>>(),
-                    "openToServer": view.open_to_server.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                })))
+                Ok(data(group_of(&view)))
             }
             ("GET", "/api/v1/sealed/spaces") | ("POST", "/api/v1/sealed/names") => {
                 self.sealed(call).await

@@ -85,15 +85,6 @@ pub struct SeenSharing {
     revision: i64,
 }
 
-/// A sharing group of this account, as the server lists it.
-#[derive(serde::Deserialize)]
-pub(crate) struct Membership {
-    pub id: Uuid,
-    pub manager: bool,
-    /// `false` while it is an invitation.
-    pub accepted: bool,
-}
-
 /// The current key of the vault and the ones it replaced.
 pub(crate) struct Ring {
     pub current: Keys,
@@ -310,6 +301,9 @@ impl Circle {
             .epoch(&group, access)
             .map_or_else(String::new, |epoch| format!("?from={epoch}"));
         let state: GroupState = api.get(format!("{GROUPS}/{group}{from}")).await?;
+        if state.id != group {
+            return Err(VaultError::Seal.into());
+        }
         let mut trust = self.trust.clone();
         let opened = self
             .identity

@@ -9,7 +9,6 @@ DROP TABLE sealed_members;
 DROP TABLE sealed_spaces;
 DROP FUNCTION retire_group();
 DROP TABLE retired_groups;
-DROP TABLE pending_project_groups;
 DROP TABLE vault_cleanup;
 DROP TABLE sealed_accounts;
 DROP TABLE mcp_connections;

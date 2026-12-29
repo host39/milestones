@@ -7,11 +7,11 @@ use milestones_core::Shared;
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
 use rsauth::AuthError;
-use rsauth::vault::{Access, Caller, Familiarity, Group, Seat, VaultError};
+use rsauth::vault::{Access, Caller, Familiarity, Group, GroupPage, KeyRing, Seat, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{GROUPS, Membership};
+use crate::keys::GROUPS;
 use crate::problem::Problem;
 use crate::random;
 use crate::server::{Api, Server};
@@ -326,11 +326,26 @@ impl State {
         if joined.is_empty() {
             return Ok(());
         }
-        let groups: Vec<Membership> = api.list(GROUPS.to_owned()).await?;
+        // Invitations can be accepted before the owner's key is trusted. Read their
+        // status without opening the groups or requesting their signature histories.
+        let mut round = KeyRing::new().begin(Access::Server, &self.circle.trust);
+        let mut memberships = BTreeMap::new();
+        loop {
+            let page: GroupPage = api.get(format!("{GROUPS}?{}", round.query())).await?;
+            for id in &page.gone {
+                memberships.remove(id);
+            }
+            for group in &page.groups {
+                memberships.insert(group.id.clone(), group.accepted);
+            }
+            if !round.add(&self.ring.current, page)? {
+                break;
+            }
+        }
         for id in joined {
-            let answer = match groups.iter().find(|group| group.id == id) {
-                Some(group) if group.accepted => continue,
-                Some(_) => "accept",
+            let answer = match memberships.get(&id.to_string()) {
+                Some(true) => continue,
+                Some(false) => "accept",
                 None => "rejoin",
             };
             match api.act("POST", format!("{GROUPS}/{id}/{answer}")).await {
@@ -357,12 +372,7 @@ impl State {
 }
 
 fn has_left(fault: &Fault) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Refusal {
-        error: String,
-    }
-    matches!(fault, Fault::Refused(reply) if serde_json::from_slice::<Refusal>(&reply.body)
-        .is_ok_and(|refusal| refusal.error == AuthError::LEFT_GROUP))
+    matches!(fault, Fault::Refused(reply) if reply.code() == Some(AuthError::LeftGroup.code()))
 }
 
 /// Whether the group has other people or keys than `seats`.
