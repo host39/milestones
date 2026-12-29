@@ -110,6 +110,7 @@ impl<S: Server> Engine<S> {
         // this review may rebase it. Circle::open verifies the restored sharing
         // state with the reviewed key and remembers its revision for later opens.
         seen.sharing = None;
+        seen.sealed_groups = None;
         seen.restored_at = Some(milestones_core::clock::identifier().to_string());
         Self::start(server, me, keys, seen, retired, true)
             .await
@@ -163,6 +164,7 @@ impl<S: Server> Engine<S> {
         let mut state = State::new(me.id, ring, seen.memory, circle);
         state.settled = settled;
         state.restored_at = seen.restored_at;
+        state.sealed_groups = seen.sealed_groups;
         state.name = me.name;
         state.username = me.username;
         let engine = Self {

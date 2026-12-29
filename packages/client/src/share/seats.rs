@@ -2,12 +2,16 @@
 
 use std::collections::BTreeMap;
 
+use milestones_contracts::DetailsResponse;
 use milestones_contracts::sealed::{PersonDto, SpaceDto, SpaceTargetDto};
 use milestones_core::Shared;
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
 use rsauth::AuthError;
-use rsauth::vault::{Access, Caller, Familiarity, Group, GroupPage, KeyRing, Seat, VaultError};
+use rsauth::vault::{
+    Access, Caller, Changed, Familiarity, Group, GroupPage, KeyRing, Operation, Planned, Seat,
+    VaultError,
+};
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -17,6 +21,7 @@ use crate::random;
 use crate::server::{Api, Server};
 use crate::share::title;
 use crate::state::State;
+use crate::vault::read_group_round;
 
 /// Everybody in a space, and whether this account let them in.
 type People = BTreeMap<Uuid, (PersonDto, bool)>;
@@ -233,6 +238,10 @@ impl State {
         let Some(group) = self.spaces.get(&id).and_then(|held| held.group.as_ref()) else {
             return Ok(());
         };
+        // Server-open readers verify the latest header with the current manager key.
+        if self.access() == Access::Server && group.needs_renewal(&self.circle.identity)? {
+            return self.renew_server_group(api, id, seats).await;
+        }
         let mut trust = self.circle.trust.clone();
         let (changed, change) = group.change(
             &mut random,
@@ -258,6 +267,135 @@ impl State {
         if let Some(held) = self.spaces.get_mut(&id) {
             held.group = Some(changed);
         }
+        Ok(())
+    }
+
+    async fn renew_server_group<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        id: Uuid,
+        seats: &[Seat],
+    ) -> Result<(), Fault> {
+        let name = id.to_string();
+        self.stale = true;
+        let held = self
+            .spaces
+            .get(&id)
+            .and_then(|held| held.group.as_ref())
+            .ok_or(VaultError::Unproven)?;
+        let caller = Caller {
+            identity: &self.circle.identity,
+            keys: &self.ring.current,
+            access: self.access(),
+        };
+        let mut ring = self
+            .ring
+            .open_groups(self.account, self.sealed_groups.as_deref());
+        let mut trust = self.circle.trust.clone();
+        let revision = self.circle.vault_state().revision;
+        let mut problems = read_group_round(api, caller, revision, &mut ring, &mut trust).await?;
+        if let Some(fault) = problems.remove(&name) {
+            return Err(fault);
+        }
+        let current = ring.group(&name).ok_or(VaultError::Unproven)?;
+        let header = current.header().ok_or(VaultError::Unproven)?;
+        if header != held.header()
+            || header.parent.is_some()
+            || current.members().len() != held.members().len()
+            || !current
+                .members()
+                .iter()
+                .all(|member| held.members().contains(&member.account))
+        {
+            return Err(Fault::rule(
+                "Sharing changed. Try again.",
+                "SHARING_CONFLICT",
+            ));
+        }
+        let people: rsauth::vault::People = seats
+            .iter()
+            .map(|seat| (seat.account.clone(), Some(seat.key.clone())))
+            .collect();
+        let remove: Vec<_> = header
+            .members
+            .iter()
+            .filter(|member| !people.contains_key(&member.account))
+            .map(|member| member.account.clone())
+            .collect();
+        let add: Vec<_> = people
+            .keys()
+            .filter(|account| header.member(account).is_none())
+            .cloned()
+            .collect();
+        let mut ops = Vec::new();
+        if !remove.is_empty() {
+            ops.push(Operation::Remove {
+                group: name.clone(),
+                people: remove,
+            });
+        }
+        if !add.is_empty() {
+            ops.push(Operation::Add {
+                group: name.clone(),
+                people: add,
+            });
+        }
+        ops.push(Operation::Renew {
+            group: name.clone(),
+        });
+        let Planned::Ready(plan) =
+            ring.plan(&mut random, caller, (&trust, revision), &ops, &people)?
+        else {
+            return Err(VaultError::Unproven.into());
+        };
+        let request = plan.request();
+        if request.groups.len() != 1
+            || request.groups[0].id != name
+            || !request.delete.is_empty()
+            || request.trust.is_some()
+        {
+            return Err(VaultError::Seal.into());
+        }
+        let planned = plan
+            .group(&name)
+            .and_then(|group| group.header())
+            .ok_or(VaultError::Unproven)?
+            .clone();
+        if planned.members.len() != seats.len()
+            || seats.iter().any(|seat| {
+                planned
+                    .member(&seat.account)
+                    .is_none_or(|member| member.manager != seat.manager)
+            })
+        {
+            return Err(VaultError::Seal.into());
+        }
+        let answer = api
+            .send("POST", "/api/auth/sharing/changes", request)
+            .await?;
+        let DetailsResponse { data: changed } =
+            serde_json::from_slice::<DetailsResponse<Changed>>(&answer.body)?;
+        let (group, verified_trust) = self
+            .circle
+            .checked_group(api, id, self.account, Access::Server)
+            .await?;
+        if group.header() != &planned
+            || group.members().len() != seats.len()
+            || !group
+                .members()
+                .iter()
+                .all(|account| people.contains_key(account))
+        {
+            return Err(Fault::rule(
+                "Sharing changed. Try again.",
+                "SHARING_CONFLICT",
+            ));
+        }
+        ring.done(&mut trust, *plan, &changed);
+        self.sealed_groups =
+            Some(ring.seal(&mut random, &self.ring.current, &self.account.to_string())?);
+        self.circle.trust = verified_trust;
+        self.spaces.get_mut(&id).expect("space is held").group = Some(group);
         Ok(())
     }
 

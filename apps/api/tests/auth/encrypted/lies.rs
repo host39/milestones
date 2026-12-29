@@ -2292,6 +2292,33 @@ async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     }
 }
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_group_checkpoint_survives_reopening_before_another_rotation(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (garden, tasks) = project(&owner, "Garden", "Dig").await;
+    share(&owner, garden, "root", &member).await;
+
+    let (keys, slots) = new_vault();
+    owner
+        .replace_key(keys.clone(), slots)
+        .await
+        .expect("new keys");
+    member.sync().await.expect("read the renewed group");
+    let seen = owner.seen().await;
+    assert!(seen.sealed_groups.is_some());
+    let owner = Engine::open(lines[0].clone(), me(&user), keys, Some(seen))
+        .await
+        .expect("reopen with the sealed group checkpoint");
+    let (next, slots) = new_vault();
+    owner.replace_key(next, slots).await.expect("replace again");
+    member.sync().await.expect("read the latest group");
+    assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
+    assert_eq!(titles(&member, &tasks).await, ["Dig"]);
+}
+
 /// A server's missing vault and contradictory status never reopen planning in plaintext.
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
