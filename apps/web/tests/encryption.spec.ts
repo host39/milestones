@@ -17,7 +17,7 @@ function cacheCounts(page: Page) {
   return page.evaluate(async () => {
     async function count(database: string, store: string, field: string) {
       return new Promise<number>((resolve, reject) => {
-        const request = indexedDB.open(database, 1);
+        const request = indexedDB.open(database);
         request.onerror = () => reject(request.error);
         request.onsuccess = () => {
           const db = request.result;

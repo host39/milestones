@@ -312,7 +312,7 @@ export async function synchronize() {
 
 /** Signing out closes the kept key and removes this account's snapshots from the browser. */
 export async function forget(account: string | undefined) {
-  const results = await Promise.allSettled([endSession(), account && dropKept(account)]);
+  const results = await Promise.allSettled([endSession(account), account && dropKept(account)]);
   return results.every((result) => result.status === "fulfilled");
 }
 

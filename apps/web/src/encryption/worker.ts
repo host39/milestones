@@ -23,6 +23,7 @@ import {
   readMemory,
   recordCache,
   remember,
+  trackKeptAccount,
   vaultServer,
 } from "@web/encryption/storage";
 
@@ -100,16 +101,20 @@ const calls = {
     if (owner !== account.id || !kept) {
       kept?.close();
       owner = account.id;
-      kept = await keepUnlocked(vaultServer, owner, () => {
-        unlocked = undefined;
-        post({ kind: "locked" });
-      });
+      kept = await trackKeptAccount(account.id)
+        .then(() =>
+          keepUnlocked(vaultServer, account.id, () => {
+            unlocked = undefined;
+            post({ kind: "locked" });
+          })
+        )
+        .catch(() => undefined);
     }
     const session = kept;
     const place = memoryPlace(vaultServer, name);
     const seen = await readMemory(place);
-    const saved = secret ? null : await session.load();
-    const given = saved === null ? secret : { kind: "kept" as const, keys: saved };
+    const saved = secret ? undefined : await session?.load();
+    const given = saved ? { kind: "kept" as const, keys: saved } : secret;
     try {
       const next = await Device.open(
         host(account.id, place, seen),
@@ -119,14 +124,14 @@ const calls = {
         seen,
         reviewRestore
       );
-      await session.save(await next.keys());
+      await session?.save(await next.keys());
       unlocked = next;
     } catch (error) {
       if (
         error instanceof Error &&
         (error.name === "ENCRYPTION_STARTED_OVER" || (saved && error.name === "ENCRYPTION_LOCKED"))
       )
-        await session.drop();
+        await session?.drop();
       throw error;
     }
   },

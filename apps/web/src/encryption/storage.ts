@@ -4,6 +4,7 @@ import { forgetKept } from "@rsauth/vault/kept";
 
 const records = "records";
 const memory = "memory";
+const keptAccounts = "kept";
 
 type Row = { seq: number; record: string };
 type Marker = { lease: string; complete?: { identity: string; count: number; seq: number } };
@@ -205,9 +206,31 @@ export function forgetMemory(place: string) {
   return write(memory, (store) => store.delete(place));
 }
 
+/** Record the verified account before keeping its key, so a denied startup can clean it up. */
+export function trackKeptAccount(account: string) {
+  return write(memory, (store) => store.put(true, [keptAccounts, account]));
+}
+
+async function forgetKey(account: string) {
+  await forgetKept(vaultServer, account);
+  await write(memory, (store) => store.delete([keptAccounts, account]));
+}
+
+/** The browser has one session cookie per origin. Keep only the account it verified. */
+export async function forgetOtherSessions(active?: string) {
+  const saved = await result((await read(memory)).getAllKeys(under(keptAccounts)));
+  await Promise.all(
+    saved.map(async (key) => {
+      const account = Array.isArray(key) ? key[1] : undefined;
+      if (typeof account === "string" && account !== active) await forgetKey(account);
+    })
+  );
+}
+
 /** A denied session may be the first request after a reload, before any account is known. */
-export async function endSession() {
-  await forgetKept(vaultServer);
+export async function endSession(account?: string) {
+  if (account) await forgetKey(account);
+  else await forgetOtherSessions();
   return (await result((await read(records)).count())) > 0;
 }
 
