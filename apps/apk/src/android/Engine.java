@@ -129,7 +129,14 @@ final class Engine implements Backup.Device {
         try {
             String current = place;
             if (current == null) throw new Server.Failure("LOCKED");
-            memory.see(current, invoke.getArgs().getJSONObject("seen"));
+            JSONObject seen = invoke.getArgs().getJSONObject("seen");
+            byte[] bytes = seen.toString().getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > Memory.MAX_BYTES && seen.has("sealedGroups")) {
+                // Rotation can reread the groups. Keep the vault observation readable.
+                seen.remove("sealedGroups");
+                bytes = seen.toString().getBytes(StandardCharsets.UTF_8);
+            }
+            memory.see(current, bytes);
             invoke.resolve(new JSObject());
         } catch (Exception unavailable) {
             invoke.reject("Could not save your vault memory", "UNAVAILABLE");
