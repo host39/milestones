@@ -915,25 +915,39 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     let problems = third.problems().await;
     assert_eq!((problems[0].code, problems[0].count), ("UNREADABLE", 1));
     assert_eq!((problems[1].code, problems[1].count), ("TASKS_ORPHANED", 3));
-    // A whole-account export would silently omit the three tasks. Only the
-    // readable projects can be exported as a selection.
+    verify_backups_after_project_damage(&third, &project).await;
+}
+
+async fn verify_backups_after_project_damage(device: &Engine<Line>, project: &str) {
     let all = milestones_client::BackupChoice {
         projects: None,
         include_attachments: true,
     };
-    assert_eq!(code(third.back_up(&all, None).await), "BACKUP_INCOMPLETE");
-    let archive = third
+    let archive = device.back_up(&all, None).await.expect("merge-only backup");
+    let preview = device.preview_backup(archive, None).await.expect("preview");
+    assert_eq!((preview.projects, preview.tasks), (3, 0));
+    let omissions = preview.omissions.expect("reported omissions");
+    assert_eq!(omissions.len(), 2);
+    assert!(omissions.contains(&format!("1 missing (project), first ID {project}")));
+    assert!(
+        omissions
+            .iter()
+            .any(|entry| entry.starts_with("3 work items with missing data, first ID "))
+    );
+    assert!(preview.replacement_token.is_none());
+
+    let archive = device
         .back_up(
             &milestones_client::BackupChoice {
-                projects: Some(third.owned_projects().into_iter().collect()),
+                projects: Some(device.owned_projects().into_iter().collect()),
                 include_attachments: true,
             },
             None,
         )
         .await
-        .expect("partial backup");
-    let preview = third.preview_backup(archive, None).await.expect("preview");
-    assert_eq!(preview.projects, 3);
+        .expect("selected backup");
+    let preview = device.preview_backup(archive, None).await.expect("preview");
+    assert_eq!((preview.projects, preview.tasks), (3, 0));
     assert_eq!(
         preview.omissions,
         Some(vec![format!("1 missing (project), first ID {project}")])
