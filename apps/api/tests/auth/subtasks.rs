@@ -1,9 +1,12 @@
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::ETAG;
+use milestones_client::Engine;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
+use crate::backups::preview_after;
+use crate::encrypted::{Line, line, start};
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
 use crate::tasks::{
     FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project, unavailable,
@@ -178,7 +181,22 @@ async fn remove(client: &Client<'_>, path: &str, tag: &str) {
     hidden(client, path).await;
 }
 
-async fn lifecycle(client: &Client<'_>, project: &str, task: &str, sibling: &str, leaf: &str) {
+async fn backup_work_counts(device: &Engine<Line>, mutation: &str, expected: (u32, u32, u32)) {
+    let preview = preview_after(device, mutation).await;
+    assert_eq!(
+        (preview.projects, preview.tasks, preview.subtasks),
+        expected
+    );
+}
+
+async fn lifecycle(
+    client: &Client<'_>,
+    device: &Engine<Line>,
+    project: &str,
+    task: &str,
+    sibling: &str,
+    leaf: &str,
+) {
     let archive = client
         .write("PATCH", project, Some(THIRD), json!({"archived":true}))
         .await;
@@ -199,6 +217,12 @@ async fn lifecycle(client: &Client<'_>, project: &str, task: &str, sibling: &str
     parent(client, task, "\"6\"").await;
     assert_eq!(client.get(&collection).await.body["total"], 1);
     assert_eq!(client.get(project).await.body, archive.body);
+    backup_work_counts(
+        device,
+        "archiving a project and deleting one subtask",
+        (2, 2, 1),
+    )
+    .await;
     remove(client, task, "\"6\"").await;
     unavailable(client, &collection).await;
     hidden(client, &earlier).await;
@@ -208,6 +232,7 @@ async fn lifecycle(client: &Client<'_>, project: &str, task: &str, sibling: &str
     remove(client, project, "\"5\"").await;
     unavailable(client, &remaining).await;
     hidden(client, &child).await;
+    backup_work_counts(device, "deleting a project with nested work", (1, 0, 0)).await;
     verify_deleted_activity(
         client,
         &[
@@ -306,5 +331,6 @@ async fn scopes_subtasks_and_advances_only_the_immediate_parent(pool: DbPool) {
     assert_eq!(entry["revision"], "2");
     parent(&owner, &sibling, FIRST).await;
     assert_eq!(owner.get(&garden).await.body, before.body);
-    lifecycle(&owner, &garden, &task, &sibling, &leaf).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    lifecycle(&owner, &device, &garden, &task, &sibling, &leaf).await;
 }
