@@ -1,4 +1,4 @@
-import { taskSchema } from "@milestones/contracts";
+import { descriptionInputSchema, taskSchema } from "@milestones/contracts";
 import {
   type Account,
   androidAssistant,
@@ -74,11 +74,9 @@ function validate(patch: Partial<EditDraft>) {
     return "Enter a title between 1 and 160 characters.";
   if (
     patch.description !== undefined &&
-    !taskSchema.shape.description.safeParse(patch.description).success
+    !descriptionInputSchema.safeParse(patch.description).success
   )
-    return "Check the description.";
-  if (new TextEncoder().encode(JSON.stringify(patch)).length > 64 * 1024)
-    return "Shorten the description and try again.";
+    return "Use at most 64 KiB of UTF-8 text and remove any null characters.";
   return "";
 }
 

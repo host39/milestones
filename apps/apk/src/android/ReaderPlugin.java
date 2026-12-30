@@ -19,6 +19,7 @@ import app.tauri.plugin.JSObject;
 import app.tauri.plugin.Plugin;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -1302,7 +1303,7 @@ public final class ReaderPlugin extends Plugin {
     private static final String[] entryFields = {"title", "description"};
     private static final String[] detailFields = {"title", "description", "priority", "status"};
 
-    private static String detail(JSONObject values, String field) throws Exception {
+    private static String detail(JSONObject values, String field, boolean writing) throws Exception {
         Object raw = values.opt(field);
         if (!(raw instanceof String)) throw new Server.Failure("INVALID");
         String value = (String) raw;
@@ -1316,7 +1317,8 @@ public final class ReaderPlugin extends Plugin {
                         && !whiteSpace(value.codePointBefore(value.length()));
                 break;
             case "description":
-                valid = value.length() <= 64 * 1024;
+                valid = value.length() <= Server.MAX_PLANNING_TEXT_BYTES
+                        && (!writing || value.getBytes(StandardCharsets.UTF_8).length <= Server.MAX_PLANNING_TEXT_BYTES);
                 break;
             case "priority":
                 valid = value.matches("low|medium|high|urgent");
@@ -1414,7 +1416,7 @@ public final class ReaderPlugin extends Plugin {
         if (input == null || input.length() == 0) throw new Server.Failure("INVALID");
         JSONObject patch = new JSONObject();
         for (String field : fields) {
-            if (input.has(field)) patch.put(field, detail(input, field));
+            if (input.has(field)) patch.put(field, detail(input, field, true));
         }
         if (input.length() != patch.length()) throw new Server.Failure("INVALID");
         return patch;
@@ -1471,7 +1473,7 @@ public final class ReaderPlugin extends Plugin {
             throw new Server.Failure("RESPONSE");
         JSObject result = new JSObject().put("id", id).put("revision", latest);
         for (String field : fields) {
-            String value = detail(data, field);
+            String value = detail(data, field, false);
             if (patch != null && patch.has(field) && !value.equals(patch.get(field)))
                 throw new Server.Failure("RESPONSE");
             result.put(field, session.display(value));
