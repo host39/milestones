@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/live",
-  testMatch: "recovery.live.ts",
+  testMatch: ["recovery.live.ts", "recovery-disabled.live.ts"],
   timeout: 90_000,
   workers: 1,
   use: {
