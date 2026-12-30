@@ -57,10 +57,18 @@ function failure(reason: unknown, action: keyof typeof progress) {
       return action === "save"
         ? "The backup download was invalid or incomplete. Try saving to a new file."
         : "Check the backup file and password. The backup may be damaged.";
-    case "BACKUP_TOO_LARGE":
-      return "Choose a backup within the 512 MiB limit.";
+    case "BACKUP_ROW_LIMIT":
+      return "This backup includes more than 100,000 records. Select fewer projects.";
     case "BACKUP_ATTACHMENT_LIMIT":
       return "This backup includes more than 256 attachments. Export without attachments or select fewer projects.";
+    case "BACKUP_FORMAT_LIMIT":
+      return "This backup exceeds the archive processing limits. Select fewer projects or export without attachments.";
+    case "BACKUP_INCOMPLETE":
+      return "Some records or attachments could not be included. No backup data was saved.";
+    case "BACKUP_TOO_LARGE":
+      return action === "save"
+        ? "This backup exceeds the 512 MiB limit. Select fewer projects or export without attachments."
+        : "Choose a backup within the 512 MiB limit.";
     case "BACKUP_REPLACE_CONFLICT":
       return "The workspace or backup changed, or records conflict. Preview the backup again.";
     case "BACKUP_CONFLICT":
