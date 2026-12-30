@@ -43,15 +43,21 @@ function fixtureFetch(origin, port, ca) {
 
 async function verifyMcp(page, origin, port, ca) {
   const title = "MCP SDK fixture";
-  const projectId = await page.evaluate(async (title) => {
-    const response = await fetch("/web/api/v1/projects", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Milestones-CSRF": "1" },
-      body: JSON.stringify({ title }),
-    });
-    return response.status === 201 ? (await response.json()).data?.id : null;
-  }, title);
-  assert.ok(projectId, "The signed-in fixture account created a project");
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByText("New Project", { exact: true }).click();
+  await page.getByLabel("Project Name").fill(title);
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/web/api/v1/sealed/changes" &&
+        response.request().method() === "POST"
+    ),
+    page.getByRole("button", { name: "Create Project", exact: true }).click(),
+  ]);
+  assert.ok(saved.ok(), `The browser saved the sealed project (${saved.status()})`);
+  await page.getByRole("heading", { name: title, exact: true }).waitFor();
+  const projectId = new URL(page.url()).hash.match(/^#\/projects\/([^/]+)/)?.[1];
+  assert.ok(projectId, "The browser opened the new project");
 
   const callback = createServer((_request, response) => response.end("Milestones fixture"));
   await once(callback.listen(0, "127.0.0.1"), "listening");
