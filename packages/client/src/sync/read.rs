@@ -352,7 +352,9 @@ impl State {
         if !known.usable || !owned {
             return false;
         }
-        held.copy = Copy::Outdated;
+        if held.copy != Copy::Preserved {
+            held.copy = Copy::Outdated;
+        }
         known.version = record.version;
         self.resent.push(Resent {
             space: held.info.id,
