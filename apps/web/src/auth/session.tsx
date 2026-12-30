@@ -270,7 +270,7 @@ export function Session() {
     </p>
   );
   if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
-    const { id, displayName, username, email } = state.user;
+    const { id, displayName, username, email, role } = state.user;
     if (deniedOwner === id)
       return (
         <main className="auth">
@@ -297,7 +297,7 @@ export function Session() {
           logoutFailed={error}
         >
           <Planning
-            account={{ id, displayName, username, email }}
+            account={{ id, displayName, username, email, role }}
             connection={connection}
             getConnection={getConnection}
             signOut={signOut}

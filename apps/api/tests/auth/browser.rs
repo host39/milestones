@@ -15,11 +15,14 @@ use futures_util::FutureExt;
 use milestones_api::{AppDependencies, create_app};
 use milestones_database::{DbPool, operations::migrate, repositories::KeyWrites};
 use milestones_middleware::REQUEST_ID_HEADER;
-use rsauth::opaque::{Login, Registration};
+use rsauth::opaque::{Login, Registration, generate_setup};
 use rsauth::ports::{RandomTokens, ShaDigest, TokenIssuer};
 use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
 use rsauth::vault::{Identity, OsRandom};
-use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url, bind_to_server};
+use rsauth::{
+    AuthConfig, EncryptionConfig, MfaConfig, Role, RsAuth, Signups, WebAuthnConfig, base64url,
+    bind_to_server,
+};
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::oneshot;
@@ -38,6 +41,7 @@ const PASSWORD_START: &str = "/web/api/auth/opaque/password/start";
 const PASSWORD_FINISH: &str = "/web/api/auth/opaque/password/finish";
 const MALFORMED_CHANGES: &str = "/web/api/v1/changes?ownerId=other";
 const SPACES: &str = "/api/v1/sealed/spaces";
+const ACCOUNTS: &str = "/web/api/admin/users";
 
 async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
     browser_on(unreachable(), mfa).await
@@ -1216,6 +1220,164 @@ async fn unknown_browser_routes_stay_private() {
         assert!(!response.headers.contains_key(SET_COOKIE));
     }
     assert_eq!(store.all_sessions().len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn browser_admin_can_approve_disable_and_reenable_other_accounts(pool: DbPool) {
+    migrate::prepare(&pool, true).await.expect("migrate");
+    let setup = RandomTokens.issue().0;
+    let settings = AuthConfig::builder()
+        .encryption(EncryptionConfig::new(Fakes::ENCRYPTION_KEY).expect("fixture key"))
+        .public_url(SITE)
+        .setup_token(setup.expose())
+        .opaque_setup(generate_setup())
+        .registration(Signups::Pending)
+        .build()
+        .expect("provider configuration");
+    let auth = RsAuth::builder()
+        .pool(pool.clone())
+        .config(settings)
+        .build()
+        .await
+        .expect("provider");
+    let mut settings = config();
+    settings.web_origin = Some(SITE.parse().expect("browser origin"));
+    let router = crate::app_with_storage(pool, &auth, None, settings);
+    let admin = crate::register(&router, "root", Some(setup.expose())).await;
+    let member = crate::register(&router, "gardener", None).await;
+    let fields = |session: &Value| {
+        (
+            format!("__Host-milestones={}", data(session, "token")),
+            session["data"]["user"]["id"]
+                .as_str()
+                .expect("id")
+                .to_owned(),
+        )
+    };
+    let (admin, owner) = fields(&admin);
+    let (member, target) = fields(&member);
+    let path = format!("{ACCOUNTS}/{target}");
+    let approval = format!("{path}/approve");
+    let access = |builder: Builder| builder.header(COOKIE, &admin).header(OWNER, &owner);
+    let patch = || {
+        request("PATCH", &path)
+            .header(ORIGIN, SITE)
+            .header(CSRF, "1")
+    };
+
+    unauthorized(&empty(&router, request("GET", ACCOUNTS).header(OWNER, &owner)).await);
+    let list = empty(
+        &router,
+        access(request("GET", &format!("{ACCOUNTS}?limit=1"))),
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    assert_eq!(list.body["total"], 2);
+    assert_eq!(list.body["items"][0]["id"], target);
+    assert_eq!(list.body["items"][0]["pending"], true);
+    assert_eq!(list.headers[CACHE_CONTROL], "private, no-store");
+
+    let wrong = empty(
+        &router,
+        post(&approval)
+            .header(COOKIE, &admin)
+            .header(OWNER, &target),
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(wrong.body["code"], "ACCOUNT_CHANGED");
+    let foreign = empty(
+        &router,
+        access(
+            request("POST", &approval)
+                .header(ORIGIN, "https://other.example")
+                .header(CSRF, "1"),
+        ),
+    )
+    .await;
+    assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+    let missing_csrf = empty(
+        &router,
+        access(request("POST", &approval).header(ORIGIN, SITE)),
+    )
+    .await;
+    assert_eq!(missing_csrf.status, StatusCode::FORBIDDEN);
+
+    let approved = empty(&router, access(post(&approval))).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(approved.body["data"]["pending"], false);
+    assert!(!approved.headers.contains_key(SET_COOKIE));
+    let user = |builder: Builder| builder.header(COOKIE, &member).header(OWNER, &target);
+    let denied = empty(&router, user(request("GET", ACCOUNTS))).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let denied = submit(
+        &router,
+        user(
+            request("PATCH", &format!("{ACCOUNTS}/{owner}"))
+                .header(ORIGIN, SITE)
+                .header(CSRF, "1"),
+        ),
+        json!({"disabled":true}),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let narrowed = submit(
+        &router,
+        access(patch()),
+        json!({"disabled":false,"role":"administrator"}),
+    )
+    .await;
+    assert_eq!(narrowed.status, StatusCode::BAD_REQUEST);
+    let self_update = submit(
+        &router,
+        access(
+            request("PATCH", &format!("{ACCOUNTS}/{owner}"))
+                .header(ORIGIN, SITE)
+                .header(CSRF, "1"),
+        ),
+        json!({"disabled":true}),
+    )
+    .await;
+    assert_eq!(self_update.status, StatusCode::FORBIDDEN);
+
+    for (disabled, action) in [(true, "disable"), (false, "re-enable")] {
+        let changed = submit(&router, access(patch()), json!({"disabled":disabled})).await;
+        assert_eq!(changed.status, StatusCode::OK, "{action}: {}", changed.body);
+        assert_eq!(changed.body["data"]["disabled"], disabled);
+        assert_eq!(changed.body["data"]["role"], "user");
+        assert!(!changed.headers.contains_key(SET_COOKIE));
+        unauthorized(&empty(&router, request("GET", PROFILE).header(COOKIE, &member)).await);
+    }
+
+    for builder in [
+        post(&format!("{ACCOUNTS}/invite")),
+        post(&format!("{path}/enroll")),
+        request("DELETE", &path)
+            .header(ORIGIN, SITE)
+            .header(CSRF, "1"),
+        request("GET", &path),
+    ] {
+        let hidden = empty(&router, access(builder)).await;
+        assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn browser_admin_keeps_provider_mfa_requirements() {
+    let (router, setup, _) = browser(true).await;
+    let registered = register(&router, &setup).await;
+    let (cookie, _) = session(&registered);
+    let owner = registered.body["data"]["user"]["id"].as_str().expect("id");
+    let list = empty(
+        &router,
+        request("GET", ACCOUNTS)
+            .header(COOKIE, cookie)
+            .header(OWNER, owner),
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(list.body["code"], "MFA_ENROLLMENT_REQUIRED");
 }
 
 #[tokio::test]

@@ -15,9 +15,12 @@ use milestones_core::DomainError;
 use rsauth::contracts::{DetailsResponse, SignInResponse};
 use rsauth::ports::RandomTokens;
 use rsauth::{AuthError, AuthService, RsAuth, SessionService, base64url, bearer};
+use serde::Deserialize;
 use serde_json::json;
 use url::Url;
+use uuid::Uuid;
 
+use crate::deadline::within;
 use crate::{HttpError, not_found};
 
 const SESSION: &str = "__Host-milestones";
@@ -61,18 +64,18 @@ impl BrowserAuth {
     }
 }
 
-async fn require_owner(auth: &AuthService, headers: &HeaderMap) -> Result<(), HttpError> {
+async fn require_owner(auth: &AuthService, headers: &HeaderMap) -> Result<Uuid, HttpError> {
     let token = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(bearer)
         .ok_or(AuthError::Unauthorized)?;
     // First-run accounts may still be pending. RSAuth checks the session and setup role.
-    let caller = auth.identify(token).await?;
+    let caller = auth.identify(token).await?.user_id.as_uuid();
     if !headers
         .get_all(OWNER)
         .iter()
-        .eq([caller.user_id.as_uuid().to_string().as_str()])
+        .eq([caller.to_string().as_str()])
     {
         return Err(HttpError::Status {
             status: StatusCode::PRECONDITION_FAILED,
@@ -80,7 +83,7 @@ async fn require_owner(auth: &AuthService, headers: &HeaderMap) -> Result<(), Ht
             code: "ACCOUNT_CHANGED",
         });
     }
-    Ok(())
+    Ok(caller)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -153,7 +156,7 @@ pub async fn browser_session(
 // token-issuing response to browser scripts by default.
 enum Endpoint {
     Forward,
-    Owner,
+    Owner(Option<Uuid>),
     Login,
     Register,
     Verify,
@@ -173,6 +176,17 @@ impl Endpoint {
         if *method == Method::POST && path == FORWARD_SETUP {
             return Some(Self::Forward);
         }
+        if *method == Method::GET && path == "/api/admin/users" {
+            return Some(Self::Owner(None));
+        }
+        if let Some(target) = path.strip_prefix("/api/admin/users/") {
+            let id = match *method {
+                Method::PATCH => target,
+                Method::POST => target.strip_suffix("/approve")?,
+                _ => return None,
+            };
+            return Uuid::parse_str(id).ok().map(|id| Self::Owner(Some(id)));
+        }
         let auth = path.strip_prefix("/api/auth/")?;
         // Settings lists and revokes access tokens. Creating one would show scripts its secret.
         let token = auth
@@ -188,7 +202,7 @@ impl Endpoint {
             || (*method == Method::DELETE && session)
             || (*method == Method::POST && auth == "sessions/revoke-others")
         {
-            return Some(Self::Owner);
+            return Some(Self::Owner(None));
         }
         // Encrypted accounts. These answer with sealed or public keys, never with a session.
         if matches!(auth.split('/').next(), Some("vault" | "sharing")) {
@@ -196,7 +210,7 @@ impl Endpoint {
         }
         match auth {
             "email/change" | "email/confirm" | "opaque/confirm" if *method == Method::POST => {
-                Some(Self::Owner)
+                Some(Self::Owner(None))
             }
             "opaque/password/start"
             | "opaque/password/finish"
@@ -239,7 +253,7 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
     if forward_auth_path(path) && !auth.forward {
         return not_found().await;
     }
-    let check_owner = path == FORWARD_SETUP || matches!(endpoint, Endpoint::Owner);
+    let check_owner = path == FORWARD_SETUP || matches!(endpoint, Endpoint::Owner(_));
     if request.headers().contains_key(AUTHORIZATION) {
         return HttpError::from(AuthError::Unauthorized).into_response();
     }
@@ -247,14 +261,19 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
     let mut previous = None;
     let mut response = match forward_cookie(request.headers_mut()) {
         Ok(()) => {
-            if check_owner && let Err(error) = require_owner(&auth.service, request.headers()).await
-            {
-                return error.into_response();
+            if check_owner {
+                let owner = match require_owner(&auth.service, request.headers()).await {
+                    Ok(owner) => owner,
+                    Err(error) => return error.into_response(),
+                };
+                if let Endpoint::Owner(Some(target)) = endpoint {
+                    return within(admin_change(request, next, owner, target)).await;
+                }
             }
             if post
                 && !matches!(
                     endpoint,
-                    Endpoint::Forward | Endpoint::Owner | Endpoint::Logout
+                    Endpoint::Forward | Endpoint::Owner(_) | Endpoint::Logout
                 )
             {
                 previous = request.headers().get(AUTHORIZATION).cloned();
@@ -273,7 +292,7 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
             response.headers_mut().insert(SET_COOKIE, cookie("", 0));
             response
         }
-        (Endpoint::Forward | Endpoint::Owner | Endpoint::Logout, _)
+        (Endpoint::Forward | Endpoint::Owner(_) | Endpoint::Logout, _)
         | (Endpoint::Login, StatusCode::ACCEPTED)
         | (Endpoint::Confirm, StatusCode::NO_CONTENT)
         | (Endpoint::RegisterKey, StatusCode::CREATED) => response,
@@ -287,6 +306,42 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
             .unwrap_or_else(invalid_response),
         _ => invalid_response(),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminStatusChange {
+    disabled: bool,
+}
+
+async fn admin_change(request: Request, next: Next, owner: Uuid, target: Uuid) -> Response {
+    if target == owner {
+        return HttpError::from(DomainError::forbidden(
+            "You can only manage other accounts here.",
+        ))
+        .into_response();
+    }
+    if request.method() == Method::POST {
+        return next.run(request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = to_bytes(body, 1024).await else {
+        return HttpError::Status {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            message: "Request body is too large.",
+            code: "PAYLOAD_TOO_LARGE",
+        }
+        .into_response();
+    };
+    let Ok(AdminStatusChange { disabled }) = serde_json::from_slice(&bytes) else {
+        return HttpError::from(DomainError::validation("Send only a disabled status."))
+            .into_response();
+    };
+    // RSAuth can update additional fields that the browser does not expose.
+    let body = Body::from(json!({ "disabled": disabled }).to_string());
+    let mut request = Request::from_parts(parts, body);
+    request.headers_mut().remove(CONTENT_LENGTH);
+    next.run(request).await
 }
 
 pub(crate) fn forward_cookie(headers: &mut HeaderMap) -> Result<(), AuthError> {
