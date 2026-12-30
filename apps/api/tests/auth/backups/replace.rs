@@ -87,7 +87,7 @@ async fn api_and_mcp_text_limits_survive_export_preview_and_restore(
             format!("Use at most 64 KiB of UTF-8 text. ({field})")
         );
     }
-    let description = "ø".repeat(32 * 1024);
+    let description = "\u{1}".repeat(64 * 1024);
     device
         .sync()
         .await
@@ -120,6 +120,26 @@ async fn api_and_mcp_text_limits_survive_export_preview_and_restore(
         )
         .await;
     assert_eq!(too_large.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let label = local
+        .write(
+            "POST",
+            "/api/v1/labels",
+            None,
+            json!({"name":"Launch label","description":description,"color":[1,2,3]}),
+        )
+        .await;
+    assert_eq!(label.status, StatusCode::CREATED, "{}", label.body);
+    let label_path = format!("/api/v1/labels/{}", data(&label.body, "id"));
+    let label_description = "\u{2}".repeat(64 * 1024);
+    let updated = local
+        .write(
+            "PATCH",
+            &label_path,
+            Some(FIRST),
+            json!({"description":label_description}),
+        )
+        .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
     let archive = backup(&device).await;
     let deleted = local
         .write("DELETE", &path, Some(SECOND), Value::Null)
@@ -133,6 +153,8 @@ async fn api_and_mcp_text_limits_survive_export_preview_and_restore(
     let restored = local.get(&path).await;
     assert_eq!(data(&restored.body, "readme"), readme);
     assert_eq!(data(&restored.body, "description"), description);
+    let restored_label = local.get(&label_path).await;
+    assert_eq!(data(&restored_label.body, "description"), label_description);
     tokio::fs::remove_dir_all(folder).await?;
     Ok(())
 }

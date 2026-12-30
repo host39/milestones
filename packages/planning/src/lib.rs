@@ -80,7 +80,7 @@ fn routes(device: bool) -> OpenApiRouter<Planning> {
         .merge(field_options::router())
         .merge(iterations::router())
         .merge(field_values::router())
-        .merge(labels::router())
+        .merge(labels::router(device))
         .merge(links::router())
         .merge(assignees::router())
         .merge(assignments::router())

@@ -16,13 +16,16 @@ use uuid::fmt::Hyphenated;
 
 use crate::Planning;
 use crate::access::CanView;
+use crate::device_text_route;
 use crate::input::{IfMatch, Page, ResourceId};
 
-pub fn router() -> OpenApiRouter<Planning> {
+pub fn router(device: bool) -> OpenApiRouter<Planning> {
     OpenApiRouter::new()
-        .routes(routes!(list, create))
+        .routes(routes!(list))
+        .routes(device_text_route(routes!(create), device, 2))
         .routes(routes!(available))
-        .routes(routes!(get, patch, delete))
+        .routes(routes!(get, delete))
+        .routes(device_text_route(routes!(patch), device, 2))
 }
 
 fn dto(label: &Label) -> LabelDto {

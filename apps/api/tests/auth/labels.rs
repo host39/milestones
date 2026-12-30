@@ -102,15 +102,28 @@ pub async fn invalid(router: &Router, token: &str) {
         let reply = client.write("POST", COLLECTION, None, body).await;
         failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     }
-    let reply = client
+    let too_long = client
         .write(
             "POST",
             COLLECTION,
             None,
-            json!({"name":"X".repeat(65536),"color":[0,1,2]}),
+            json!({"name":"X".repeat(65_537),"color":[0,1,2]}),
         )
         .await;
-    failure(&reply, StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE");
+    failure(&too_long, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    let too_large = client
+        .write(
+            "POST",
+            COLLECTION,
+            None,
+            json!({"name":"X".repeat(900_000),"color":[0,1,2]}),
+        )
+        .await;
+    failure(
+        &too_large,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "PAYLOAD_TOO_LARGE",
+    );
 }
 
 pub async fn create(client: &Client<'_>, project_id: Option<&str>) -> Value {
