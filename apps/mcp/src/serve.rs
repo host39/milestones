@@ -7,6 +7,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
+use crate::backups::LocalBackups;
 use crate::{Changes, Device, Error, Http, Location, Profile, Result};
 
 /// Answers the messages of one AI client.
@@ -109,6 +110,9 @@ impl Bridge {
         )?;
         let access = profile.access.clone();
         let changes = self.changes.clone();
-        Device::open(server, me, keys, seen, access, changes).await
+        let backups = LocalBackups::new(self.location.clone(), profile);
+        Ok(Device::open(server, me, keys, seen, access, changes)
+            .await?
+            .with_backups(backups))
     }
 }

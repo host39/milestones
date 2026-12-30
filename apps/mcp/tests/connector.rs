@@ -17,7 +17,7 @@ use milestones_mcp::commands::{Commands, Terminal};
 use milestones_mcp::{Access, Bridge, Changes, Error, Http, Location, Profile};
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::vault::{Access as VaultAccess, Keys, OsRandom, RecoveryKey, VaultError, new_id};
-use rsauth::{AuthConfig, EncryptionConfig, RsAuth, base64url, opaque};
+use rsauth::{AuthConfig, EncryptionConfig, RsAuth, Signups, base64url, opaque};
 use serde_json::{Value, json};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -73,6 +73,10 @@ async fn send(http: &Http, method: &str, path: &str, body: Value) -> Value {
 
 impl World {
     async fn new(pool: DbPool) -> Self {
+        Self::with_registration(pool, Signups::Off).await
+    }
+
+    async fn with_registration(pool: DbPool, registration: Signups) -> Self {
         migrate::prepare(&pool, true).await.expect("migrate");
         let (setup, key) = (RandomTokens.issue().0, RandomTokens.issue().0);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -82,6 +86,7 @@ impl World {
         let config = AuthConfig::builder()
             .setup_token(setup.expose())
             .opaque_setup(opaque::generate_setup())
+            .registration(registration)
             .public_url(&url)
             .encryption(EncryptionConfig::new(key.expose()).expect("key"))
             .access_tokens(true)
@@ -108,21 +113,7 @@ impl World {
         });
         tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let http = Http::new(&url, None).expect("server");
-        let (registration, request) =
-            opaque::Registration::start(PASSWORD, rsauth::Password::DEFAULT_MIN_CHARS)
-                .expect("start");
-        let body = json!({"username": NAME, "registrationRequest": base64url::encode(&request)});
-        let started = send(&http, "POST", "/api/auth/opaque/register/start", body).await;
-        let started = &started["data"];
-        let response = started["registrationResponse"].as_str().expect("response");
-        let response = base64url::decode(response).expect("response");
-        let record = registration.finish(PASSWORD, &response).expect("finish");
-        let body = json!({
-            "registration": started["registration"], "displayName": "Gardener",
-            "setupToken": setup.expose(), "registrationRecord": base64url::encode(&record.upload),
-        });
-        let session = send(&http, "POST", "/api/auth/opaque/register/finish", body).await;
+        let session = register(&url, NAME, Some(setup.expose())).await;
         Self {
             pool,
             url,
@@ -210,6 +201,23 @@ impl World {
         let line = format!("login --server {} --username {NAME} {options}", self.url);
         self.run(&line, answers).await
     }
+}
+
+async fn register(url: &str, username: &str, setup: Option<&str>) -> Value {
+    let http = Http::new(url, None).expect("server");
+    let (registration, request) =
+        opaque::Registration::start(PASSWORD, rsauth::Password::DEFAULT_MIN_CHARS).expect("start");
+    let body = json!({"username": username, "registrationRequest": base64url::encode(&request)});
+    let started = send(&http, "POST", "/api/auth/opaque/register/start", body).await;
+    let started = &started["data"];
+    let response = started["registrationResponse"].as_str().expect("response");
+    let response = base64url::decode(response).expect("response");
+    let record = registration.finish(PASSWORD, &response).expect("finish");
+    let body = json!({
+        "registration": started["registration"], "displayName": "Gardener",
+        "setupToken": setup, "registrationRecord": base64url::encode(&record.upload),
+    });
+    send(&http, "POST", "/api/auth/opaque/register/finish", body).await
 }
 
 async fn request(bridge: &mut Bridge, method: &str, params: Value) -> Value {
@@ -306,28 +314,64 @@ async fn first_login_creates_a_vault_without_prompting_for_a_secret(pool: DbPool
 async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
     let world = World::new(pool).await;
     let other = world.private_device().await;
+    let mut bridge = world.bridge();
+    let (project, task) = Box::pin(seed_device_only_account(&world, &mut bridge)).await;
+    let read = json!({"taskId": task["id"]});
+    let current = Box::pin(sync_device_only_edits(
+        &other,
+        &mut bridge,
+        &project,
+        &task,
+        &read,
+    ))
+    .await;
+    Box::pin(verify_device_only_undo(
+        &world,
+        &mut bridge,
+        &task,
+        &current,
+        &read,
+    ))
+    .await;
+    Box::pin(verify_device_only_privacy(
+        &world,
+        &other,
+        &mut bridge,
+        &project,
+        read,
+    ))
+    .await;
+}
+
+async fn seed_device_only_account(world: &World, bridge: &mut Bridge) -> (Value, Value) {
     let wrong = world
         .login("", &[PASSWORD, "wrong lanterns over the harbour"])
         .await;
     wrong.expect_err("a wrong passphrase");
-    let mut bridge = world.bridge();
-    let locked = call(&mut bridge, "list_projects", json!({})).await;
+    let locked = call(bridge, "list_projects", json!({})).await;
     assert!(locked.unwrap_err().contains("locked"));
     world.run("unlock", &[PASSPHRASE]).await.expect("unlocks");
 
     // Read-only until the person chooses more.
     let create = json!({"title": format!("{SECRET} shed")});
-    let refused = call(&mut bridge, "create_project", create.clone()).await;
+    let refused = call(bridge, "create_project", create.clone()).await;
     assert_eq!(refused.unwrap_err(), "Unknown tool.");
     world.run("access --write", &[]).await.expect("access");
-    let project = call(&mut bridge, "create_project", create)
+    let project = call(bridge, "create_project", create)
         .await
         .expect("created");
     let task = json!({"projectId": project["id"], "title": format!("{SECRET} roof")});
-    let task = call(&mut bridge, "create_task", task)
-        .await
-        .expect("created");
+    let task = call(bridge, "create_task", task).await.expect("created");
+    (project, task)
+}
 
+async fn sync_device_only_edits(
+    other: &Engine<Http>,
+    bridge: &mut Bridge,
+    project: &Value,
+    task: &Value,
+    read: &Value,
+) -> Value {
     // The other device has it, and this one gets what that one changes.
     other.sync().await.expect("sync");
     let path = format!(
@@ -347,31 +391,35 @@ async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    let read = json!({"taskId": task["id"]});
-    let current = call(&mut bridge, "get_task", read.clone())
-        .await
-        .expect("read");
+    let current = call(bridge, "get_task", read.clone()).await.expect("read");
     assert_eq!(current["title"], "Tiles");
 
     let file =
         json!({"taskId": task["id"], "fileName": "plan.txt", "text": format!("{SECRET} plan")});
-    let file = call(&mut bridge, "add_attachment", file)
-        .await
-        .expect("added");
+    let file = call(bridge, "add_attachment", file).await.expect("added");
     let wanted = json!({"name": "read_attachment", "arguments": {
         "taskId": task["id"], "attachmentId": file["id"],
     }});
-    let answer = request(&mut bridge, "tools/call", wanted).await;
+    let answer = request(bridge, "tools/call", wanted).await;
     assert_eq!(
         answer["result"]["content"][1]["text"],
         format!("{SECRET} plan")
     );
+    current
+}
 
+async fn verify_device_only_undo(
+    world: &World,
+    bridge: &mut Bridge,
+    task: &Value,
+    current: &Value,
+    read: &Value,
+) {
     let rename = json!({"taskId": task["id"], "revision": current["revision"], "title": "Slate"});
-    let renamed = call(&mut bridge, "update_task", rename.clone())
+    let renamed = call(bridge, "update_task", rename.clone())
         .await
         .expect("renamed");
-    call(&mut bridge, "update_task", rename)
+    call(bridge, "update_task", rename)
         .await
         .expect_err("an old revision");
     let restricted = format!("access --project {}", Uuid::now_v7());
@@ -381,9 +429,7 @@ async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
         .expect("read-only access for another project");
     let argument = json!({"changeId":renamed["changeId"]});
     assert_eq!(
-        call(&mut bridge, "undo_change", argument)
-            .await
-            .unwrap_err(),
+        call(bridge, "undo_change", argument).await.unwrap_err(),
         "Unknown tool."
     );
     let undo = format!("undo {}", renamed["changeId"].as_str().expect("change"));
@@ -396,9 +442,7 @@ async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
         .await
         .expect("restore fixture access");
     world.run(&undo, &[]).await.expect_err("undone already");
-    let current = call(&mut bridge, "get_task", read.clone())
-        .await
-        .expect("read");
+    let current = call(bridge, "get_task", read.clone()).await.expect("read");
     assert_eq!(current["title"], "Tiles");
     let outcomes: Vec<_> = world
         .changes()
@@ -418,7 +462,15 @@ async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
     ];
     let expected = expected.map(|(tool, outcome, undone)| (tool.into(), outcome.into(), undone));
     assert_eq!(outcomes, expected);
+}
 
+async fn verify_device_only_privacy(
+    world: &World,
+    other: &Engine<Http>,
+    bridge: &mut Bridge,
+    project: &Value,
+    read: Value,
+) {
     // Neither the server nor the files of this program have any content.
     assert!(!has(&world.folder, SECRET));
     assert!(!has(&world.folder, "Tiles"));
@@ -437,11 +489,11 @@ async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
     // A selected project, and one that is kept out of the Assistant.
     let selected = format!("access --project {}", Uuid::now_v7());
     world.run(&selected, &[]).await.expect("access");
-    call(&mut bridge, "get_task", read.clone())
+    call(bridge, "get_task", read.clone())
         .await
         .expect_err("not selected");
     world.run("access", &[]).await.expect("access");
-    call(&mut bridge, "get_task", read.clone())
+    call(bridge, "get_task", read.clone())
         .await
         .expect("selected");
     let project = project["id"].as_str().expect("ID");
@@ -452,12 +504,12 @@ async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
         payload: Payload::Json(json!({"excluded": true}).to_string()),
     };
     assert!(other.request(private).await.is_success());
-    call(&mut bridge, "get_task", read.clone())
+    call(bridge, "get_task", read.clone())
         .await
         .expect_err("private");
 
     world.run("lock", &[]).await.expect("locks");
-    let locked = call(&mut bridge, "get_task", read).await;
+    let locked = call(bridge, "get_task", read).await;
     assert!(locked.unwrap_err().contains("locked"));
 }
 
@@ -573,6 +625,426 @@ async fn a_server_that_goes_back_needs_the_word_of_the_person(pool: DbPool) {
     assert!(reviewed.restored_at.is_some());
 }
 
+#[cfg(unix)]
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn local_backups_follow_consent_and_project_scope(pool: DbPool) {
+    check_local_backup(pool, false).await;
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn local_backups_work_with_device_only_keys(pool: DbPool) {
+    check_local_backup(pool, true).await;
+}
+
+#[cfg(unix)]
+async fn check_local_backup(pool: DbPool, private: bool) {
+    let world = World::with_registration(pool, Signups::Open).await;
+    let editor = if private {
+        world.private_device().await
+    } else {
+        world.device().await
+    };
+    let passwords: &[&str] = if private {
+        &[PASSWORD, PASSPHRASE]
+    } else {
+        &[PASSWORD]
+    };
+    world
+        .login("--write", passwords)
+        .await
+        .expect("local sign-in");
+    let mut bridge = world.bridge();
+    check_backup_disabled(&mut bridge).await;
+    let projects = seed_backup_scope(&mut bridge, &editor).await;
+    let folder = enable_local_backup(&world, &mut bridge, &projects).await;
+    let summary = call(&mut bridge, "create_backup", json!({}))
+        .await
+        .expect("verified backup");
+    verify_backup_summary(&summary, &folder);
+    let (file, bytes) = verify_scoped_archive(&world, &folder, &projects, &summary);
+    Box::pin(restore_backup_fixture(&world.url, bytes.clone())).await;
+    let mut restarted =
+        check_restarted_backup(&world, &projects, &folder, &file, bytes, &summary).await;
+    check_backup_revoked(&world, &mut restarted, &file).await;
+    std::fs::remove_dir_all(&world.folder).unwrap();
+}
+
+#[cfg(unix)]
+struct BackupScope {
+    goal: Value,
+    allowed: Value,
+    hidden: Value,
+    other: Value,
+}
+
+#[cfg(unix)]
+impl BackupScope {
+    fn limit(&self) -> String {
+        format!(
+            "access --project {} --project {}",
+            self.allowed["id"].as_str().unwrap(),
+            self.hidden["id"].as_str().unwrap()
+        )
+    }
+}
+
+#[cfg(unix)]
+async fn check_backup_disabled(bridge: &mut Bridge) {
+    let disabled = request(bridge, "tools/list", json!({})).await;
+    assert!(!disabled.to_string().contains("create_backup"));
+    assert!(!disabled.to_string().contains("get_backup"));
+    assert!(call(bridge, "create_backup", json!({})).await.is_err());
+}
+
+#[cfg(unix)]
+async fn seed_backup_scope(bridge: &mut Bridge, editor: &Engine<Http>) -> BackupScope {
+    let goal = call(bridge, "create_goal", json!({"title":"Unselected goal"}))
+        .await
+        .unwrap();
+    let allowed = call(
+        bridge,
+        "create_project",
+        json!({"title":"Allowed planning", "goalId":goal["id"]}),
+    )
+    .await
+    .unwrap();
+    let hidden = call(
+        bridge,
+        "create_project",
+        json!({"title":"Withheld planning"}),
+    )
+    .await
+    .unwrap();
+    let other = call(
+        bridge,
+        "create_project",
+        json!({"title":"Unselected planning"}),
+    )
+    .await
+    .unwrap();
+    let task = call(
+        bridge,
+        "create_task",
+        json!({"projectId":allowed["id"], "title":"Allowed task"}),
+    )
+    .await
+    .unwrap();
+    call(
+        bridge,
+        "add_attachment",
+        json!({"taskId":task["id"], "fileName":"plan.txt", "text":"Verified attachment bytes"}),
+    )
+    .await
+    .unwrap();
+    editor
+        .sync()
+        .await
+        .expect("read the projects created on the other device");
+    let privacy = editor
+        .request(Call {
+            method: "PUT".to_owned(),
+            path: format!(
+                "/api/v1/ai/projects/{}/privacy",
+                hidden["id"].as_str().unwrap()
+            ),
+            headers: Vec::new(),
+            payload: Payload::Json(json!({"excluded":true}).to_string()),
+        })
+        .await;
+    assert!(privacy.is_success(), "{:?}", privacy.code());
+    BackupScope {
+        goal,
+        allowed,
+        hidden,
+        other,
+    }
+}
+
+#[cfg(unix)]
+async fn enable_local_backup(
+    world: &World,
+    bridge: &mut Bridge,
+    projects: &BackupScope,
+) -> PathBuf {
+    world
+        .run(&projects.limit(), &[])
+        .await
+        .expect("read-only access");
+    let folder = std::fs::canonicalize(&world.folder)
+        .unwrap()
+        .join("archives");
+    let command = format!("backups --folder {} --no-password", folder.display());
+    world.run(&command, &[]).await.expect("consent");
+    let enabled = request(bridge, "tools/list", json!({})).await;
+    for name in ["create_backup", "get_backup"] {
+        assert!(enabled.to_string().contains(name));
+    }
+    assert!(
+        call(bridge, "create_backup", json!({"folder":"/elsewhere"}))
+            .await
+            .is_err()
+    );
+    folder
+}
+
+#[cfg(unix)]
+fn verify_backup_summary(summary: &Value, folder: &Path) {
+    assert_eq!(summary["projects"], 1);
+    assert_eq!(summary["goals"], 0);
+    assert_eq!(summary["tasks"], 1);
+    assert_eq!(summary["attachments"], 1);
+    assert_eq!(summary["partial"], true);
+    assert_eq!(summary["canReplace"], false);
+    assert!(!summary["omissions"].as_array().unwrap().is_empty());
+    for marker in [
+        "Allowed planning",
+        "Allowed task",
+        "Withheld planning",
+        PASSWORD,
+        folder.to_str().unwrap(),
+    ] {
+        assert!(!summary.to_string().contains(marker));
+    }
+}
+
+#[cfg(unix)]
+fn verify_scoped_archive(
+    world: &World,
+    folder: &Path,
+    projects: &BackupScope,
+    summary: &Value,
+) -> (PathBuf, Vec<u8>) {
+    let file = folder.join(summary["filename"].as_str().unwrap());
+    let bytes = std::fs::read(&file).unwrap();
+    let contains = |needle: &str| {
+        bytes
+            .windows(needle.len())
+            .any(|part| part == needle.as_bytes())
+    };
+    assert!(contains("Allowed task"));
+    assert!(contains("Verified attachment bytes"));
+    for marker in [
+        "Unselected goal",
+        "Withheld planning",
+        "Unselected planning",
+        projects.goal["id"].as_str().unwrap(),
+        projects.hidden["id"].as_str().unwrap(),
+        projects.other["id"].as_str().unwrap(),
+    ] {
+        assert!(!contains(marker), "{marker}");
+    }
+    let (preview, full) =
+        milestones_client::check_saved_backup(bytes.clone(), None, world.owner()).unwrap();
+    assert!(!full);
+    assert_eq!(
+        (preview.projects, preview.tasks, preview.attachments),
+        (1, 1, 1)
+    );
+    (file, bytes)
+}
+
+#[cfg(unix)]
+async fn check_restarted_backup(
+    world: &World,
+    projects: &BackupScope,
+    folder: &Path,
+    file: &Path,
+    bytes: Vec<u8>,
+    summary: &Value,
+) -> Bridge {
+    let mut restarted = world.bridge();
+    assert_eq!(
+        call(&mut restarted, "get_backup", json!({})).await.unwrap(),
+        *summary
+    );
+    for count in 0..19 {
+        std::fs::File::create(folder.join(format!("milestones-quota-{count}.zip"))).unwrap();
+    }
+    let refused = call(&mut restarted, "create_backup", json!({}))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("already 20"));
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
+    let command = format!(
+        "access --project {}",
+        projects.other["id"].as_str().unwrap()
+    );
+    world
+        .run(&command, &[])
+        .await
+        .expect("changed project scope");
+    assert!(
+        call(&mut restarted, "get_backup", json!({}))
+            .await
+            .unwrap()
+            .is_null()
+    );
+    world
+        .run(&projects.limit(), &[])
+        .await
+        .expect("original scope");
+    let mut changed = bytes;
+    changed[0] ^= 1;
+    std::fs::write(file, changed).unwrap();
+    assert!(call(&mut restarted, "get_backup", json!({})).await.is_err());
+    restarted
+}
+
+#[cfg(unix)]
+async fn check_backup_revoked(world: &World, restarted: &mut Bridge, file: &Path) {
+    world.run("backups --off", &[]).await.expect("stop");
+    assert!(call(restarted, "get_backup", json!({})).await.is_err());
+    assert!(file.is_file());
+    let log = world.changes().list().unwrap();
+    let mut outcomes = log.iter().filter(|change| change.tool == "create_backup");
+    let success = outcomes.next().unwrap();
+    assert_eq!(success.outcome, "succeeded");
+    assert!(!success.can_undo());
+    assert_eq!(outcomes.next().unwrap().outcome, "failed");
+    assert!(outcomes.next().is_none());
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn local_backups_keep_deleted_assistant_excluded_projects_private(pool: DbPool) {
+    let world = World::with_registration(pool, Signups::Open).await;
+    let editor = world.device().await;
+    world.login("--write", &[PASSWORD]).await.unwrap();
+    let mut bridge = world.bridge();
+    call(
+        &mut bridge,
+        "create_project",
+        json!({"title":"Visible project"}),
+    )
+    .await
+    .unwrap();
+    let folder = std::fs::canonicalize(&world.folder)
+        .unwrap()
+        .join("archives");
+    let consent = format!("backups --folder {} --no-password", folder.display());
+    world.run(&consent, &[]).await.unwrap();
+    let full = call(&mut bridge, "create_backup", json!({})).await.unwrap();
+    assert_eq!(full["canReplace"], true);
+    let hidden = call(
+        &mut bridge,
+        "create_project",
+        json!({"title":"Hidden project"}),
+    )
+    .await
+    .unwrap();
+    let hidden_id = hidden["id"].as_str().unwrap();
+    editor.sync().await.unwrap();
+
+    let privacy = editor
+        .request(Call {
+            method: "PUT".to_owned(),
+            path: format!("/api/v1/ai/projects/{hidden_id}/privacy"),
+            headers: Vec::new(),
+            payload: Payload::Json(json!({"excluded":true}).to_string()),
+        })
+        .await;
+    assert!(privacy.is_success(), "{:?}", privacy.code());
+    let path = format!("/api/v1/projects/{hidden_id}");
+    let project = read_backup_fixture(&editor, &path).await;
+    let revision = project["data"]["revision"].as_str().unwrap();
+    let deleted = editor
+        .request(Call {
+            method: "DELETE".to_owned(),
+            path,
+            headers: vec![("if-match".to_owned(), format!("\"{revision}\""))],
+            payload: Payload::Empty,
+        })
+        .await;
+    assert!(deleted.is_success(), "{:?}", deleted.code());
+    assert!(
+        call(&mut bridge, "get_backup", json!({}))
+            .await
+            .unwrap()
+            .is_null()
+    );
+
+    let partial = call(&mut bridge, "create_backup", json!({})).await.unwrap();
+    assert_eq!(partial["projects"], 1);
+    assert_eq!(partial["partial"], true);
+    assert_eq!(partial["canReplace"], false);
+    let bytes = std::fs::read(folder.join(partial["filename"].as_str().unwrap())).unwrap();
+    assert!(
+        !bytes
+            .windows(hidden_id.len())
+            .any(|part| part == hidden_id.as_bytes())
+    );
+    let (preview, replaces) =
+        milestones_client::check_saved_backup(bytes, None, world.owner()).unwrap();
+    assert_eq!(preview.projects, 1);
+    assert!(!replaces);
+    std::fs::remove_dir_all(&world.folder).unwrap();
+}
+
+#[cfg(unix)]
+async fn restore_backup_fixture(url: &str, bytes: Vec<u8>) {
+    let receiver = register(url, "receiver", None).await;
+    let receiver_user = &receiver["data"]["user"];
+    let token = receiver["data"]["token"].as_str().unwrap();
+    let recipient = Engine::connect(
+        Http::new(url, Some(token)).unwrap(),
+        Me {
+            id: receiver_user["id"].as_str().unwrap().parse().unwrap(),
+            name: receiver_user["displayName"].as_str().unwrap().to_owned(),
+            username: "receiver".to_owned(),
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let transfer = recipient
+        .preview_backup(bytes.clone(), None)
+        .await
+        .unwrap()
+        .transfer_token
+        .expect("a new account can transfer the backed-up project");
+    recipient
+        .transfer_backup(bytes, None, transfer)
+        .await
+        .unwrap();
+    let projects = read_backup_fixture(&recipient, "/api/v1/projects").await;
+    assert_eq!(projects["total"], 1);
+    let project = &projects["items"][0];
+    assert_eq!(project["title"], "Allowed planning");
+    let tasks = format!("/api/v1/projects/{}/tasks", project["id"].as_str().unwrap());
+    let saved = read_backup_fixture(&recipient, &tasks).await;
+    assert_eq!(saved["total"], 1);
+    let task = &saved["items"][0];
+    assert_eq!(task["title"], "Allowed task");
+    let attachments = format!("{tasks}/{}/attachments", task["id"].as_str().unwrap());
+    let saved = read_backup_fixture(&recipient, &attachments).await;
+    let file_id = saved["items"][0]["id"].as_str().unwrap();
+    let restored = recipient
+        .download(&format!("{attachments}/{file_id}"))
+        .await
+        .unwrap();
+    assert_eq!(restored.file_name, "plan.txt");
+    assert_eq!(restored.bytes, b"Verified attachment bytes");
+}
+
+#[cfg(unix)]
+async fn read_backup_fixture(device: &Engine<Http>, path: &str) -> Value {
+    let reply = device
+        .request(Call {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            headers: Vec::new(),
+            payload: Payload::Empty,
+        })
+        .await;
+    assert!(reply.is_success(), "{:?}", reply.code());
+    serde_json::from_slice(&reply.body).expect("planning response")
+}
+
 #[test]
 fn what_a_program_saw_does_not_undo_a_lock() {
     let file = std::env::temp_dir().join(format!("milestones-mcp-{}.json", Uuid::now_v7()));
@@ -585,6 +1057,8 @@ fn what_a_program_saw_does_not_undo_a_lock() {
         token: None,
         keys: Some("key".to_owned()),
         access: Access::default(),
+        backups: None,
+        backup_cleanup: Vec::new(),
     };
     let mut locked = running.clone();
     locked.keys = None;

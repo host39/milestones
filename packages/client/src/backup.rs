@@ -35,6 +35,36 @@ pub struct BackupChoice {
     pub include_attachments: bool,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum BackupWriter {
+    Account,
+    Assistant,
+}
+
+/// A locally authorized backup and the scope under which it was exported.
+pub struct AssistantBackup {
+    pub file: Vec<u8>,
+    pub projects: Vec<Uuid>,
+    pub selected: bool,
+    pub unavailable_records: bool,
+    pub include_attachments: bool,
+}
+
+/// Checks the bytes stored in a local backup file without querying the account or changing it.
+pub fn check_saved_backup(
+    file: Vec<u8>,
+    password: Option<String>,
+    owner: Uuid,
+) -> Result<(BackupPreviewDto, bool), Fault> {
+    let archive = open(file, password)?;
+    if archive.len() as u64 > MAX_BYTES {
+        return Err(too_large());
+    }
+    let (preview, _) = merge::plan(Cursor::new(&archive[..]), owner, |_, _| Ok(None))?;
+    let full = preview.full_digest.is_some();
+    Ok((summary(preview, None, None), full))
+}
+
 impl From<PreviewError> for Fault {
     fn from(error: PreviewError) -> Self {
         match error.explain() {
@@ -236,6 +266,77 @@ impl<S: Server> Engine<S> {
             choice.projects.as_ref(),
             choice.include_attachments,
         )?;
+        self.write_backup(state, choice, password, backup, BackupWriter::Account)
+            .await
+    }
+
+    /// Exports only what the current connection may read, including exclusions set on the account.
+    pub async fn back_up_for_assistant(
+        &self,
+        allowed: Option<&[Uuid]>,
+        include_attachments: bool,
+        password: Option<String>,
+    ) -> Result<AssistantBackup, Fault> {
+        let mut state = self.lock().await;
+        self.update(&mut state).await?;
+        let (projects, covers_account) = self.backup_scope(allowed);
+        let unavailable = covers_account
+            && (self.store.orphaned_tasks(self.account()) > 0
+                || state.backup_omissions().next().is_some());
+        let selected = !covers_account || unavailable;
+        let choice = BackupChoice {
+            projects: selected.then(|| projects.iter().copied().collect()),
+            include_attachments,
+        };
+        if let Some(projects) = &choice.projects {
+            milestones_core::BackupProjects::new(projects.iter().copied().collect())?;
+        }
+        let backup = self.store.back_up_for_assistant(
+            self.account(),
+            choice.projects.as_ref(),
+            include_attachments,
+        )?;
+        let file = self
+            .write_backup(state, &choice, password, backup, BackupWriter::Assistant)
+            .await?;
+        Ok(AssistantBackup {
+            file,
+            projects,
+            selected,
+            unavailable_records: unavailable,
+            include_attachments,
+        })
+    }
+
+    /// Rechecks the current project grant before publishing or reading a local backup summary.
+    pub async fn current_backup_scope(
+        &self,
+        allowed: Option<&[Uuid]>,
+    ) -> Result<(Vec<Uuid>, bool), Fault> {
+        let mut state = self.lock().await;
+        self.update(&mut state).await?;
+        Ok(self.backup_scope(allowed))
+    }
+
+    fn backup_scope(&self, allowed: Option<&[Uuid]>) -> (Vec<Uuid>, bool) {
+        let projects = self
+            .assistant_projects()
+            .into_iter()
+            .filter(|id| allowed.is_none_or(|allowed| allowed.contains(id)))
+            .collect();
+        let covers_account =
+            allowed.is_none() && !self.store.has_assistant_excluded_projects(self.account());
+        (projects, covers_account)
+    }
+
+    async fn write_backup(
+        &self,
+        state: futures_util::lock::MutexGuard<'_, State>,
+        choice: &BackupChoice,
+        password: Option<String>,
+        backup: milestones_device::Backup,
+        mode: BackupWriter,
+    ) -> Result<Vec<u8>, Fault> {
         let size = export_size(
             backup.rows.values().map(Vec::len).sum(),
             backup.rows.get("attachments").map_or(0, Vec::len),
@@ -245,12 +346,26 @@ impl<S: Server> Engine<S> {
         let attachments = rows.remove("attachments").unwrap_or_default();
         let mut writer = Writer::new(Cursor::new(Vec::with_capacity(size as usize)));
         let mut omissions = backup.omissions;
-        omissions.extend(state.backup_omissions());
+        if mode == BackupWriter::Account {
+            omissions.extend(state.backup_omissions());
+        }
         for (kind, id) in omissions {
             writer.omit(kind, id);
         }
         for (item, row) in backup.files.iter().zip(attachments) {
-            let file = self.read_attachment(item).await?;
+            let file = match self.read_attachment(item).await {
+                Err(error)
+                    if mode == BackupWriter::Assistant
+                        && matches!(error.code().as_str(), "FILE_MISSING" | "NOT_FOUND") =>
+                {
+                    writer.omit(
+                        milestones_core::domains::sealed::RecordKind::Attachment,
+                        item.id(),
+                    );
+                    continue;
+                }
+                result => result?,
+            };
             writer.attach(&row, &file[..]).map_err(failed)?;
         }
         drop(state);

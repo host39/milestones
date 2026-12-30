@@ -1,4 +1,5 @@
 use std::io::{BufRead, Write};
+use std::path::Path;
 
 use milestones_client::{Engine, Me};
 use rsauth::vault::{Header, Keys, Secret, SlotKind, VaultError};
@@ -6,6 +7,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::backups;
 use crate::profile::{MAX_PROJECTS, folder};
 use crate::signin::{self, SignedIn};
 use crate::{Access, Bridge, Changes, Error, Http, Location, Profile, Result};
@@ -20,7 +22,9 @@ Usage:
   milestones-mcp lock                Forget the key, stay signed in
   milestones-mcp logout
   milestones-mcp status
-  milestones-mcp changes             What AI clients changed in an encrypted account
+  milestones-mcp backups --folder DIR [--no-password]
+  milestones-mcp backups --off
+  milestones-mcp changes             What AI clients did in an encrypted account
   milestones-mcp undo CHANGE-ID
   milestones-mcp serve               What the AI client runs
 
@@ -150,6 +154,9 @@ impl<T: Terminal> Commands<T> {
         if command == "undo" {
             return self.undo(arguments).await;
         }
+        if command == "backups" {
+            return self.backups(arguments);
+        }
         let options = Options::parse(arguments)?;
         match command {
             "serve" => Bridge::new(self.location, self.changes).run().await,
@@ -200,6 +207,22 @@ impl<T: Terminal> Commands<T> {
         }
         let http = http.with_token(&signed.token);
 
+        let mut backup_cleanup = known
+            .as_ref()
+            .map_or_else(Vec::new, |known| known.backup_cleanup.clone());
+        let backups = known.as_ref().and_then(|known| {
+            let reference = known.backups?;
+            if known
+                .account
+                .as_ref()
+                .is_some_and(|account| account.id == signed.account.id)
+            {
+                Some(reference)
+            } else {
+                backup_cleanup.push(reference);
+                None
+            }
+        });
         let mut profile = Profile {
             server: http.base().to_owned(),
             username,
@@ -208,6 +231,8 @@ impl<T: Terminal> Commands<T> {
             token: Some(signed.token.to_string()),
             keys: None,
             access: options.access.clone(),
+            backups,
+            backup_cleanup,
         };
         let keep_previous = known.as_ref().is_some_and(|known| known.token.is_some());
         if !keep_previous {
@@ -238,6 +263,7 @@ impl<T: Terminal> Commands<T> {
     }
 
     async fn unlock(&mut self, options: Options) -> Result<()> {
+        let _login = self.location.lock_login()?;
         let mut profile = self.profile()?;
         self.open_vault(&mut profile, None, &options).await?;
         self.terminal.say("Unlocked.");
@@ -332,6 +358,7 @@ impl<T: Terminal> Commands<T> {
     }
 
     async fn access(&mut self, access: Access) -> Result<()> {
+        let _login = self.location.lock_login()?;
         let mut profile = self.profile()?;
         profile.access = access;
         self.location.save(&profile)?;
@@ -340,6 +367,7 @@ impl<T: Terminal> Commands<T> {
     }
 
     fn lock(&mut self) -> Result<()> {
+        let _login = self.location.lock_login()?;
         let mut profile = self.profile()?;
         profile.keys = None;
         self.location.save(&profile)?;
@@ -350,10 +378,15 @@ impl<T: Terminal> Commands<T> {
     async fn logout(&mut self) -> Result<()> {
         let _login = self.location.lock_login()?;
         let mut profile = self.profile()?;
-        let token = profile.token.take().ok_or(Error::SignedOut)?;
+        let token = profile.token.take();
         profile.keys = None;
         profile.account = None;
-        self.location.save(&profile)?;
+        backups::record_revocation(&self.location, &mut profile)?;
+        let cleared = backups::retry_cleanup(&self.location, &mut profile);
+        let Some(token) = token else {
+            cleared?;
+            return Err(Error::SignedOut);
+        };
         let http = Http::new(&profile.server, Some(&token))?;
         match http.json("POST", "/api/auth/logout", &Value::Null).await {
             Ok(_) | Err(Error::Expired) => self.terminal.say("Signed out."),
@@ -362,6 +395,51 @@ impl<T: Terminal> Commands<T> {
             )),
         }
 
+        cleared
+    }
+
+    fn backups(&mut self, arguments: &[String]) -> Result<()> {
+        let args: Vec<_> = arguments.iter().map(String::as_str).collect();
+        let _login = self.location.lock_login()?;
+        let mut profile = self.profile()?;
+        let (folder, password) = match args.as_slice() {
+            ["--off"] => {
+                backups::record_revocation(&self.location, &mut profile)?;
+                backups::retry_cleanup(&self.location, &mut profile)?;
+                self.terminal
+                    .say("AI-requested backups are off. Existing files are still in your folder.");
+                return Ok(());
+            }
+            ["--folder", folder, "--no-password"] => {
+                self.terminal.say(
+                    "Anyone who can read the backup file can open it. Keep the folder private.",
+                );
+                (folder, None)
+            }
+            ["--folder", folder] => {
+                self.terminal
+                    .say("Keep this password. The backup cannot be opened without it.");
+                let password = self.terminal.secret("Backup password")?;
+                let confirm = self.terminal.secret("Confirm backup password")?;
+                if password != confirm {
+                    return Err(Error::refused("The backup passwords do not match."));
+                }
+                (folder, Some(password))
+            }
+            _ => {
+                return Err(Error::refused(
+                    "Use backups --folder DIR [--no-password] or backups --off.",
+                ));
+            }
+        };
+        backups::configure(
+            &self.location,
+            &mut profile,
+            Path::new(folder),
+            password.as_ref().map(|value| value.as_str()),
+        )?;
+        self.terminal
+            .say("AI-requested backups are on for this profile.");
         Ok(())
     }
 

@@ -23,7 +23,7 @@ mod taskies;
 mod vault;
 mod ways;
 
-pub use crate::backup::{BackupChoice, check_backup_size};
+pub use crate::backup::{AssistantBackup, BackupChoice, check_backup_size, check_saved_backup};
 pub use crate::bridge::Bridge;
 pub use crate::engine::{Engine, Me};
 pub use crate::fault::{Fault, vault_code};

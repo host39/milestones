@@ -118,7 +118,13 @@ A project moved by the hosted connector inherits the destination goal’s audien
 
 ## Backups
 
-Use **Settings** on a device with the account open to create or import a backup. Backup export through AI clients is tracked in [#402](https://github.com/host39/milestones/issues/402).
+To let a local AI client save backups on your computer, run `milestones-mcp backups --folder /absolute/private/folder` in a terminal. The program asks for a password twice and stores it in the system secret store. Keep the password somewhere safe. Use `--no-password` only if you want a file that anyone who can read it can open. The folder must be private to your user.
+
+The local connector adds `create_backup` and `get_backup` to opted-in profiles, including read-only profiles. A backup includes only projects the connection may read. It leaves out projects you kept out of the Assistant and checks the written file before reporting success. The AI client receives the filename and summary. Partial summaries explain the omissions and indicate that the archive cannot replace an account. The folder and file content stay on your computer.
+
+The connector stops when the folder holds 20 backups. Review local backup attempts with `milestones-mcp changes`. Run `milestones-mcp backups --off` or sign out to remove permission and the saved password. Existing files stay in the folder.
+
+Use **Settings** on a device with the account open when using a hosted connector or to import a backup. A partial backup can merge but cannot replace the account.
 
 ## Tools
 

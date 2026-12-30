@@ -101,6 +101,7 @@ struct Reader<'a> {
     /// `None` for the whole account.
     selected: Option<&'a BTreeSet<Uuid>>,
     include_attachments: bool,
+    include_linked_goals: bool,
     /// Entries of each record in the order they were made.
     history: HashMap<Uuid, Vec<&'a Event>>,
     rows: BTreeMap<&'static str, Vec<String>>,
@@ -182,7 +183,11 @@ impl<'a> Reader<'a> {
         let projects = self.projects();
         let linked: BTreeSet<Uuid> = projects
             .iter()
-            .filter_map(|row| row.header.goal_id())
+            .filter_map(|row| {
+                self.include_linked_goals
+                    .then(|| row.header.goal_id())
+                    .flatten()
+            })
             .collect();
         let mut ids = Vec::new();
         for goal in self.data.goals.values() {
@@ -205,7 +210,7 @@ impl<'a> Reader<'a> {
             let fields = project.header.fields();
             let row = json!({
                 "title": fields.title,
-                "goalId": project.header.goal_id(),
+                "goalId": self.include_linked_goals.then(|| project.header.goal_id()).flatten(),
                 "shortDescription": fields.presentation.description,
                 "readme": fields.readme,
                 "icon": fields.presentation.icon,
@@ -893,6 +898,26 @@ impl Store {
         selected: Option<&BTreeSet<Uuid>>,
         include_attachments: bool,
     ) -> DomainResult<Backup> {
+        self.read_backup(owner, selected, include_attachments, true)
+    }
+
+    /// The project selection of an AI connection excludes its projects' parent goals.
+    pub fn back_up_for_assistant(
+        &self,
+        owner: Uuid,
+        selected: Option<&BTreeSet<Uuid>>,
+        include_attachments: bool,
+    ) -> DomainResult<Backup> {
+        self.read_backup(owner, selected, include_attachments, selected.is_none())
+    }
+
+    fn read_backup(
+        &self,
+        owner: Uuid,
+        selected: Option<&BTreeSet<Uuid>>,
+        include_attachments: bool,
+        include_linked_goals: bool,
+    ) -> DomainResult<Backup> {
         self.read(|data| {
             for project in selected.into_iter().flatten() {
                 data.require_project(owner, *project)?;
@@ -909,6 +934,7 @@ impl Store {
                 owner,
                 selected,
                 include_attachments,
+                include_linked_goals,
                 history,
                 rows: BTreeMap::new(),
                 files: Vec::new(),

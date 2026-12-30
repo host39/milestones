@@ -149,6 +149,14 @@ impl Store {
         self.project_ids(owner, false)
     }
 
+    pub fn has_assistant_excluded_projects(&self, owner: Uuid) -> bool {
+        self.read(|data| {
+            data.projects
+                .values()
+                .any(|row| row.record().owner() == owner && row.assistant_excluded)
+        })
+    }
+
     fn project_ids(&self, owner: Uuid, assistant: bool) -> Vec<Uuid> {
         self.read(|data| {
             let rows = data.projects.values();
