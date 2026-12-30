@@ -1,11 +1,24 @@
 use async_trait::async_trait;
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use uuid::Uuid;
 
 use crate::{
     Activity, AppLinks, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
     PaginationOptions, Progress, TaskBatch, TaskFilter, WorkHeader, WorkParent, WorkScope,
 };
+
+/// Applied to unfinished tasks in approved projects before ordering and pagination.
+#[derive(Clone, Copy, Debug)]
+pub enum OpenTaskFilter {
+    All,
+    /// A due date in the half-open interval. No lower bound includes all earlier dates.
+    Due {
+        from: Option<Date>,
+        before: Date,
+    },
+    /// A live, unfinished predecessor must also be in an approved project.
+    Blocked,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum PlanningScope<'a> {
@@ -14,7 +27,10 @@ pub enum PlanningScope<'a> {
     /// Those of `Open` that the account works on, or on an open subtask of.
     Assigned,
     /// Open tasks in the account's own projects, limited to the approved set.
-    OwnOpen(&'a [Uuid]),
+    OwnOpen {
+        projects: &'a [Uuid],
+        filter: OpenTaskFilter,
+    },
     /// Every task in the selected projects the account can reach.
     Selected {
         projects: &'a [Uuid],
