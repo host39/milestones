@@ -135,6 +135,11 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_IP_FAILURE_LIMIT` | No | `30` | Failed sign-in attempts per client IP within the failure window |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | No | `60` | Public auth requests per client IP per minute, including bursts up to this value |
 | `AUTH_PASSWORD_RECOVERY_URL` | For password recovery mail | none | The same-origin `https://your-milestones-host/auth/recover` page. Requires `password,email` in `AUTH_METHODS` and an RSAuth mailer |
+| `AUTH_MFA` | No | `false` | Enable RSAuth authenticator and recovery codes for password sign-in on the web |
+| `AUTH_MFA_KEY` | With MFA | none | 32 random bytes in base64url. Keep it in the server secret store and back it up separately |
+| `AUTH_MFA_KEY_PREVIOUS` | No | none | Previous MFA key during rotation |
+| `AUTH_MFA_REQUIRED_ROLES` | No | none | Comma-separated roles that must enroll a second factor. Confirm that those accounts can use the web flow |
+| `AUTH_MFA_ADMIN_RESET` | No | `false` | Allow an active administrator to reset another account's second factors under RSAuth's configured step-up policy |
 | `AUTH_EMAIL_LINK_URL` | With `email` | none | Trusted email-link destination required by RSAuth's email method |
 | `AUTH_EMAIL_SECRET` | With `email` | none | At least 32 bytes of random text. Keep it in the server secret store and share it across instances |
 | `AUTH_EMAIL_SECRET_PREVIOUS` | No | none | Prior email secret during rotation |

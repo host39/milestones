@@ -173,6 +173,12 @@ for (const proof of ["email link", "email code", "administrator link"]) {
       await page.getByRole("button", { name: "Continue" }).click();
     }
     await expect(page.getByRole("heading", { name: "Choose a New Password" })).toBeFocused();
+    if (!administrator) {
+      await expect(
+        page.getByText(`This verified email still has account access: ${email}.`, { exact: false })
+      ).toBeVisible();
+      await expect(page.getByText(/1 sign-in passkey was removed/)).toBeVisible();
+    }
     await page.getByLabel("New Password", { exact: true }).fill(password);
     await page.getByLabel("Confirm New Password").fill(password);
     await page.getByRole("button", { name: "Set Password" }).click();
@@ -195,7 +201,7 @@ for (const proof of ["email link", "email code", "administrator link"]) {
 }
 
 test("disabled email recovery offers only advertised assistance", async ({ page }) => {
-  await setup(page, { methods: ["password"], passwordRecovery: false });
+  await setup(page, { methods: ["password", "email", "passkey"], passwordRecovery: false });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Forgot password?" })).toHaveCount(0);
@@ -205,4 +211,6 @@ test("disabled email recovery offers only advertised assistance", async ({ page 
   await page.goto(recovery);
   await expect(page.getByRole("heading", { name: "Recovery Unavailable" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Send Recovery Email" })).toHaveCount(0);
+  await expect(page.getByText(/request a new sign-in code/)).toHaveCount(0);
+  await expect(page.getByText(/another registered passkey/)).toHaveCount(0);
 });

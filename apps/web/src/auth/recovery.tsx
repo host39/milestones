@@ -131,11 +131,16 @@ function AccessNotice({ access }: { access: PasswordSetResponse | EnrollmentResp
       {access.passkeysEnded > 0 && (
         <p>
           {access.passkeysEnded} sign-in{" "}
-          {access.passkeysEnded === 1 ? "passkey was" : "passkeys were"} removed. Register
-          replacements in account security after you sign in.
+          {access.passkeysEnded === 1 ? "passkey was" : "passkeys were"} removed. Sign in using a
+          method available on this server.
         </p>
       )}
-      {access.signInEmail && <p>Email sign-in is still available at {access.signInEmail}.</p>}
+      {access.signInEmail && (
+        <p>
+          This verified email still has account access: {access.signInEmail}. Contact your
+          administrator if you don’t recognize it.
+        </p>
+      )}
       {access.contentNeedsKey ? (
         <p>
           Encrypted data requires an existing unlock method, such as a recovery key or an unlocked
@@ -150,15 +155,9 @@ function AccessNotice({ access }: { access: PasswordSetResponse | EnrollmentResp
 }
 
 function RecoveryHelp({ setup, forbidden }: { setup: SetupStatusResponse; forbidden: boolean }) {
-  const provider = setup.methods.some(
-    (method) => !["password", "email", "passkey", "forward"].includes(method)
-  );
+  const provider = setup.methods.includes("oidc") && setup.oidc;
   return (
     <>
-      {setup.methods.includes("email") && (
-        <p>If email sign-in is available to you, request a new sign-in code.</p>
-      )}
-      {setup.methods.includes("passkey") && <p>Try signing in with another registered passkey.</p>}
       {provider && (
         <p>For a managed account, ask your identity provider for help restoring access.</p>
       )}
