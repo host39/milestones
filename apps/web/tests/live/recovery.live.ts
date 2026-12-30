@@ -74,11 +74,99 @@ async function requestRecovery(page: Page) {
   await expect(page.getByRole("heading", { name: "Check Your Email" })).toBeVisible();
 }
 
+async function openRecoveryLink(page: Page, link: string) {
+  await page.goto(link);
+  await expect(page.getByRole("heading", { name: "Continue Password Recovery" })).toBeVisible();
+  expect(page.url() === `${origin}${recoveryPath}`).toBe(true);
+}
+
+async function interruptRecoveryLink(page: Page, previousSession: Page, link: string) {
+  let resetRequests = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/web/api/auth/password/reset") resetRequests++;
+  });
+  await openRecoveryLink(page, link);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Recover Your Password" })).toBeVisible();
+  expect(resetRequests).toBe(0);
+  expect(await sessionStatus(previousSession)).toBe(200);
+}
+
+async function rejectSpentLink(page: Page, link: string) {
+  await page.goto("/");
+  await openRecoveryLink(page, link);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("alert")).toContainText("Request a new email and try again");
+  await expect(page.getByRole("heading", { name: "Choose a New Password" })).toHaveCount(0);
+  expect(await sessionStatus(page)).toBe(401);
+  await page.close();
+}
+
+async function unlockPrivateGoal(page: Page, key: string) {
+  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: goal })).toHaveCount(0);
+  expect(await sessionStatus(page)).toBe(200);
+  await expect(page.getByLabel("Sign-in Password", { exact: true })).toHaveCount(0);
+  const recoveryKey = page.getByLabel("Recovery Key", { exact: true });
+  await expect(recoveryKey).toBeVisible();
+  await recoveryKey.fill(key);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+}
+
+async function turnOffServerAccess(page: Page, password: string) {
+  await page.getByRole("button", { name: "Recovery Tester menu" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Encryption", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Data Encryption" });
+  const enable = dialog.getByRole("button", { name: "Enable end-to-end encryption" });
+  await enable.click();
+  await dialog.getByLabel("Sign-in Password", { exact: true }).fill(password);
+  await dialog.getByRole("button", { name: "Next" }).click();
+  const key = (await dialog.locator("output").innerText()).trim();
+  await dialog.getByLabel("Last 4 Characters of Your Recovery Key").fill(key.slice(-4));
+  await enable.click();
+  await expect(dialog.getByText("End-to-end encryption is enabled.")).toBeVisible({
+    timeout: 30_000,
+  });
+  return key;
+}
+
+async function completeReset(
+  page: Page,
+  previous: Page,
+  password: string,
+  goalUrl: string,
+  key?: string
+) {
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "Choose a New Password" })).toBeVisible();
+  const replacement = randomUUID();
+  await page.getByLabel("New Password", { exact: true }).fill(replacement);
+  await page.getByLabel("Confirm New Password").fill(replacement);
+  await page.getByRole("button", { name: "Set Password" }).click();
+  await expect(page.getByRole("heading", { name: "Password Updated" })).toBeVisible();
+  if (key) {
+    await expect(page.getByText(/Encrypted data requires an existing unlock method/)).toBeVisible();
+  }
+  expect(await sessionStatus(previous)).toBe(401);
+  expect(await sessionStatus(page)).toBe(401);
+  await page.getByRole("link", { name: "Sign In", exact: true }).click();
+  await signIn(page, password);
+  await expect(page.getByRole("alert")).toContainText("Check your username and password");
+  await signIn(page, replacement);
+  if (key) await unlockPrivateGoal(page, key);
+  await expect(page.getByRole("button", { name: "Recovery Tester menu" })).toBeVisible();
+  expect(await sessionStatus(page)).toBe(200);
+  await page.goto(goalUrl);
+  await expect(page.getByRole("heading", { name: goal })).toBeVisible();
+  return replacement;
+}
+
 test("recovers by mailed code and clean link, revokes old sessions and reopens encrypted records", async ({
   browser,
   page,
 }) => {
-  let password = randomUUID();
+  const password = randomUUID();
   await page.goto("/");
   await page.getByLabel("Display name").fill("Recovery Tester");
   await page.getByLabel("Setup token").fill(setupToken);
@@ -105,53 +193,30 @@ test("recovers by mailed code and clean link, revokes old sessions and reopens e
   const goalUrl = page.url();
 
   expect(await sessionStatus(page)).toBe(200);
-  let current = page;
-  for (const proof of ["code", "link"]) {
-    await test.step(`reset with mailed ${proof}`, async () => {
-      const requester = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
-      await requestRecovery(requester);
-      const mail = await nextMail(seen);
-      let recovering = requester;
-      if (proof === "link") {
-        if (!mail.link) throw new Error("Missing recovery link in fixture mail");
-        recovering = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
-        await requester.close();
-        let resetRequests = 0;
-        recovering.on("request", (request) => {
-          if (new URL(request.url()).pathname === "/web/api/auth/password/reset") resetRequests++;
-        });
-        await recovering.goto(mail.link);
-        expect(recovering.url() === `${origin}${recoveryPath}`).toBe(true);
-        await expect(
-          recovering.getByRole("heading", { name: "Continue Password Recovery" })
-        ).toBeVisible();
-        expect(resetRequests).toBe(0);
-      } else {
-        await recovering.getByLabel("Recovery Code").fill(mail.code);
-      }
-      await recovering.getByRole("button", { name: "Continue" }).click();
-      await expect(
-        recovering.getByRole("heading", { name: "Choose a New Password" })
-      ).toBeVisible();
-      const replacement = randomUUID();
-      await recovering.getByLabel("New Password", { exact: true }).fill(replacement);
-      await recovering.getByLabel("Confirm New Password").fill(replacement);
-      await recovering.getByRole("button", { name: "Set Password" }).click();
-      await expect(recovering.getByRole("heading", { name: "Password Updated" })).toBeVisible();
-      expect(await sessionStatus(current)).toBe(401);
-      expect(await sessionStatus(recovering)).toBe(401);
-      await recovering.getByRole("link", { name: "Sign In", exact: true }).click();
-      await signIn(recovering, password);
-      await expect(recovering.getByRole("alert")).toContainText("Check your username and password");
-      await signIn(recovering, replacement);
-      await expect(recovering.getByRole("button", { name: "Recovery Tester menu" })).toBeVisible();
-      expect(await sessionStatus(recovering)).toBe(200);
-      await recovering.goto(goalUrl);
-      await expect(recovering.getByRole("heading", { name: goal })).toBeVisible();
-      password = replacement;
-      await current.close();
-      current = recovering;
-    });
-  }
-  await current.close();
+  const codePage = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
+  const changedPassword = await test.step("reset with a mailed code", async () => {
+    await requestRecovery(codePage);
+    const { code } = await nextMail(seen);
+    await codePage.getByLabel("Recovery Code").fill(code);
+    return completeReset(codePage, page, password, goalUrl);
+  });
+
+  await test.step("reset a device-only account with a clean link", async () => {
+    const key = await turnOffServerAccess(codePage, changedPassword);
+    const requester = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
+    await requestRecovery(requester);
+    const { link } = await nextMail(seen);
+    if (!link) throw new Error("Missing recovery link in fixture mail");
+    await requester.close();
+
+    const interrupted = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
+    await interruptRecoveryLink(interrupted, codePage, link);
+
+    const recovering = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
+    await openRecoveryLink(recovering, link);
+    await completeReset(recovering, codePage, changedPassword, goalUrl, key);
+    await rejectSpentLink(interrupted, link);
+    await recovering.close();
+  });
+  await codePage.close();
 });

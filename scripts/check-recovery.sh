@@ -82,18 +82,24 @@ env -i PATH="$PATH" TMPDIR="$work" "$mailpit" --disable-version-check --quiet \
 mail_pid=$!
 wait_http "$mail_pid" "$mailbox/readyz"
 
-env -i PATH="$PATH" TMPDIR="$work" ENVIRONMENT=local HOST=127.0.0.1 PORT="$api_port" \
-  LOG_LEVEL=error WEB_ROOT="$web" DB_HOST=127.0.0.1 DB_PORT="$db_port" DB_NAME=postgres DB_USER=postgres \
-  WEB_ORIGIN="$origin" AUTH_PUBLIC_URL="$origin" AUTH_METHODS=password,email AUTH_REGISTRATION=off \
-  AUTH_EMAIL_LINK_URL="$origin/auth/email" AUTH_PASSWORD_RECOVERY_URL="$origin/auth/recover" \
-  AUTH_EMAIL_SECRET="$(openssl rand -hex 32)" AUTH_SMTP_FROM="milestones@example.test" \
-  AUTH_SMTP_URL="smtp://127.0.0.1:$smtp_port" AUTH_SMTP_ALLOW_PLAIN=true AUTH_SMTP_CHECK=true \
-  bash scripts/with-env.sh "$work/.env" "$api" >"$work/api.log" 2>&1 &
-api_pid=$!
-if ! wait_http "$api_pid" "http://127.0.0.1:$api_port/health/ready"; then
-  cat "$work/api.log" >&2
-  exit 1
-fi
+start_api() {
+  local methods="$1"
+  shift
+  env -i PATH="$PATH" TMPDIR="$work" ENVIRONMENT=local HOST=127.0.0.1 PORT="$api_port" \
+    LOG_LEVEL=error WEB_ROOT="$web" DB_HOST=127.0.0.1 DB_PORT="$db_port" DB_NAME=postgres DB_USER=postgres \
+    WEB_ORIGIN="$origin" AUTH_PUBLIC_URL="$origin" AUTH_METHODS="$methods" AUTH_REGISTRATION=off \
+    "$@" bash scripts/with-env.sh "$work/.env" "$api" >"$work/api.log" 2>&1 &
+  api_pid=$!
+  if ! wait_http "$api_pid" "http://127.0.0.1:$api_port/health/ready"; then
+    cat "$work/api.log" >&2
+    exit 1
+  fi
+}
+
+start_api password,email AUTH_EMAIL_LINK_URL="$origin/auth/email" \
+  AUTH_PASSWORD_RECOVERY_URL="$origin/auth/recover" AUTH_EMAIL_SECRET="$(openssl rand -hex 32)" \
+  AUTH_SMTP_FROM="milestones@example.test" AUTH_SMTP_URL="smtp://127.0.0.1:$smtp_port" \
+  AUTH_SMTP_ALLOW_PLAIN=true AUTH_SMTP_CHECK=true
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
   -addext 'subjectAltName=IP:127.0.0.1' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
@@ -129,6 +135,16 @@ JS
 proxy_pid=$!
 wait_http "$proxy_pid" "$origin/health/ready" --cacert "$work/cert.pem"
 
-MILESTONES_RECOVERY_CERTIFICATE="$certificate_pin" MILESTONES_RECOVERY_ORIGIN="$origin" MILESTONES_RECOVERY_MAILBOX="$mailbox" \
-  MILESTONES_RECOVERY_SETUP="$setup" \
-  pnpm --filter @milestones/web exec playwright test --config playwright.recovery.config.ts --output "$work/test-results"
+run_case() {
+  MILESTONES_RECOVERY_CERTIFICATE="$certificate_pin" MILESTONES_RECOVERY_ORIGIN="$origin" \
+    MILESTONES_RECOVERY_MAILBOX="$mailbox" MILESTONES_RECOVERY_SETUP="$setup" \
+    pnpm --filter @milestones/web exec playwright test --config playwright.recovery.config.ts \
+    --output "$work/test-results" "$1"
+}
+
+run_case recovery.live.ts
+kill "$api_pid"
+wait "$api_pid"
+api_pid=
+start_api password
+run_case recovery-disabled.live.ts
