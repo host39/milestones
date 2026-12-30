@@ -37,11 +37,15 @@ async function openDevice({ directory, baseUrl, token, account, state }) {
     async kept(space) {
       return JSON.stringify(cache[space] ?? []);
     },
-    async keep(space, incoming) {
+    async keep(space, after, incoming) {
+      const previous = cache[space] ?? [];
+      if (after !== "0" && String(previous.at(-1)?.seq) !== after) return false;
       const key = (row) => `${row.kind}/${row.id}`;
-      const records = new Map((cache[space] ?? []).map((row) => [key(row), row]));
+      const prior = after === "0" ? [] : previous;
+      const records = new Map(prior.map((row) => [key(row), row]));
       for (const row of JSON.parse(incoming)) records.set(key(row), row);
       cache[space] = [...records.values()].sort((first, second) => first.seq - second.seq);
+      return true;
     },
     async dropKept(space) {
       delete cache[space];
