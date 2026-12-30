@@ -8,6 +8,7 @@ import ReactDOM from "react-dom/client";
 import { HashRouter } from "react-router-dom";
 
 captureRecoveryLanding();
+window.addEventListener("hashchange", captureRecoveryLanding);
 startPwa();
 
 const rootEl = document.getElementById("root");

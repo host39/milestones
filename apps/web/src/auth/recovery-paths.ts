@@ -3,6 +3,8 @@ export const passwordEnrollmentPath = "/auth/enroll";
 
 type Landing = { token: string } | { invalid: true };
 let landing: Landing | undefined;
+let revision = 0;
+const listeners = new Set<() => void>();
 
 /** Run before the hash-based workspace router or any network activity. */
 export function captureRecoveryLanding() {
@@ -18,6 +20,19 @@ export function captureRecoveryLanding() {
     trusted && !search && token && token.length <= 128 && fragments.size === 1
       ? { token }
       : { invalid: true };
+  revision++;
+  for (const listener of listeners) listener();
+}
+
+export function recoveryLandingRevision() {
+  return revision;
+}
+
+export function subscribeRecoveryLanding(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function recoveryLanding() {

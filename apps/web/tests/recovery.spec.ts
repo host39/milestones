@@ -214,3 +214,69 @@ test("disabled email recovery offers only advertised assistance", async ({ page 
   await expect(page.getByText(/request a new sign-in code/)).toHaveCount(0);
   await expect(page.getByText(/another registered passkey/)).toHaveCount(0);
 });
+
+test("same-tab recovery aborts the pending request and still requires confirmation", async ({
+  page,
+}) => {
+  await setup(page);
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`${api}/password/forgot`, async (route) => {
+    await held;
+    await route.abort().catch(() => undefined);
+  });
+  const authRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/web/api/auth/")) authRequests.push(path);
+  });
+  try {
+    await page.goto(recovery);
+    await page.getByLabel("Email Address").fill(email);
+    authRequests.length = 0;
+    const started = page.waitForRequest(`${api}/password/forgot`);
+    await page.getByRole("button", { name: "Send Recovery Email" }).click();
+    await started;
+    const aborted = page.waitForEvent("requestfailed", {
+      predicate: (request) => new URL(request.url()).pathname === "/web/api/auth/password/forgot",
+      timeout: 5000,
+    });
+    await page.evaluate((value) => {
+      location.hash = `token=${value}`;
+    }, token);
+    expect((await aborted).failure()?.errorText).toBe("net::ERR_ABORTED");
+    await expect(page).toHaveURL(new RegExp(`${recovery}$`));
+    await expect(page.getByRole("heading", { name: "Continue Password Recovery" })).toBeFocused();
+    expect(authRequests).toEqual(["/web/api/auth/password/forgot"]);
+
+    await page.evaluate((value) => {
+      location.hash = `token=${value}&token=duplicate`;
+    }, token);
+    await expect(page.getByRole("heading", { name: "Link Unavailable" })).toBeFocused();
+    await expect(page).toHaveURL(new RegExp(`${recovery}$`));
+    expect(authRequests).toEqual(["/web/api/auth/password/forgot"]);
+  } finally {
+    release();
+  }
+});
+
+test("same-tab administrator links reuse enrollment without starting a request", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.goto(enrollmentPath);
+  await expect(page.getByRole("heading", { name: "Recovery Unavailable" })).toBeVisible();
+  const authRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/web/api/auth/")) authRequests.push(path);
+  });
+  await page.evaluate((value) => {
+    location.hash = `token=${value}`;
+  }, enrollment);
+  await expect(page.getByRole("heading", { name: "Choose a New Password" })).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`${enrollmentPath}$`));
+  expect(authRequests).toEqual([]);
+});
