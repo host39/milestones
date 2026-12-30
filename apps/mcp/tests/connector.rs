@@ -652,7 +652,7 @@ async fn a_server_that_goes_back_needs_the_word_of_the_person(pool: DbPool) {
 #[cfg(unix)]
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn local_backups_follow_consent_and_project_scope(pool: DbPool) {
+async fn local_backups_follow_consent_and_require_whole_account_access(pool: DbPool) {
     check_local_backup(pool, false).await;
 }
 
@@ -666,11 +666,9 @@ async fn local_backups_work_with_device_only_keys(pool: DbPool) {
 #[cfg(unix)]
 async fn check_local_backup(pool: DbPool, private: bool) {
     let world = World::with_registration(pool, Signups::Open).await;
-    let editor = if private {
-        world.private_device().await
-    } else {
-        world.device().await
-    };
+    if private {
+        world.private_device().await;
+    }
     let passwords: &[&str] = if private {
         &[PASSWORD, PASSPHRASE]
     } else {
@@ -682,37 +680,18 @@ async fn check_local_backup(pool: DbPool, private: bool) {
         .expect("local sign-in");
     let mut bridge = world.bridge();
     check_backup_disabled(&mut bridge).await;
-    let projects = seed_backup_scope(&mut bridge, &editor).await;
-    let folder = enable_local_backup(&world, &mut bridge, &projects).await;
+    let project = seed_backup_account(&mut bridge).await;
+    let folder = enable_local_backup(&world, &mut bridge).await;
     let summary = call(&mut bridge, "create_backup", json!({}))
         .await
         .expect("verified backup");
     verify_backup_summary(&summary, &folder);
-    let (file, bytes) = verify_scoped_archive(&world, &folder, &projects, &summary);
+    let (file, bytes) = verify_whole_archive(&world, &folder, &summary);
     Box::pin(restore_backup_fixture(&world.url, bytes.clone())).await;
     let mut restarted =
-        check_restarted_backup(&world, &projects, &folder, &file, bytes, &summary).await;
+        check_restarted_backup(&world, &project, &folder, &file, bytes, &summary).await;
     check_backup_revoked(&world, &mut restarted, &file).await;
     std::fs::remove_dir_all(&world.folder).unwrap();
-}
-
-#[cfg(unix)]
-struct BackupScope {
-    goal: Value,
-    allowed: Value,
-    hidden: Value,
-    other: Value,
-}
-
-#[cfg(unix)]
-impl BackupScope {
-    fn limit(&self) -> String {
-        format!(
-            "access --project {} --project {}",
-            self.allowed["id"].as_str().unwrap(),
-            self.hidden["id"].as_str().unwrap()
-        )
-    }
 }
 
 #[cfg(unix)]
@@ -721,38 +700,28 @@ async fn check_backup_disabled(bridge: &mut Bridge) {
     assert!(!disabled.to_string().contains("create_backup"));
     assert!(!disabled.to_string().contains("get_backup"));
     assert!(call(bridge, "create_backup", json!({})).await.is_err());
+    assert!(call(bridge, "get_backup", json!({})).await.is_err());
 }
 
 #[cfg(unix)]
-async fn seed_backup_scope(bridge: &mut Bridge, editor: &Engine<Http>) -> BackupScope {
-    let goal = call(bridge, "create_goal", json!({"title":"Unselected goal"}))
+async fn seed_backup_account(bridge: &mut Bridge) -> Value {
+    let goal = call(bridge, "create_goal", json!({"title":"Account goal"}))
         .await
         .unwrap();
-    let allowed = call(
+    let project = call(
         bridge,
         "create_project",
-        json!({"title":"Allowed planning", "goalId":goal["id"]}),
+        json!({"title":"Backed-up planning", "goalId":goal["id"]}),
     )
     .await
     .unwrap();
-    let hidden = call(
-        bridge,
-        "create_project",
-        json!({"title":"Withheld planning"}),
-    )
-    .await
-    .unwrap();
-    let other = call(
-        bridge,
-        "create_project",
-        json!({"title":"Unselected planning"}),
-    )
-    .await
-    .unwrap();
+    call(bridge, "create_project", json!({"title":"Another project"}))
+        .await
+        .unwrap();
     let task = call(
         bridge,
         "create_task",
-        json!({"projectId":allowed["id"], "title":"Allowed task"}),
+        json!({"projectId":project["id"], "title":"Backed-up task"}),
     )
     .await
     .unwrap();
@@ -763,40 +732,12 @@ async fn seed_backup_scope(bridge: &mut Bridge, editor: &Engine<Http>) -> Backup
     )
     .await
     .unwrap();
-    editor
-        .sync()
-        .await
-        .expect("read the projects created on the other device");
-    let privacy = editor
-        .request(Call {
-            method: "PUT".to_owned(),
-            path: format!(
-                "/api/v1/ai/projects/{}/privacy",
-                hidden["id"].as_str().unwrap()
-            ),
-            headers: Vec::new(),
-            payload: Payload::Json(json!({"excluded":true}).to_string()),
-        })
-        .await;
-    assert!(privacy.is_success(), "{:?}", privacy.code());
-    BackupScope {
-        goal,
-        allowed,
-        hidden,
-        other,
-    }
+    project
 }
 
 #[cfg(unix)]
-async fn enable_local_backup(
-    world: &World,
-    bridge: &mut Bridge,
-    projects: &BackupScope,
-) -> PathBuf {
-    world
-        .run(&projects.limit(), &[])
-        .await
-        .expect("read-only access");
+async fn enable_local_backup(world: &World, bridge: &mut Bridge) -> PathBuf {
+    world.run("access", &[]).await.expect("read-only access");
     let folder = std::fs::canonicalize(&world.folder)
         .unwrap()
         .join("archives");
@@ -816,17 +757,17 @@ async fn enable_local_backup(
 
 #[cfg(unix)]
 fn verify_backup_summary(summary: &Value, folder: &Path) {
-    assert_eq!(summary["projects"], 1);
-    assert_eq!(summary["goals"], 0);
+    assert_eq!(summary["projects"], 2);
+    assert_eq!(summary["goals"], 1);
     assert_eq!(summary["tasks"], 1);
     assert_eq!(summary["attachments"], 1);
-    assert_eq!(summary["partial"], true);
-    assert_eq!(summary["canReplace"], false);
-    assert!(!summary["omissions"].as_array().unwrap().is_empty());
+    assert_eq!(summary["partial"], false);
+    assert_eq!(summary["canReplace"], true);
+    assert!(summary["omissions"].as_array().unwrap().is_empty());
     for marker in [
-        "Allowed planning",
-        "Allowed task",
-        "Withheld planning",
+        "Backed-up planning",
+        "Backed-up task",
+        "Another project",
         PASSWORD,
         folder.to_str().unwrap(),
     ] {
@@ -835,37 +776,33 @@ fn verify_backup_summary(summary: &Value, folder: &Path) {
 }
 
 #[cfg(unix)]
-fn verify_scoped_archive(
-    world: &World,
-    folder: &Path,
-    projects: &BackupScope,
-    summary: &Value,
-) -> (PathBuf, Vec<u8>) {
+fn verify_whole_archive(world: &World, folder: &Path, summary: &Value) -> (PathBuf, Vec<u8>) {
     let file = folder.join(summary["filename"].as_str().unwrap());
     let bytes = std::fs::read(&file).unwrap();
-    let contains = |needle: &str| {
-        bytes
-            .windows(needle.len())
-            .any(|part| part == needle.as_bytes())
-    };
-    assert!(contains("Allowed task"));
-    assert!(contains("Verified attachment bytes"));
     for marker in [
-        "Unselected goal",
-        "Withheld planning",
-        "Unselected planning",
-        projects.goal["id"].as_str().unwrap(),
-        projects.hidden["id"].as_str().unwrap(),
-        projects.other["id"].as_str().unwrap(),
+        "Account goal",
+        "Backed-up task",
+        "Another project",
+        "Verified attachment bytes",
     ] {
-        assert!(!contains(marker), "{marker}");
+        assert!(
+            bytes
+                .windows(marker.len())
+                .any(|part| part == marker.as_bytes()),
+            "{marker}"
+        );
     }
     let (preview, full) =
         milestones_client::check_saved_backup(bytes.clone(), None, world.owner()).unwrap();
-    assert!(!full);
+    assert!(full);
     assert_eq!(
-        (preview.projects, preview.tasks, preview.attachments),
-        (1, 1, 1)
+        (
+            preview.goals,
+            preview.projects,
+            preview.tasks,
+            preview.attachments
+        ),
+        (1, 2, 1, 1)
     );
     (file, bytes)
 }
@@ -873,7 +810,7 @@ fn verify_scoped_archive(
 #[cfg(unix)]
 async fn check_restarted_backup(
     world: &World,
-    projects: &BackupScope,
+    project: &Value,
     folder: &Path,
     file: &Path,
     bytes: Vec<u8>,
@@ -884,6 +821,7 @@ async fn check_restarted_backup(
         call(&mut restarted, "get_backup", json!({})).await.unwrap(),
         *summary
     );
+    verify_whole_account_grant(world, &mut restarted, project, folder, summary).await;
     for count in 0..19 {
         std::fs::File::create(folder.join(format!("milestones-quota-{count}.zip"))).unwrap();
     }
@@ -892,29 +830,33 @@ async fn check_restarted_backup(
         .unwrap_err();
     assert!(refused.contains("already 20"));
     assert_eq!(std::fs::read(file).unwrap(), bytes);
-    let command = format!(
-        "access --project {}",
-        projects.other["id"].as_str().unwrap()
-    );
-    world
-        .run(&command, &[])
-        .await
-        .expect("changed project scope");
-    assert!(
-        call(&mut restarted, "get_backup", json!({}))
-            .await
-            .unwrap()
-            .is_null()
-    );
-    world
-        .run(&projects.limit(), &[])
-        .await
-        .expect("original scope");
     let mut changed = bytes;
     changed[0] ^= 1;
     std::fs::write(file, changed).unwrap();
     assert!(call(&mut restarted, "get_backup", json!({})).await.is_err());
     restarted
+}
+
+#[cfg(unix)]
+async fn verify_whole_account_grant(
+    world: &World,
+    restarted: &mut Bridge,
+    project: &Value,
+    folder: &Path,
+    summary: &Value,
+) {
+    let command = format!("access --project {}", project["id"].as_str().unwrap());
+    world
+        .run(&command, &[])
+        .await
+        .expect("narrowed project grant");
+    check_backup_disabled(restarted).await;
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+    world.run("access", &[]).await.expect("whole account grant");
+    assert_eq!(
+        call(restarted, "get_backup", json!({})).await.unwrap(),
+        *summary
+    );
 }
 
 #[cfg(unix)]
@@ -934,7 +876,7 @@ async fn check_backup_revoked(world: &World, restarted: &mut Bridge, file: &Path
 #[cfg(unix)]
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn local_backups_keep_deleted_assistant_excluded_projects_private(pool: DbPool) {
+async fn local_backups_refuse_live_and_deleted_assistant_exclusions(pool: DbPool) {
     let world = World::with_registration(pool, Signups::Open).await;
     let editor = world.device().await;
     world.login("--write", &[PASSWORD]).await.unwrap();
@@ -953,6 +895,8 @@ async fn local_backups_keep_deleted_assistant_excluded_projects_private(pool: Db
     world.run(&consent, &[]).await.unwrap();
     let full = call(&mut bridge, "create_backup", json!({})).await.unwrap();
     assert_eq!(full["canReplace"], true);
+    let file = folder.join(full["filename"].as_str().unwrap());
+    let original = std::fs::read(&file).unwrap();
     let hidden = call(
         &mut bridge,
         "create_project",
@@ -972,6 +916,7 @@ async fn local_backups_keep_deleted_assistant_excluded_projects_private(pool: Db
         })
         .await;
     assert!(privacy.is_success(), "{:?}", privacy.code());
+    check_backup_disabled(&mut bridge).await;
     let path = format!("/api/v1/projects/{hidden_id}");
     let project = read_backup_fixture(&editor, &path).await;
     let revision = project["data"]["revision"].as_str().unwrap();
@@ -984,27 +929,9 @@ async fn local_backups_keep_deleted_assistant_excluded_projects_private(pool: Db
         })
         .await;
     assert!(deleted.is_success(), "{:?}", deleted.code());
-    assert!(
-        call(&mut bridge, "get_backup", json!({}))
-            .await
-            .unwrap()
-            .is_null()
-    );
-
-    let partial = call(&mut bridge, "create_backup", json!({})).await.unwrap();
-    assert_eq!(partial["projects"], 1);
-    assert_eq!(partial["partial"], true);
-    assert_eq!(partial["canReplace"], false);
-    let bytes = std::fs::read(folder.join(partial["filename"].as_str().unwrap())).unwrap();
-    assert!(
-        !bytes
-            .windows(hidden_id.len())
-            .any(|part| part == hidden_id.as_bytes())
-    );
-    let (preview, replaces) =
-        milestones_client::check_saved_backup(bytes, None, world.owner()).unwrap();
-    assert_eq!(preview.projects, 1);
-    assert!(!replaces);
+    check_backup_disabled(&mut bridge).await;
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     std::fs::remove_dir_all(&world.folder).unwrap();
 }
 
@@ -1030,20 +957,28 @@ async fn restore_backup_fixture(url: &str, bytes: Vec<u8>) {
         .await
         .unwrap()
         .transfer_token
-        .expect("a new account can transfer the backed-up project");
+        .expect("a new account can transfer the backup");
     recipient
         .transfer_backup(bytes, None, transfer)
         .await
         .unwrap();
+    let goals = read_backup_fixture(&recipient, "/api/v1/goals").await;
+    assert_eq!(goals["total"], 1);
+    assert_eq!(goals["items"][0]["title"], "Account goal");
     let projects = read_backup_fixture(&recipient, "/api/v1/projects").await;
-    assert_eq!(projects["total"], 1);
-    let project = &projects["items"][0];
-    assert_eq!(project["title"], "Allowed planning");
+    assert_eq!(projects["total"], 2);
+    let project = projects["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|project| project["title"] == "Backed-up planning")
+        .expect("restored project");
+    assert_eq!(project["goalId"], goals["items"][0]["id"]);
     let tasks = format!("/api/v1/projects/{}/tasks", project["id"].as_str().unwrap());
     let saved = read_backup_fixture(&recipient, &tasks).await;
     assert_eq!(saved["total"], 1);
     let task = &saved["items"][0];
-    assert_eq!(task["title"], "Allowed task");
+    assert_eq!(task["title"], "Backed-up task");
     let attachments = format!("{tasks}/{}/attachments", task["id"].as_str().unwrap());
     let saved = read_backup_fixture(&recipient, &attachments).await;
     let file_id = saved["items"][0]["id"].as_str().unwrap();

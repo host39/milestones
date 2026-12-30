@@ -142,14 +142,20 @@ async fn a_damaged_project_with_tasks_keeps_the_healthy_project_and_task(
     assert_eq!(changed.rows_affected(), 1);
 
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None).await?;
-    let assistant = fresh
-        .back_up_for_assistant(Some(&[Uuid::parse_str(&kept)?]), true, None)
-        .await?;
-    assert!(assistant.selected);
-    assert!(!assistant.unavailable_records);
-    let limited = fresh.preview_backup(assistant.file, None).await?;
-    assert_eq!((limited.projects, limited.tasks), (1, 1));
-    assert!(limited.omissions.is_none());
+    assert_eq!(
+        code(
+            fresh
+                .back_up_for_assistant(Some(&[Uuid::parse_str(&kept)?]), true, None)
+                .await
+        ),
+        "FULL_ACCOUNT_REQUIRED"
+    );
+
+    assert_eq!(
+        code(fresh.back_up_for_assistant(None, true, None).await),
+        "FULL_ACCOUNT_REQUIRED"
+    );
+    assert!(!fresh.current_backup_scope(None).await?.1);
 
     let archive = written(&fresh).await;
     let preview = fresh.preview_backup(archive.clone(), None).await?;
@@ -294,6 +300,10 @@ async fn a_damaged_task_keeps_its_subtask_on_the_source_and_exports_other_work(
         ])
     );
     assert!(preview.replacement_token.is_none());
+    let assistant = fresh.back_up_for_assistant(None, true, None).await?;
+    let connector_preview = fresh.preview_backup(assistant.file, None).await?;
+    assert_eq!(connector_preview.omissions, preview.omissions);
+    assert!(connector_preview.replacement_token.is_none());
     let (destination, _) = start(&line(&router, &admin, false), &admin).await;
     transfer(&destination, archive).await;
     let restored = read(&destination, projects).await;

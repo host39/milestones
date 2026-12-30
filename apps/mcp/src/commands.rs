@@ -439,7 +439,7 @@ impl<T: Terminal> Commands<T> {
             password.as_ref().map(|value| value.as_str()),
         )?;
         self.terminal
-            .say("AI-requested backups are on for this profile.");
+            .say("AI-requested backups are on when this profile can read the entire account.");
         Ok(())
     }
 

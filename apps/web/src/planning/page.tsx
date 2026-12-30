@@ -812,8 +812,8 @@ function Page({
           refreshAccount={recheckStream}
           appearance={appearance}
           setAppearance={setAppearance}
+          ownedProjects={owned(projects)}
           backup={{
-            projects: owned(projects),
             connection,
             getConnection,
             refresh,

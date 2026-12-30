@@ -5,7 +5,6 @@ use std::io::{Read, Write};
 
 use milestones_contracts::ExportRequest;
 use milestones_core::DomainError;
-use uuid::Uuid;
 
 use crate::{BackupChoice, Fault, check_backup_size};
 
@@ -47,18 +46,9 @@ pub(super) fn write(mut output: File, archive: &[u8]) -> Result<(), Fault> {
     output.write_all(archive).map_err(unavailable)
 }
 
-pub(super) fn choice(selection: ExportRequest) -> Result<BackupChoice, Fault> {
-    let projects = selection
-        .project_ids
-        .map(|ids| {
-            ids.iter()
-                .map(|id| id.parse::<Uuid>())
-                .collect::<Result<_, _>>()
-        })
-        .transpose()
-        .map_err(|_| DomainError::validation("Choose valid projects."))?;
-    Ok(BackupChoice {
-        projects,
+pub(super) fn choice(selection: ExportRequest) -> BackupChoice {
+    BackupChoice {
+        projects: None,
         include_attachments: selection.include_attachments.unwrap_or(true),
-    })
+    }
 }

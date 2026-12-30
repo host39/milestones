@@ -1,4 +1,3 @@
-import type { ExportRequest } from "@milestones/contracts";
 import {
   type Account,
   code,
@@ -6,7 +5,6 @@ import {
   needsSession,
   previewBackup,
   type Receipt,
-  readProjects,
   restoreBackup,
   saveBackup,
 } from "@web/android/api";
@@ -17,10 +15,9 @@ import {
   type Encryption,
   Password,
   Preview,
-  Selection,
 } from "@web/planning/backup-controls";
 import { Modal } from "@web/workspace/controls";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 type Props = {
   account: Account;
@@ -34,7 +31,6 @@ type Props = {
 
 type Step =
   | { kind: "export" | "import" }
-  | { kind: "save"; choice: ExportRequest }
   | { kind: "merge"; receipt: Receipt; password?: string }
   | { kind: "done"; message: string; omissions?: string[] }
   | { kind: "stopped" };
@@ -59,16 +55,16 @@ function failure(reason: unknown, action: keyof typeof progress) {
         ? "The backup download was invalid or incomplete. Try saving to a new file."
         : "Check the backup file and password. The backup may be damaged.";
     case "BACKUP_ROW_LIMIT":
-      return "This backup includes more than 100,000 records. Select fewer projects.";
+      return "This backup includes more than 100,000 records.";
     case "BACKUP_ATTACHMENT_LIMIT":
-      return "This backup includes more than 256 attachments. Export without attachments or select fewer projects.";
+      return "This backup includes more than 256 attachments. Export without attachments.";
     case "BACKUP_FORMAT_LIMIT":
-      return "This backup exceeds the archive processing limits. Select fewer projects or export without attachments.";
+      return "This backup exceeds the archive processing limits. Try exporting without attachments.";
     case "BACKUP_INCOMPLETE":
       return "Some records or attachments could not be included. No backup data was saved.";
     case "BACKUP_TOO_LARGE":
       return action === "save"
-        ? "This backup exceeds the 512 MiB limit. Select fewer projects or export without attachments."
+        ? "This backup exceeds the 512 MiB limit. Try exporting without attachments."
         : "Choose a backup within the 512 MiB limit.";
     case "BACKUP_REPLACE_CONFLICT":
       return "The workspace or backup changed, or records conflict. Preview the backup again.";
@@ -96,6 +92,7 @@ function failure(reason: unknown, action: keyof typeof progress) {
 
 export function Backup({ account, mode, checking, online, recheck, refresh, close }: Props) {
   const [encrypt, setEncrypt] = useState(mode === "export");
+  const [includeAttachments, setIncludeAttachments] = useState(true);
   const [step, setStep] = useState<Step>({ kind: mode });
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState<keyof typeof progress>();
@@ -157,24 +154,14 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
     switch (step.kind) {
       case "export":
         return (
-          <Projects
-            account={account}
-            recheck={recheck}
-            prepare={(choice) => setStep({ kind: "save", choice })}
-          />
-        );
-      case "save":
-        return (
           <Download
-            backup={{
-              selectedProjects: step.choice.projectIds?.length ?? null,
-              includeAttachments: step.choice.includeAttachments ?? true,
-            }}
+            includeAttachments={includeAttachments}
+            setIncludeAttachments={setIncludeAttachments}
             encrypt={encrypt}
             setEncrypt={setEncrypt}
             save={(password) =>
               run("save", async () => {
-                const { omissions } = await saveBackup(account, step.choice, password);
+                const { omissions } = await saveBackup(account, { includeAttachments }, password);
                 return { kind: "done", message: "Backup saved.", omissions };
               })
             }
@@ -280,61 +267,6 @@ function Import({
       >
         Choose and Preview Backup
       </button>
-    </>
-  );
-}
-
-function Projects({
-  account,
-  recheck,
-  prepare,
-}: Pick<Props, "account" | "recheck"> & {
-  prepare: (selection: ExportRequest) => void;
-}) {
-  const [archived, setArchived] = useState(false);
-  const [projects, setProjects] = useState<Awaited<ReturnType<typeof readProjects>>>();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    const request = new AbortController();
-    readProjects(account, archived, request.signal)
-      .then((rows) => {
-        if (!request.signal.aborted) setProjects(rows);
-      })
-      .catch((error) => {
-        if (needsSession(error)) recheck();
-        else if (!request.signal.aborted) setFailed(true);
-      });
-    return () => request.abort();
-  }, [account, archived, recheck]);
-  if (failed)
-    return <p role="alert">Couldn’t load projects. Reopen Download Backup to try again.</p>;
-  return (
-    <>
-      {!projects && <p role="status">Loading projects…</p>}
-      <div hidden={!projects} className="backup-step">
-        <Selection
-          projects={projects ?? []}
-          prepare={prepare}
-          filter={
-            <>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={archived}
-                  onChange={(event) => {
-                    setArchived(event.target.checked);
-                    setProjects(undefined);
-                  }}
-                />
-                Show Archived Projects
-              </label>
-              {projects?.length === 0 && (
-                <p role="status">No {archived ? "archived" : "active"} projects here.</p>
-              )}
-            </>
-          }
-        />
-      </div>
     </>
   );
 }

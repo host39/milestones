@@ -116,8 +116,7 @@ export type Problem = {
   count: number;
 };
 
-/** What goes into a backup. Without `projectIds` it is the whole account. */
-export type BackupChoice = { projectIds?: string[]; includeAttachments: boolean };
+export type BackupChoice = { includeAttachments: boolean };
 
 /** What is in a backup. Only one of a whole account has a token, which allows replacing all. */
 export type BackupPreview = {

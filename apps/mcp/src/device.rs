@@ -223,7 +223,7 @@ impl<S: Server> Device<S> {
         // The engine sends a file and its record as a change of their own.
         let result = if is_change && tool.is_some_and(|tool| tool.name != "add_attachment") {
             let run = async || {
-                let answer = respond(&self.client(&log), request.clone()).await;
+                let answer = respond(&self.client(&log, false), request.clone()).await;
                 let is_done = answer["result"]["isError"] == false;
                 (answer, is_done)
             };
@@ -283,10 +283,10 @@ impl<S: Server> Device<S> {
         answer.record["skipped"].as_u64().ok_or(Error::Answer)
     }
 
-    fn client<'a>(&'a self, log: &'a Session) -> Client<'a> {
+    fn client<'a>(&'a self, log: &'a Session, offer_backups: bool) -> Client<'a> {
         Client {
             services: &self.services,
-            backups: self.backups.as_ref().map(|_| self.remote.as_ref()),
+            backups: offer_backups.then_some(self.remote.as_ref()),
             owner: self.owner,
             writable: self.access.write,
             grant: self.grant(),
@@ -295,7 +295,12 @@ impl<S: Server> Device<S> {
     }
 
     async fn respond_with_files(&self, request: &Request, log: &Session) -> Value {
-        let client = self.client(log);
+        let offer_backups = self.backups.is_some()
+            && self
+                .engine
+                .can_back_up_for_assistant(self.access.projects.as_deref())
+                .await;
+        let client = self.client(log, offer_backups);
         let mut jobs = self.jobs.lock().await;
         let answer = respond(&client, request.clone());
         tokio::pin!(answer);
@@ -319,27 +324,25 @@ impl<S: Server> Device<S> {
             let prepared = self
                 .engine
                 .back_up_for_assistant(
-                    backups.access(),
+                    self.access.projects.as_deref(),
                     include_attachments,
                     password.as_ref().map(|value| value.to_string()),
                 )
                 .await
-                .map_err(
-                    |_| "Could not prepare a backup of the projects this connection can read.",
-                )?;
+                .map_err(|_| "Could not prepare a whole-account backup.")?;
             const INTERRUPTED: &str = "The local backup stopped before it could be verified.";
             const SCOPE_CHANGED: &str =
-                "The project scope could not be confirmed. Try the backup again.";
+                "Whole-account backup access could not be confirmed. Try the backup again.";
             let writer = Arc::clone(&backups);
             let pending = tokio::task::spawn_blocking(move || writer.prepare(prepared, password))
                 .await
                 .map_err(|_| INTERRUPTED)??;
             let (projects, covers_account) = self
                 .engine
-                .current_backup_scope(backups.access())
+                .current_backup_scope(self.access.projects.as_deref())
                 .await
                 .map_err(|_| SCOPE_CHANGED)?;
-            if !pending.matches_scope(&projects, covers_account) {
+            if !covers_account || !pending.matches_projects(&projects) {
                 return Err(SCOPE_CHANGED);
             }
             tokio::task::spawn_blocking(move || backups.publish(pending))
@@ -361,12 +364,16 @@ impl<S: Server> Device<S> {
 
     async fn latest_backup(&self) -> BackupReply {
         let backups = Arc::clone(self.backups.as_ref().ok_or("Local backups are off.")?);
-        let (projects, covers_account) =
-            self.engine
-                .current_backup_scope(backups.access())
-                .await
-                .map_err(|_| "The current backup project scope could not be verified.")?;
-        tokio::task::spawn_blocking(move || backups.latest(&projects, covers_account))
+        const UNAVAILABLE: &str = "Whole-account backup access could not be verified.";
+        let (projects, covers_account) = self
+            .engine
+            .current_backup_scope(self.access.projects.as_deref())
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if !covers_account {
+            return Err(UNAVAILABLE);
+        }
+        tokio::task::spawn_blocking(move || backups.latest(&projects))
             .await
             .map_err(|_| "The newest backup could not be verified.")?
     }

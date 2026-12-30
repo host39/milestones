@@ -19,7 +19,7 @@ When an owner removes a member, the group key change and the membership update c
 
 ## Backup and Restore
 
-Open **Settings → Download Backup** to export from your device. A whole-account backup can include attachments, and an export can be protected with a password. The device reports records or files it could not include. Keep a complete backup before replacing your account’s contents.
+Open **Settings → Download Backup** to export your whole account from your device. You can leave out attachments or protect the download with a password. The device reports records or files it could not include. Keep a complete backup before replacing your account’s contents.
 
 The [local AI connector](./mcp.md#backups) can also save a checked backup on your computer after you configure it in a terminal. Hosted AI connections do not have a backup tool.
 

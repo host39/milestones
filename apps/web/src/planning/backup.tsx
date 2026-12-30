@@ -1,20 +1,13 @@
-import type { BackupPreviewDto, ExportRequest, ProjectDto } from "@milestones/contracts";
+import type { BackupPreviewDto } from "@milestones/contracts";
 import { type Archive, BackupError } from "@web/api/backups";
 import { readBackup, writeBackup } from "@web/encryption/backups";
 import { EncryptionError } from "@web/encryption/client";
-import {
-  BackupOmissions,
-  Download,
-  Password,
-  Preview,
-  Selection,
-} from "@web/planning/backup-controls";
+import { BackupOmissions, Download, Password, Preview } from "@web/planning/backup-controls";
 import type { PlanningConnection } from "@web/planning/data";
 import { Modal } from "@web/workspace/controls";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 export type BackupAccess = {
-  projects: ProjectDto[];
   connection: PlanningConnection;
   getConnection: () => PlanningConnection;
   expire: () => void;
@@ -30,7 +23,6 @@ type Props = BackupAccess & {
 type Step =
   | { kind: "export" }
   | { kind: "import" }
-  | { kind: "write"; choice: ExportRequest }
   | { kind: "merge"; archive: Archive; counts: BackupPreviewDto }
   | { kind: "done"; message: string; omissions?: string[] }
   | { kind: "stopped" };
@@ -56,7 +48,6 @@ function failure(error: unknown) {
 export function Backup({
   mode,
   username,
-  projects,
   connection,
   getConnection,
   close,
@@ -64,6 +55,7 @@ export function Backup({
   refresh,
 }: Props) {
   const [encrypt, setEncrypt] = useState(true);
+  const [includeAttachments, setIncludeAttachments] = useState(true);
   const [step, setStep] = useState<Step>({ kind: mode });
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState<keyof typeof progress>();
@@ -85,7 +77,7 @@ export function Backup({
     function visibility() {
       if (!document.hidden) return;
       if (active.current) interrupted();
-      else if (["merge", "write"].includes(step.kind))
+      else if (["merge", "export"].includes(step.kind))
         stop("Backup closed in the background. Reopen it to continue.");
     }
     if (connection.phase !== "verified") {
@@ -178,20 +170,14 @@ export function Backup({
         return !error && <p role="status">Reconnect and reopen Backup.</p>;
       case "export":
         return (
-          <Selection projects={projects} prepare={(choice) => setStep({ kind: "write", choice })} />
-        );
-      case "write":
-        return (
           <Download
-            backup={{
-              selectedProjects: step.choice.projectIds?.length ?? null,
-              includeAttachments: step.choice.includeAttachments ?? true,
-            }}
+            includeAttachments={includeAttachments}
+            setIncludeAttachments={setIncludeAttachments}
             encrypt={encrypt}
             setEncrypt={setEncrypt}
             save={(password) =>
               run("write", async (signal) => {
-                const omissions = await writeBackup(step.choice, signal, password);
+                const omissions = await writeBackup({ includeAttachments }, signal, password);
                 return {
                   kind: "done",
                   message: "Backup sent to your browser.",

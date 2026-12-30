@@ -376,7 +376,6 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .backup-step:not([hidden]) { display: grid; gap: 0.7rem; grid-template-columns: minmax(0, 1fr); }
 .backup { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .backup label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; }
-.backup fieldset { min-width: 0; max-height: 12rem; overflow: auto; }
 @media (max-width: 760px) {
   .backup label:has(input[type="checkbox"]), .backup input:not([type="checkbox"]) { min-height: 2.75rem; }
 }

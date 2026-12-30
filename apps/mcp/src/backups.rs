@@ -51,7 +51,6 @@ struct Summary {
 struct Checked {
     owner: Uuid,
     projects: Vec<Uuid>,
-    selected: bool,
     digest: [u8; 32],
     identity: (u64, u64),
     summary: Summary,
@@ -64,10 +63,10 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    pub fn matches_scope(&self, projects: &[Uuid], covers_account: bool) -> bool {
-        self.verified.as_ref().is_some_and(|(checked, _)| {
-            checked.projects == projects && (checked.selected || covers_account)
-        })
+    pub fn matches_projects(&self, projects: &[Uuid]) -> bool {
+        self.verified
+            .as_ref()
+            .is_some_and(|(checked, _)| checked.projects == projects)
     }
 }
 
@@ -283,10 +282,6 @@ impl LocalBackups {
         Ok(Some(password))
     }
 
-    pub fn access(&self) -> Option<&[Uuid]> {
-        self.profile.access.projects.as_deref()
-    }
-
     fn lock_current(&self) -> std::result::Result<File, &'static str> {
         let lock = self.location.lock_login().map_err(|_| PROFILE_CHANGED)?;
         let current = self.location.load().map_err(|_| PROFILE_CHANGED)?;
@@ -377,8 +372,6 @@ impl LocalBackups {
         let AssistantBackup {
             file,
             projects,
-            selected,
-            unavailable_records,
             include_attachments,
         } = backup;
         let size = file.len() as u64;
@@ -422,12 +415,6 @@ impl LocalBackups {
                     .to_owned()
             })
             .collect();
-        if unavailable_records {
-            omissions.push("Some records could not be included.".to_owned());
-        }
-        if selected {
-            omissions.push("This backup contains only a selection of account records.".to_owned());
-        }
         if !include_attachments {
             omissions.push("Attachments were left out by request.".to_owned());
         }
@@ -447,7 +434,6 @@ impl LocalBackups {
         let checked = Checked {
             owner: self.owner,
             projects,
-            selected,
             digest,
             identity: Directory::file_identity(&reopened).map_err(|_| FILE_ERROR)?,
             summary,
@@ -469,11 +455,7 @@ impl LocalBackups {
         serde_json::to_value(&checked.summary).map_err(|_| FILE_ERROR)
     }
 
-    pub fn latest(
-        &self,
-        projects: &[Uuid],
-        covers_account: bool,
-    ) -> std::result::Result<Value, &'static str> {
+    pub fn latest(&self, projects: &[Uuid]) -> std::result::Result<Value, &'static str> {
         let directory = self.open_directory().map_err(|_| READ_ERROR)?;
         let _lock = self.lock_current()?;
         directory.clean_and_count().map_err(|_| READ_ERROR)?;
@@ -487,7 +469,6 @@ impl LocalBackups {
         };
         if checked.owner != self.owner
             || checked.projects != projects
-            || (!checked.selected && !covers_account)
             || !plain_name(&checked.summary.filename)
         {
             return Ok(Value::Null);
@@ -660,7 +641,6 @@ mod tests {
         let checked = Checked {
             owner,
             projects: Vec::new(),
-            selected: true,
             digest: Sha256::digest(bytes).into(),
             identity: Directory::file_identity(&verified).unwrap(),
             summary: Summary {

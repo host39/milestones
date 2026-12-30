@@ -3,7 +3,6 @@ package app.milestones;
 import static app.milestones.ReaderPlugin.text;
 
 import app.tauri.plugin.JSObject;
-import java.util.HashSet;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -16,17 +15,6 @@ final class BackupRequest {
             Object value = source.get("includeAttachments");
             if (!(value instanceof Boolean)) throw new Server.Failure("INVALID");
             body.put("includeAttachments", value);
-        }
-        if (source.has("projectIds")) {
-            JSONArray ids = source.getJSONArray("projectIds");
-            if (ids.length() == 0 || ids.length() > 100) throw new Server.Failure("INVALID");
-            HashSet<String> seen = new HashSet<>();
-            for (int i = 0; i < ids.length(); i++) {
-                Object id = ids.get(i);
-                if (!(id instanceof String) || !seen.add(Server.record((String) id)))
-                    throw new Server.Failure("INVALID");
-            }
-            body.put("projectIds", ids);
         }
         if (body.length() != source.length()) throw new Server.Failure("INVALID");
         return body;

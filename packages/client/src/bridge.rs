@@ -277,7 +277,7 @@ impl<S: Server> Bridge<S> {
                 let engine = self.backup_engine(owner)?;
                 let output = archive::output(file)?;
                 let (archive, omissions) = engine
-                    .back_up_with_omissions(&archive::choice(selection)?, password)
+                    .back_up_with_omissions(&archive::choice(selection), password)
                     .await?;
                 archive::write(output, &archive)?;
                 Ok(match omissions {

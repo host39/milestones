@@ -46,8 +46,6 @@ enum BackupWriter {
 pub struct AssistantBackup {
     pub file: Vec<u8>,
     pub projects: Vec<Uuid>,
-    pub selected: bool,
-    pub unavailable_records: bool,
     pub include_attachments: bool,
 }
 
@@ -91,7 +89,7 @@ fn read_password(password: String) -> Result<SecretString, Fault> {
 
 fn too_large() -> Fault {
     Fault::rule(
-        "A device can handle backups of up to 512 MiB. Select fewer projects or leave out the \
+        "A device can handle backups of up to 512 MiB. Try exporting without \
          attachments.",
         "BACKUP_TOO_LARGE",
     )
@@ -130,13 +128,13 @@ fn export_size(
     if rows > MAX_BACKUP_ROWS {
         return Err(export_limit(
             "BACKUP_ROW_LIMIT",
-            "This backup includes more than 100,000 records. Select fewer projects.",
+            "This backup includes more than 100,000 records.",
         ));
     }
     if attachments > MAX_BACKUP_ATTACHMENTS {
         return Err(export_limit(
             "BACKUP_ATTACHMENT_LIMIT",
-            "This backup includes more than 256 attachments. Export without attachments or select fewer projects.",
+            "This backup includes more than 256 attachments. Export without attachments.",
         ));
     }
     let size = sizes.fold(0, u64::saturating_add);
@@ -265,6 +263,16 @@ impl<S: Server> Engine<S> {
     ) -> Result<(Vec<u8>, Option<Vec<String>>), Fault> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
+        let backup = self.backup_data(&state, choice)?;
+        self.write_backup(state, choice, password, backup, BackupWriter::Account)
+            .await
+    }
+
+    fn backup_data(
+        &self,
+        state: &State,
+        choice: &BackupChoice,
+    ) -> Result<milestones_device::Backup, Fault> {
         let mut missing: BTreeSet<_> = state.backup_omissions().collect();
         let mut backup = if let Some(projects) = &choice.projects {
             self.store
@@ -286,11 +294,9 @@ impl<S: Server> Engine<S> {
             )?
         };
         backup.omissions.extend(missing);
-        self.write_backup(state, choice, password, backup, BackupWriter::Account)
-            .await
+        Ok(backup)
     }
 
-    /// Exports only what the current connection may read, including exclusions set on the account.
     pub async fn back_up_for_assistant(
         &self,
         allowed: Option<&[Uuid]>,
@@ -299,33 +305,40 @@ impl<S: Server> Engine<S> {
     ) -> Result<AssistantBackup, Fault> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
-        let (projects, covers_account) = self.backup_scope(allowed);
-        let unavailable = covers_account
-            && (self.store.orphaned_tasks(self.account()) > 0
-                || state.backup_omissions().next().is_some());
-        let selected = !covers_account || unavailable;
+        if !self.assistant_backup_scope_is_known(&state, allowed) {
+            return Err(Fault::rule(
+                "Saving a backup requires access to the whole account.",
+                "FULL_ACCOUNT_REQUIRED",
+            ));
+        }
+        let projects = self.assistant_projects();
         let choice = BackupChoice {
-            projects: selected.then(|| projects.iter().copied().collect()),
+            projects: None,
             include_attachments,
         };
-        if let Some(projects) = &choice.projects {
-            milestones_core::BackupProjects::new(projects.iter().copied().collect())?;
-        }
-        let backup = self.store.back_up_for_assistant(
-            self.account(),
-            choice.projects.as_ref(),
-            include_attachments,
-        )?;
+        let backup = self.backup_data(&state, &choice)?;
         let (file, _) = self
             .write_backup(state, &choice, password, backup, BackupWriter::Assistant)
             .await?;
         Ok(AssistantBackup {
             file,
             projects,
-            selected,
-            unavailable_records: unavailable,
             include_attachments,
         })
+    }
+
+    pub async fn can_back_up_for_assistant(&self, allowed: Option<&[Uuid]>) -> bool {
+        let state = self.lock().await;
+        self.assistant_backup_scope_is_known(&state, allowed)
+    }
+
+    fn assistant_backup_scope_is_known(&self, state: &State, allowed: Option<&[Uuid]>) -> bool {
+        // An unreadable project can hide a change to its Assistant exclusion.
+        allowed.is_none()
+            && !self.store.has_assistant_excluded_projects(self.account())
+            && !state
+                .backup_omissions()
+                .any(|(kind, _)| kind == RecordKind::Project)
     }
 
     /// Rechecks the current project grant before publishing or reading a local backup summary.
@@ -335,18 +348,13 @@ impl<S: Server> Engine<S> {
     ) -> Result<(Vec<Uuid>, bool), Fault> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
-        Ok(self.backup_scope(allowed))
-    }
-
-    fn backup_scope(&self, allowed: Option<&[Uuid]>) -> (Vec<Uuid>, bool) {
-        let projects = self
-            .assistant_projects()
-            .into_iter()
-            .filter(|id| allowed.is_none_or(|allowed| allowed.contains(id)))
-            .collect();
-        let covers_account =
-            allowed.is_none() && !self.store.has_assistant_excluded_projects(self.account());
-        (projects, covers_account)
+        let covers_account = self.assistant_backup_scope_is_known(&state, allowed);
+        let projects = if covers_account {
+            self.assistant_projects()
+        } else {
+            Vec::new()
+        };
+        Ok((projects, covers_account))
     }
 
     async fn write_backup(

@@ -3407,23 +3407,13 @@ test.describe("Android backups", () => {
     respond: (command: string, args: Record<string, string>) => unknown,
     restore: () => unknown = () => unlocked
   ) {
-    const rows = Array.from({ length: 101 }, (_, i) => ({
-      ...project,
-      id: project.id.slice(0, -3) + String(i + 100),
-      title: `Project ${i + 1}`,
-    }));
     await bridge(page, (name, args) => {
       switch (name) {
         case "plugin:reader|restore":
           return restore();
-        case "plugin:reader|projects": {
-          if (args.archived) {
-            expect(args).toEqual({ ...scope, offset: 0, archived: true });
-            return { items: [{ ...project, title: "Old Project" }], total: 1 };
-          }
-          const offset = Number(args.offset);
-          return { items: rows.slice(offset, offset + 100), total: rows.length };
-        }
+        case "plugin:reader|projects":
+          expect(args.archived).toBeUndefined();
+          return { items: [project], total: 1 };
         case "plugin:reader|problems":
           return [];
         case "plugin:reader|sync":
@@ -3436,27 +3426,19 @@ test.describe("Android backups", () => {
     await accountMenu(page).tap();
     await page.getByRole("button", { name: "Settings", exact: true }).tap();
     await page.getByRole("button", { name: `${mode} Backup` }).tap();
-    return rows;
   }
 
-  test("saves selected projects across pages in one device-encrypted export", async ({ page }) => {
+  test("saves the full account without attachments in a device-encrypted export", async ({
+    page,
+  }) => {
     const calls: unknown[] = [];
-    const rows = await open(page, "Download", (name, args) => {
+    await open(page, "Download", (name, args) => {
       calls.push([name, args]);
       return {};
     });
     await expect(page.getByLabel("Include Attachments")).toBeChecked();
     await page.getByLabel("Include Attachments").uncheck();
-    await page.getByLabel("Scope").selectOption("selected");
-    await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
-    await page.getByLabel("Project 1", { exact: true }).check();
-    await page.getByLabel("Project 101", { exact: true }).check();
-    await page.getByLabel("Show Archived Projects").check();
-    await page.getByLabel("Old Project").check();
-    await expect(page.getByText("Projects (3/100)")).toBeVisible();
-    await page.getByRole("button", { name: "Next" }).tap();
-    await expect(page.getByText("Selected Projects (3)", { exact: true })).toBeVisible();
-    await expect(page.getByText("Excluded", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Scope")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Open Existing Backup" })).toHaveCount(0);
     expect(calls).toEqual([]);
     await expect(page.getByLabel("Encrypt Download")).toBeChecked();
@@ -3471,7 +3453,6 @@ test.describe("Android backups", () => {
         {
           ...scope,
           selection: {
-            projectIds: [rows[0].id, rows[100].id, project.id],
             includeAttachments: false,
           },
           password,
@@ -3490,7 +3471,6 @@ test.describe("Android backups", () => {
       return { omissions: [omission] };
     });
     const dialog = page.getByRole("dialog", { name: "Download Backup" });
-    await dialog.getByRole("button", { name: "Next" }).tap();
     await dialog.getByLabel("Encrypt Download").uncheck();
     await dialog.getByRole("button", { name: "Download ZIP", exact: true }).tap();
     await expect(dialog.getByText("Backup saved.")).toBeVisible();
@@ -3499,20 +3479,16 @@ test.describe("Android backups", () => {
   });
 
   for (const [reason, code, message] of [
-    [
-      "too many records",
-      "BACKUP_ROW_LIMIT",
-      "This backup includes more than 100,000 records. Select fewer projects.",
-    ],
+    ["too many records", "BACKUP_ROW_LIMIT", "This backup includes more than 100,000 records."],
     [
       "too many attachments",
       "BACKUP_ATTACHMENT_LIMIT",
-      "This backup includes more than 256 attachments. Export without attachments or select fewer projects.",
+      "This backup includes more than 256 attachments. Export without attachments.",
     ],
     [
       "the archive processing limit",
       "BACKUP_FORMAT_LIMIT",
-      "This backup exceeds the archive processing limits. Select fewer projects or export without attachments.",
+      "This backup exceeds the archive processing limits. Try exporting without attachments.",
     ],
     [
       "incomplete backup data",
@@ -3522,7 +3498,7 @@ test.describe("Android backups", () => {
     [
       "the device size limit",
       "BACKUP_TOO_LARGE",
-      "This backup exceeds the 512 MiB limit. Select fewer projects or export without attachments.",
+      "This backup exceeds the 512 MiB limit. Try exporting without attachments.",
     ],
   ] as const) {
     test(`explains an export stopped by ${reason}`, async ({ page }) => {
@@ -3531,7 +3507,6 @@ test.describe("Android backups", () => {
         calls.push([name, args]);
         return { code, message: "Transfer failed" };
       });
-      await page.getByRole("button", { name: "Next" }).tap();
       await page.getByLabel("Encrypt Download").uncheck();
       await page.getByRole("button", { name: "Download ZIP" }).tap();
       await expect(page.getByRole("alert").filter({ hasText: message })).toHaveText(message);
@@ -3546,7 +3521,6 @@ test.describe("Android backups", () => {
       calls.push([name, args]);
       return { id: project.id };
     });
-    await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").uncheck();
     await page.getByRole("button", { name: "Download ZIP" }).tap();
     const error = page.getByRole("alert").filter({ hasText: "Couldn’t confirm the download" });
@@ -3561,9 +3535,7 @@ test.describe("Android backups", () => {
       calls.push([name, args]);
       return {};
     });
-    await page.getByRole("button", { name: "Next" }).tap();
-    await expect(page.getByText("Full Account", { exact: true })).toBeVisible();
-    await expect(page.getByText("Included", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Include Attachments")).toBeChecked();
     await page.getByLabel("Encrypt Download").uncheck();
     await expect(page.getByRole("alert")).toContainText("Anyone who gets this file");
     await page.getByRole("button", { name: "Download ZIP" }).tap();
@@ -3735,7 +3707,6 @@ test.describe("Android backups", () => {
 
   test("distinguishes an interrupted save from a successful download", async ({ page }) => {
     await open(page, "Download", () => ({ code: "UNAVAILABLE" }));
-    await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").uncheck();
     await page.getByText("Download ZIP").tap();
     const error = page.getByRole("alert").filter({ hasText: "file may be incomplete" });
@@ -3745,7 +3716,6 @@ test.describe("Android backups", () => {
 
   test("reports an invalid download as a save failure", async ({ page }) => {
     await open(page, "Download", () => ({ code: "INVALID_BACKUP" }));
-    await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").uncheck();
     await page.getByText("Download ZIP").tap();
     const error = page.getByRole("alert").filter({ hasText: "The backup download was invalid" });
@@ -3757,12 +3727,11 @@ test.describe("Android backups", () => {
 
   test("explains the attachment limit when the device cannot save the backup", async ({ page }) => {
     await open(page, "Download", () => ({ code: "BACKUP_ATTACHMENT_LIMIT" }));
-    await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").uncheck();
     await page.getByText("Download ZIP").tap();
     const error = page.getByRole("alert").filter({ hasText: "more than 256 attachments" });
     await expect(error).toHaveText(
-      "This backup includes more than 256 attachments. Export without attachments or select fewer projects."
+      "This backup includes more than 256 attachments. Export without attachments."
     );
     await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
@@ -3772,7 +3741,6 @@ test.describe("Android backups", () => {
   }) => {
     const file = Promise.withResolvers<unknown>();
     await open(page, "Download", () => file.promise);
-    await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").check();
     await page.getByLabel("Backup Password").fill(password);
     await page.getByLabel("Confirm Password").fill(password);

@@ -120,7 +120,9 @@ A project moved by the hosted connector inherits the destination goal’s audien
 
 To let a local AI client save backups on your computer, run `milestones-mcp backups --folder /absolute/private/folder` in a terminal. The program asks for a password twice and stores it in the system secret store. Keep the password somewhere safe. Use `--no-password` only if you want a file that anyone who can read it can open. The folder must be private to your user.
 
-The local connector adds `create_backup` and `get_backup` to opted-in profiles, including read-only profiles. A backup includes only projects the connection may read. It leaves out projects you kept out of the Assistant and checks the written file before reporting success. The AI client receives the filename and summary. Partial summaries explain the omissions and indicate that the archive cannot replace an account. The folder and file content stay on your computer.
+An opted-in profile offers `create_backup` and `get_backup` when its grant covers the whole account, including with read-only access. Both tools are unavailable if the profile has a project list or a project is kept out of the Assistant. Use **Settings** for a whole-account backup in that case.
+
+The connector checks the written file before reporting success. The AI client receives the filename and summary. If records could not be read or attachments were omitted, the summary explains why the archive can merge but cannot replace the account. The folder and file content stay on your computer. If the connector cannot verify backup details saved by an earlier release, run the terminal command again with the same folder to re-enable backups.
 
 The connector stops when the folder holds 20 backups. Review local backup attempts with `milestones-mcp changes`. Run `milestones-mcp backups --off` or sign out to remove permission and the saved password. Existing files stay in the folder.
 

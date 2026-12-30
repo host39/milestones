@@ -5,8 +5,6 @@
 
 mod host;
 
-use std::collections::BTreeSet;
-
 use js_sys::{Array, Error, Uint8Array};
 use milestones_client::{
     BackupChoice, Call, Download, Engine, Fault, Me, Seen, Unlock, Way, check_backup_size,
@@ -158,9 +156,8 @@ pub fn confirm_options(rp_id: &str, credential: &str, salt: &str) -> Result<Stri
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Choice {
-    project_ids: Option<BTreeSet<Uuid>>,
     include_attachments: bool,
 }
 
@@ -325,7 +322,7 @@ impl Device {
     ) -> Result<Array, JsValue> {
         let choice: Choice = read(&choice)?;
         let choice = BackupChoice {
-            projects: choice.project_ids,
+            projects: None,
             include_attachments: choice.include_attachments,
         };
         let (bytes, omissions) =
