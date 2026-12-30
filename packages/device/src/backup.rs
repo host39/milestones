@@ -101,7 +101,6 @@ struct Reader<'a> {
     /// `None` for the whole account.
     selected: Option<&'a BTreeSet<Uuid>>,
     include_attachments: bool,
-    include_linked_goals: bool,
     /// Entries of each record in the order they were made.
     history: HashMap<Uuid, Vec<&'a Event>>,
     rows: BTreeMap<&'static str, Vec<String>>,
@@ -212,11 +211,7 @@ impl<'a> Reader<'a> {
         let projects = self.projects();
         let linked: BTreeSet<Uuid> = projects
             .iter()
-            .filter_map(|row| {
-                self.include_linked_goals
-                    .then(|| row.header.goal_id())
-                    .flatten()
-            })
+            .filter_map(|row| row.header.goal_id())
             .collect();
         let mut ids = Vec::new();
         for goal in self.data.goals.values() {
@@ -239,7 +234,7 @@ impl<'a> Reader<'a> {
             let fields = project.header.fields();
             let row = json!({
                 "title": fields.title,
-                "goalId": self.include_linked_goals.then(|| project.header.goal_id()).flatten(),
+                "goalId": project.header.goal_id(),
                 "shortDescription": fields.presentation.description,
                 "readme": fields.readme,
                 "icon": fields.presentation.icon,
@@ -1033,7 +1028,7 @@ impl Store {
         selected: Option<&BTreeSet<Uuid>>,
         include_attachments: bool,
     ) -> DomainResult<Backup> {
-        self.read_backup(owner, selected, include_attachments, true, None)
+        self.read_backup(owner, selected, include_attachments, None)
     }
 
     pub fn back_up_with_unreadable_work(
@@ -1042,23 +1037,7 @@ impl Store {
         include_attachments: bool,
         unreadable: &BTreeSet<(RecordKind, Uuid)>,
     ) -> DomainResult<Backup> {
-        self.read_backup(owner, None, include_attachments, true, Some(unreadable))
-    }
-
-    /// The project selection of an AI connection excludes its projects' parent goals.
-    pub fn back_up_for_assistant(
-        &self,
-        owner: Uuid,
-        selected: Option<&BTreeSet<Uuid>>,
-        include_attachments: bool,
-    ) -> DomainResult<Backup> {
-        self.read_backup(
-            owner,
-            selected,
-            include_attachments,
-            selected.is_none(),
-            None,
-        )
+        self.read_backup(owner, None, include_attachments, Some(unreadable))
     }
 
     fn read_backup(
@@ -1066,7 +1045,6 @@ impl Store {
         owner: Uuid,
         selected: Option<&BTreeSet<Uuid>>,
         include_attachments: bool,
-        include_linked_goals: bool,
         unreadable: Option<&BTreeSet<(RecordKind, Uuid)>>,
     ) -> DomainResult<Backup> {
         self.read(|data| {
@@ -1097,7 +1075,6 @@ impl Store {
                 owner,
                 selected,
                 include_attachments,
-                include_linked_goals,
                 history,
                 rows: BTreeMap::new(),
                 files: Vec::new(),

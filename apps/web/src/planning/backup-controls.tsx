@@ -1,84 +1,5 @@
-import type { BackupPreviewDto, ExportRequest } from "@milestones/contracts";
-import { type ReactNode, useState } from "react";
-
-export function Selection({
-  projects,
-  filter,
-  prepare,
-}: {
-  projects: { id: string; title: string; archived?: boolean }[];
-  /** Set when `projects` is only the filtered part of the list, so ticks outside it stay. */
-  filter?: ReactNode;
-  prepare: (selection: ExportRequest) => void;
-}) {
-  const [selected, setSelected] = useState(false);
-  const [ids, setIds] = useState<string[]>([]);
-  const available = new Set(projects.map((project) => project.id));
-  const checkedIds = filter ? ids : ids.filter((id) => available.has(id));
-  const [attachments, setAttachments] = useState(true);
-  return (
-    <>
-      <label>
-        Scope
-        <select
-          value={selected ? "selected" : "all"}
-          onChange={(event) => setSelected(event.target.value === "selected")}
-        >
-          <option value="all">Everything</option>
-          <option value="selected" disabled={!projects.length && !filter}>
-            Selected Projects
-          </option>
-        </select>
-      </label>
-      {selected && (
-        <fieldset>
-          <legend>Projects ({checkedIds.length}/100)</legend>
-          {projects.map((project) => {
-            const checked = checkedIds.includes(project.id);
-            return (
-              <label key={project.id}>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={!checked && checkedIds.length === 100}
-                  onChange={() =>
-                    setIds(
-                      checked
-                        ? checkedIds.filter((id) => id !== project.id)
-                        : [...checkedIds, project.id]
-                    )
-                  }
-                />
-                {project.title}
-                {project.archived && " (Archived)"}
-              </label>
-            );
-          })}
-        </fieldset>
-      )}
-      {selected && filter}
-      <label>
-        <input
-          type="checkbox"
-          checked={attachments}
-          onChange={(event) => setAttachments(event.target.checked)}
-        />
-        Include Attachments
-      </label>
-      <p>The device writes the backup. Comments and status updates are excluded.</p>
-      <button
-        type="button"
-        className="primary"
-        disabled={selected && !checkedIds.length}
-        onClick={() =>
-          prepare({ includeAttachments: attachments, ...(selected && { projectIds: checkedIds }) })
-        }
-      >
-        Next
-      </button>
-    </>
-  );
-}
+import type { BackupPreviewDto } from "@milestones/contracts";
+import { useState } from "react";
 
 export function Password({
   label,
@@ -108,12 +29,14 @@ export function Password({
 export type Encryption = { encrypt: boolean; setEncrypt: (value: boolean) => void };
 
 export function Download({
-  backup,
+  includeAttachments,
+  setIncludeAttachments,
   save,
   encrypt,
   setEncrypt,
 }: Encryption & {
-  backup: { selectedProjects: number | null; includeAttachments: boolean };
+  includeAttachments: boolean;
+  setIncludeAttachments: (value: boolean) => void;
   save: (password?: string) => void;
 }) {
   const [password, setPassword] = useState("");
@@ -121,20 +44,15 @@ export function Download({
   const tooLong = Array.from(password).length > 1024;
   return (
     <>
-      <dl className="detail-fields">
-        <div>
-          <dt>Scope</dt>
-          <dd>
-            {backup.selectedProjects === null
-              ? "Full Account"
-              : `Selected Projects (${backup.selectedProjects})`}
-          </dd>
-        </div>
-        <div>
-          <dt>Attachments</dt>
-          <dd>{backup.includeAttachments ? "Included" : "Excluded"}</dd>
-        </div>
-      </dl>
+      <p>The device backs up your account. Comments and status updates are excluded.</p>
+      <label>
+        <input
+          type="checkbox"
+          checked={includeAttachments}
+          onChange={(event) => setIncludeAttachments(event.target.checked)}
+        />
+        Include Attachments
+      </label>
       <label>
         <input
           type="checkbox"

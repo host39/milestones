@@ -1,3 +1,4 @@
+import type { ProjectDto } from "@milestones/contracts";
 import type { UserResponse } from "@rsauth/contracts";
 import { AdminAccountSettings } from "@web/auth/admin-accounts";
 import { readSetup } from "@web/auth/api";
@@ -48,6 +49,7 @@ export function Settings({
   appearance,
   setAppearance,
   backup,
+  ownedProjects,
   refreshAccount,
   close,
 }: {
@@ -56,6 +58,7 @@ export function Settings({
   appearance: AppearanceSettings;
   setAppearance: (settings: AppearanceSettings) => void;
   backup: BackupAccess;
+  ownedProjects: ProjectDto[];
   refreshAccount: () => void;
   close: () => void;
 }) {
@@ -119,7 +122,7 @@ export function Settings({
     return (
       <ConnectedApps
         owner={account.id}
-        projects={backup.projects}
+        projects={ownedProjects}
         expire={backup.expire}
         close={back}
       />

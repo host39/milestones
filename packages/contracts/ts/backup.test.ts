@@ -8,11 +8,11 @@ import {
 
 const id = "01994860-38b2-7123-8316-78234be12231";
 
-test("backup options distinguish everything from explicit project selections", () => {
+test("backup options only allow changing whether attachments are included", () => {
   assert.deepEqual(exportRequestSchema.parse({}), {});
-  const selected = { projectIds: [id], includeAttachments: false };
-  assert.deepEqual(exportRequestSchema.parse(selected), selected);
-  for (const projectIds of [[], null, [id, id], ["invalid"]]) {
+  const withoutAttachments = { includeAttachments: false };
+  assert.deepEqual(exportRequestSchema.parse(withoutAttachments), withoutAttachments);
+  for (const projectIds of [[id], [], null]) {
     assert.equal(exportRequestSchema.safeParse({ projectIds }).success, false);
   }
   assert.equal(exportRequestSchema.safeParse({ password: "test" }).success, false);

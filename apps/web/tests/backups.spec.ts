@@ -186,7 +186,6 @@ async function select(page: Page, name = "backup.zip") {
 
 async function prepare(page: Page, encrypted = false) {
   await button(page, "Download Backup").click();
-  await button(page, "Next").click();
   if (!encrypted) await page.getByLabel("Encrypt Download").uncheck();
 }
 
@@ -200,20 +199,18 @@ function pendingReply() {
   return Promise.withResolvers<DeviceReply>();
 }
 
-test("exports selected projects and attachment options on the device", async ({ page, device }) => {
+test("exports the full account with attachment options on the device", async ({ page, device }) => {
   await button(page, "Download Backup").click();
-  await page.getByLabel("Scope").selectOption("selected");
-  await expect(button(page, "Next")).toBeDisabled();
-  await page.getByLabel("Lisbon (Archived)").check();
+  await expect(page.getByLabel("Scope")).toHaveCount(0);
+  await expect(page.getByLabel("Include Attachments")).toBeChecked();
   await page.getByLabel("Include Attachments").uncheck();
-  await button(page, "Next").click();
   await page.getByLabel("Encrypt Download").uncheck();
   const download = page.waitForEvent("download");
   await button(page, "Download ZIP").click();
   const saved = await download;
   expect(saved.suggestedFilename()).toMatch(/^milestones-backup-\d{4}-\d{2}-\d{2}\.zip$/);
   expect(await readFile(await saved.path())).toEqual(zip);
-  expect(device.calls[0].args[0]).toEqual({ projectIds: [project.id], includeAttachments: false });
+  expect(device.calls[0].args[0]).toEqual({ includeAttachments: false });
 });
 
 test("reopening a cancelled export starts no work until a new explicit save", async ({
@@ -229,8 +226,7 @@ test("reopening a cancelled export starts no work until a new explicit save", as
   pending.resolve(delivered(written()));
   await button(page, "Download Backup").click();
   await expect(button(page, "Open Existing Backup")).toHaveCount(0);
-  await button(page, "Next").click();
-  await expect(page.getByText("Full Account", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Include Attachments")).toBeChecked();
   expect(device.calls).toHaveLength(1);
   await page.getByLabel("Encrypt Download").uncheck();
   const download = page.waitForEvent("download");

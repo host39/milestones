@@ -719,7 +719,7 @@ test("the encrypted backup preview checks the file size before reading it", asyn
   await page.getByLabel("Backup Password").fill("example key");
   await page.getByRole("button", { name: "Preview Backup", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "512 MiB" })).toHaveText(
-    "A device can handle backups of up to 512 MiB. Select fewer projects or leave out the attachments."
+    "A device can handle backups of up to 512 MiB. Try exporting without attachments."
   );
 });
 
@@ -750,7 +750,6 @@ test("an encrypted account writes and restores its backups on the device", async
   // The protected archive comes first, and a readable one has a warning.
   await openSettings();
   await button("Download Backup").click();
-  await button("Next").click();
   const encrypt = page.getByLabel("Encrypt Download");
   await expect(encrypt).toBeChecked();
   await encrypt.uncheck();

@@ -229,12 +229,6 @@ export type { WipStatusDto } from "@contracts/generated/WipStatusDto";
 export const REQUEST_ID_HEADER = "X-Request-Id";
 
 export const exportRequestSchema = z.strictObject({
-  projectIds: z
-    .array(z.uuidv7())
-    .min(1)
-    .max(100)
-    .refine((ids) => new Set(ids).size === ids.length)
-    .optional(),
   includeAttachments: z.boolean().optional(),
 }) satisfies z.ZodType<ExportRequest>;
 
