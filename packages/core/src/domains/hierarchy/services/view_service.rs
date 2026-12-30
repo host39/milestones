@@ -5,9 +5,9 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainError, DomainResult, Edit,
-    IterationProgress, NewView, PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit,
-    RoadmapTask, TaskMove, ViewAggregates, ViewChange, ViewFilter, ViewRepository, ViewValues,
-    WipLimit, WorkHeader,
+    IterationProgress, MissingWipLimit, NewView, PaginatedResult, PaginationOptions, ProjectView,
+    RoadmapEdit, RoadmapTask, TaskMove, ViewAggregates, ViewChange, ViewFilter, ViewRepository,
+    ViewValues, WipLimit, WorkHeader,
 };
 
 pub struct ViewService {
@@ -161,6 +161,19 @@ impl ViewService {
             ..edit
         };
         self.views.replace_wip(project, edit, limits).await
+    }
+
+    pub async fn remove_missing_wip(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        missing: MissingWipLimit,
+    ) -> DomainResult<i64> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.remove_missing_wip(project, edit, missing).await
     }
 
     pub async fn list(

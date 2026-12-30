@@ -6,6 +6,8 @@ mod atomic;
 mod backup_replacement;
 #[path = "encrypted/backup_transfer.rs"]
 mod backup_transfer;
+#[path = "encrypted/board_limits.rs"]
+mod board_limits;
 #[path = "encrypted/bridge.rs"]
 mod bridge;
 #[path = "encrypted/broken.rs"]

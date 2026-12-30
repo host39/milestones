@@ -48,7 +48,7 @@ pub use crate::domains::hierarchy::entities::view::{
     ViewPatch, ViewValues,
 };
 pub use crate::domains::hierarchy::entities::wip::{
-    MAX_WIP_COLUMNS, MAX_WIP_ITEMS, WipLane, WipLimit,
+    MAX_WIP_COLUMNS, MAX_WIP_ITEMS, MissingWipLimit, WipLane, WipLimit,
 };
 use crate::{DomainError, DomainResult};
 

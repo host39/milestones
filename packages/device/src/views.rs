@@ -5,11 +5,11 @@ use async_trait::async_trait;
 use milestones_core::{
     AggregateBy, AggregateField, AggregateGroup, BoardSource, BoardTask, BoardTasks, ColumnLane,
     ColumnValue, DomainError, DomainResult, Edit, FieldType, FieldValue, Iteration,
-    IterationProgress, NewView, NumberSum, PaginatedResult, PaginationOptions, ProjectHeader,
-    ProjectView, RoadmapEdit, RoadmapTask, SortDirection, TaskFilter, TaskMove, TaskPositions,
-    TaskSort, TaskSortField, TaskStatus, TaskValues, ViewAggregates, ViewChange, ViewFilter,
-    ViewLayout, ViewPatch, ViewRepository, ViewSort, ViewValues, WipLane, WipLimit, WorkFields,
-    WorkHeader, WorkParent, WorkScope, cell_number, cell_text, stale, title_key,
+    IterationProgress, MissingWipLimit, NewView, NumberSum, PaginatedResult, PaginationOptions,
+    ProjectHeader, ProjectView, RoadmapEdit, RoadmapTask, SortDirection, TaskFilter, TaskMove,
+    TaskPositions, TaskSort, TaskSortField, TaskStatus, TaskValues, ViewAggregates, ViewChange,
+    ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewSort, ViewValues, WipLane, WipLimit,
+    WorkFields, WorkHeader, WorkParent, WorkScope, cell_number, cell_text, stale, title_key,
 };
 use uuid::Uuid;
 
@@ -489,17 +489,69 @@ impl Data {
         self.view_parent(edit.owner, project)?
             .require_view_edit(edit.owner)?;
         let row = self.require_view(edit.owner, project, edit.id)?;
-        let mut view = row.view.clone();
-        view.check_revision(edit)?;
-        view.require_board()?;
-        if row.limits != limits {
-            for &limit in &limits {
-                self.check_lane(&view, limit)?;
-            }
-            self.advance_view(&mut view, edit)?;
-            self.views.edit(edit.id).ok_or_else(stale)?.limits = limits;
-            self.touch_project(project, edit, "views")?;
+        row.view.check_revision(edit)?;
+        row.view.require_board()?;
+        if row.limits == limits {
+            return Ok(row.view.record().revision());
         }
+        for &limit in &limits {
+            self.check_lane(&row.view, limit)?;
+        }
+        self.save_wip(row.view.clone(), edit, limits)
+    }
+
+    fn remove_missing_wip(
+        &mut self,
+        project: Uuid,
+        edit: Edit,
+        missing: MissingWipLimit,
+    ) -> DomainResult<i64> {
+        self.view_parent(edit.owner, project)?
+            .require_view_edit(edit.owner)?;
+        let row = self.require_view(edit.owner, project, edit.id)?;
+        row.view.check_revision(edit)?;
+        row.view.require_board()?;
+        let field_id = row
+            .view
+            .board_column_field_id()
+            .ok_or_else(custom_board_required)?;
+        let field = self.require_field(edit.owner, project, field_id)?;
+        if field.record().revision() != missing.field_revision {
+            return Err(stale());
+        }
+        if field.field.field_type() != FieldType::SingleSelect
+            || field.has_option(missing.option_id)
+        {
+            return Err(DomainError::business_rule(
+                "Only a limit for an unavailable single-select option can be removed here.",
+                "WIP_LIMIT_NOT_REPAIRABLE",
+            ));
+        }
+        let lane = WipLane::SingleSelect(missing.option_id);
+        let limits: Vec<_> = row
+            .limits
+            .iter()
+            .copied()
+            .filter(|limit| limit.lane != lane)
+            .collect();
+        if limits.len() == row.limits.len() {
+            return Err(DomainError::not_found(
+                "Board limit",
+                missing.option_id.to_string(),
+            ));
+        }
+        self.save_wip(row.view.clone(), edit, limits)
+    }
+
+    fn save_wip(
+        &mut self,
+        mut view: ProjectView,
+        edit: Edit,
+        limits: Vec<WipLimit>,
+    ) -> DomainResult<i64> {
+        self.advance_view(&mut view, edit)?;
+        self.views.edit(edit.id).ok_or_else(stale)?.limits = limits;
+        self.touch_project(view.project_id(), edit, "views")?;
         Ok(view.record().revision())
     }
 
@@ -850,6 +902,15 @@ impl ViewRepository for Store {
         limits: Vec<WipLimit>,
     ) -> DomainResult<i64> {
         self.write(|data| data.replace_wip(project, edit, limits))
+    }
+
+    async fn remove_missing_wip(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        missing: MissingWipLimit,
+    ) -> DomainResult<i64> {
+        self.write(|data| data.remove_missing_wip(project, edit, missing))
     }
 
     async fn list(

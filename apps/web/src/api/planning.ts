@@ -432,6 +432,22 @@ export async function replaceWipLimits(
   );
 }
 
+export type MissingWipLimit = { optionId: string; fieldRevision: string };
+
+export async function removeUnavailableWipLimit(
+  view: ViewVersion,
+  { optionId, fieldRevision }: MissingWipLimit,
+  signal: AbortSignal
+) {
+  const option = fieldSchema.shape.id.parse(optionId);
+  await planningResponse(`${viewPath(view)}/wip-limits/options/${option}`, {
+    method: "DELETE",
+    ifMatch: viewETag(view),
+    fieldRevision: fieldSchema.shape.revision.parse(fieldRevision),
+    signal,
+  });
+}
+
 export async function listDependencies(page: Page, owner: string, signal: AbortSignal) {
   const response = await planningResponse(`/v1/dependencies?${pageQuery(page)}`, { owner, signal });
   return decode(response, projectDependencyList);
