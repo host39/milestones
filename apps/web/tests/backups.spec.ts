@@ -47,6 +47,10 @@ type DeviceReply = { value: unknown } | { code: string; message: string };
 
 const delivered = (value: unknown): DeviceReply => ({ value });
 const refused = (code: string, message: string): DeviceReply => ({ code, message });
+const written = (bytes = zip, omissions: string[] | null = null) => ({
+  bytes: [...bytes],
+  omissions,
+});
 
 const test = base.extend<{
   device: {
@@ -57,7 +61,7 @@ const test = base.extend<{
   device: async ({ page }, use) => {
     const calls: Call[] = [];
     let handler = ({ name }: Call): DeviceReply =>
-      delivered(name === "backUp" ? Array.from(zip) : counts);
+      delivered(name === "backUp" ? written() : counts);
     await page.exposeFunction("backupFixture", async (name: string, args: unknown[]) => {
       const call = { name, args };
       calls.push(call);
@@ -90,7 +94,11 @@ const test = base.extend<{
               : args;
           const response = await fixture(name, input);
           if ("code" in response || name !== "backUp") return response;
-          return { value: Uint8Array.from(response.value as number[]) };
+          const { bytes, omissions } = response.value as {
+            bytes: number[];
+            omissions: string[] | null;
+          };
+          return { value: { bytes: Uint8Array.from(bytes), omissions } };
         }
 
         async function respond(name: string, args: unknown[]): Promise<DeviceReply> {
@@ -218,7 +226,7 @@ test("reopening a cancelled export starts no work until a new explicit save", as
   await button(page, "Download ZIP").click();
   await expect.poll(() => device.calls.length).toBe(1);
   await button(page, "Cancel").click();
-  pending.resolve(delivered([...zip]));
+  pending.resolve(delivered(written()));
   await button(page, "Download Backup").click();
   await expect(button(page, "Open Existing Backup")).toHaveCount(0);
   await button(page, "Next").click();
@@ -232,7 +240,7 @@ test("reopening a cancelled export starts no work until a new explicit save", as
 });
 
 test("writes a protected archive only after matching passwords", async ({ page, device }) => {
-  device.respond(() => delivered([...Buffer.from("encrypted bytes")]));
+  device.respond(() => delivered(written(Buffer.from("encrypted bytes"))));
   await page.evaluate(() => {
     Object.defineProperty(window, "showSaveFilePicker", {
       value: async ({ suggestedName }: { suggestedName: string }) => ({
@@ -258,6 +266,21 @@ test("writes a protected archive only after matching passwords", async ({ page, 
   await expect(page.locator("body")).toHaveAttribute("data-file", /\.zip\.age$/);
   await expect(page.locator("body")).toHaveAttribute("data-download", "encrypted bytes");
   expect(device.calls[0].args[1]).toBe("example key");
+});
+
+test("a partial download identifies missing data after saving the archive", async ({
+  page,
+  device,
+}) => {
+  const omission = `Missing data from 1 view, first ID ${project.id}`;
+  device.respond(() => delivered(written(zip, [omission])));
+  await prepare(page);
+  const download = page.waitForEvent("download");
+  await button(page, "Download ZIP").click();
+  expect(await readFile(await (await download).path())).toEqual(zip);
+  const dialog = page.getByRole("dialog", { name: "Download Backup" });
+  await expect(dialog.getByRole("alert")).toContainText("This backup is incomplete.");
+  await expect(dialog.getByRole("alert").getByRole("listitem")).toHaveText(omission);
 });
 
 test("an oversized backup produces no download", async ({ page, device }) => {

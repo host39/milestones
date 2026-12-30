@@ -28,11 +28,12 @@ async function explained<T>(work: Promise<T>) {
 /** Writes a backup on this device. The server gets nothing of it. */
 export async function writeBackup(choice: ExportRequest, signal: AbortSignal, password?: string) {
   const target = await chooseTarget(password !== undefined);
-  const archive = await explained(
+  const { bytes, omissions } = await explained(
     call("backUp", { includeAttachments: true, ...choice }, password)
   );
   signal.throwIfAborted();
-  await target.save(new Blob([archive]).stream(), signal);
+  await target.save(new Blob([bytes]).stream(), signal);
+  return omissions;
 }
 
 /** Only this device's preserved private records. Do not fetch the current account. */

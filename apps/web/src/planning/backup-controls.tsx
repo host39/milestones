@@ -169,6 +169,19 @@ export function Download({
   );
 }
 
+export function BackupOmissions({ omissions }: { omissions: string[] }) {
+  return (
+    <div role="alert">
+      This backup is incomplete. You can merge the readable records.
+      <ul>
+        {omissions.map((entry) => (
+          <li key={entry}>{entry}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function Preview({
   counts,
   destination,
@@ -184,16 +197,7 @@ export function Preview({
   return (
     <>
       <h3>Backup Preview</h3>
-      {counts.omissions && (
-        <div role="alert">
-          This backup is incomplete. You can merge the readable records.
-          <ul>
-            {counts.omissions.map((entry) => (
-              <li key={entry}>{entry}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {counts.omissions && <BackupOmissions omissions={counts.omissions} />}
       <dl className="detail-fields">
         {(["projects", "goals", "tasks", "subtasks", "attachments"] as const).map((key) => (
           <div key={key}>

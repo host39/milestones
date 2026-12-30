@@ -11,6 +11,7 @@ use milestones_contracts::BackupPreviewDto;
 use milestones_contracts::sealed::{
     BackupCollisionRequest, BackupPositionDto, BackupReplacementDto, BackupTransferDto,
 };
+use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{DomainError, MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_ROWS, MergePlan};
 use milestones_device::NewFile;
 use sha2::{Digest, Sha256};
@@ -253,19 +254,35 @@ impl<S: Server> Engine<S> {
         choice: &BackupChoice,
         password: Option<String>,
     ) -> Result<Vec<u8>, Fault> {
+        let (file, _) = self.back_up_with_omissions(choice, password).await?;
+        Ok(file)
+    }
+
+    pub async fn back_up_with_omissions(
+        &self,
+        choice: &BackupChoice,
+        password: Option<String>,
+    ) -> Result<(Vec<u8>, Option<Vec<String>>), Fault> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
-        if choice.projects.is_none() && self.store.orphaned_tasks(self.account()) > 0 {
-            return Err(Fault::rule(
-                "Some tasks have no readable project. A full backup would omit them.",
-                "BACKUP_INCOMPLETE",
-            ));
+        let mut missing: BTreeSet<_> = state.backup_omissions().collect();
+        if choice.projects.is_none() {
+            for (work, project) in self.store.orphaned_work(self.account()) {
+                if !missing.contains(&(RecordKind::Project, project)) {
+                    return Err(Fault::rule(
+                        "Some tasks have no readable project. A full backup would omit them.",
+                        "BACKUP_INCOMPLETE",
+                    ));
+                }
+                missing.insert((RecordKind::Work, work));
+            }
         }
-        let backup = self.store.back_up(
+        let mut backup = self.store.back_up(
             self.account(),
             choice.projects.as_ref(),
             choice.include_attachments,
         )?;
+        backup.omissions.extend(missing);
         self.write_backup(state, choice, password, backup, BackupWriter::Account)
             .await
     }
@@ -296,7 +313,7 @@ impl<S: Server> Engine<S> {
             choice.projects.as_ref(),
             include_attachments,
         )?;
-        let file = self
+        let (file, _) = self
             .write_backup(state, &choice, password, backup, BackupWriter::Assistant)
             .await?;
         Ok(AssistantBackup {
@@ -336,7 +353,7 @@ impl<S: Server> Engine<S> {
         password: Option<String>,
         backup: milestones_device::Backup,
         mode: BackupWriter,
-    ) -> Result<Vec<u8>, Fault> {
+    ) -> Result<(Vec<u8>, Option<Vec<String>>), Fault> {
         let size = export_size(
             backup.rows.values().map(Vec::len).sum(),
             backup.rows.get("attachments").map_or(0, Vec::len),
@@ -345,11 +362,7 @@ impl<S: Server> Engine<S> {
         let mut rows = backup.rows;
         let attachments = rows.remove("attachments").unwrap_or_default();
         let mut writer = Writer::new(Cursor::new(Vec::with_capacity(size as usize)));
-        let mut omissions = backup.omissions;
-        if mode == BackupWriter::Account {
-            omissions.extend(state.backup_omissions());
-        }
-        for (kind, id) in omissions {
+        for (kind, id) in backup.omissions {
             writer.omit(kind, id);
         }
         for (item, row) in backup.files.iter().zip(attachments) {
@@ -358,10 +371,7 @@ impl<S: Server> Engine<S> {
                     if mode == BackupWriter::Assistant
                         && matches!(error.code().as_str(), "FILE_MISSING" | "NOT_FOUND") =>
                 {
-                    writer.omit(
-                        milestones_core::domains::sealed::RecordKind::Attachment,
-                        item.id(),
-                    );
+                    writer.omit(RecordKind::Attachment, item.id());
                     continue;
                 }
                 result => result?,
@@ -378,12 +388,13 @@ impl<S: Server> Engine<S> {
         if archive.len() as u64 > MAX_BYTES {
             return Err(too_large());
         }
-        merge::plan(Cursor::new(&archive[..]), self.account(), |_, _| Ok(None))
+        let (preview, _) = merge::plan(Cursor::new(&archive[..]), self.account(), |_, _| Ok(None))
             .map_err(invalid_export)?;
-        match password {
-            Some(password) => protect(&archive, password),
-            None => Ok(archive),
-        }
+        let file = match password {
+            Some(password) => protect(&archive, password)?,
+            None => archive,
+        };
+        Ok((file, preview.omissions))
     }
 
     /// Checks a backup and counts what is in it. `password` is for an encrypted one.

@@ -2,7 +2,13 @@ import type { BackupPreviewDto, ExportRequest, ProjectDto } from "@milestones/co
 import { type Archive, BackupError } from "@web/api/backups";
 import { readBackup, writeBackup } from "@web/encryption/backups";
 import { EncryptionError } from "@web/encryption/client";
-import { Download, Password, Preview, Selection } from "@web/planning/backup-controls";
+import {
+  BackupOmissions,
+  Download,
+  Password,
+  Preview,
+  Selection,
+} from "@web/planning/backup-controls";
 import type { PlanningConnection } from "@web/planning/data";
 import { Modal } from "@web/workspace/controls";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
@@ -26,7 +32,7 @@ type Step =
   | { kind: "import" }
   | { kind: "write"; choice: ExportRequest }
   | { kind: "merge"; archive: Archive; counts: BackupPreviewDto }
-  | { kind: "done"; message: string }
+  | { kind: "done"; message: string; omissions?: string[] }
   | { kind: "stopped" };
 
 const progress = {
@@ -162,7 +168,12 @@ export function Backup({
   function content() {
     switch (step.kind) {
       case "done":
-        return <p role="status">{step.message}</p>;
+        return (
+          <>
+            <p role="status">{step.message}</p>
+            {step.omissions && <BackupOmissions omissions={step.omissions} />}
+          </>
+        );
       case "stopped":
         return !error && <p role="status">Reconnect and reopen Backup.</p>;
       case "export":
@@ -180,8 +191,12 @@ export function Backup({
             setEncrypt={setEncrypt}
             save={(password) =>
               run("write", async (signal) => {
-                await writeBackup(step.choice, signal, password);
-                return { kind: "done", message: "Backup sent to your browser." };
+                const omissions = await writeBackup(step.choice, signal, password);
+                return {
+                  kind: "done",
+                  message: "Backup sent to your browser.",
+                  omissions: omissions ?? undefined,
+                };
               })
             }
           />

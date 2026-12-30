@@ -317,19 +317,23 @@ impl Device {
         .await
     }
 
-    /// Writes a backup, as an encrypted age file if there is a `password`.
     #[wasm_bindgen(js_name = backUp)]
     pub async fn back_up(
         &self,
         choice: String,
         password: Option<String>,
-    ) -> Result<Vec<u8>, JsValue> {
+    ) -> Result<Array, JsValue> {
         let choice: Choice = read(&choice)?;
         let choice = BackupChoice {
             projects: choice.project_ids,
             include_attachments: choice.include_attachments,
         };
-        done(self.engine.back_up(&choice, password).await).await
+        let (bytes, omissions) =
+            done(self.engine.back_up_with_omissions(&choice, password).await).await?;
+        Ok(Array::of2(
+            &Uint8Array::from(&bytes[..]).into(),
+            &write(&omissions)?.into(),
+        ))
     }
 
     #[wasm_bindgen(js_name = previewBackup)]

@@ -877,17 +877,23 @@ impl Writer<'_> {
     }
 }
 
+fn work_without_project(data: &Data, owner: Uuid) -> impl Iterator<Item = &WorkRow> {
+    data.work.values().filter(move |row| {
+        is_live(row.record(), owner) && data.live_project(owner, row.parent.project_id()).is_none()
+    })
+}
+
 impl Store {
     /// A task without a readable, live project would silently disappear from an export.
     pub fn orphaned_tasks(&self, owner: Uuid) -> usize {
+        self.read(|data| work_without_project(data, owner).count())
+    }
+
+    pub fn orphaned_work(&self, owner: Uuid) -> Vec<(Uuid, Uuid)> {
         self.read(|data| {
-            data.work
-                .values()
-                .filter(|row| {
-                    is_live(row.record(), owner)
-                        && data.live_project(owner, row.parent.project_id()).is_none()
-                })
-                .count()
+            work_without_project(data, owner)
+                .map(|work| (work.id(), work.parent.project_id()))
+                .collect()
         })
     }
 
