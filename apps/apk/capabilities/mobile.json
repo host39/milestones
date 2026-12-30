@@ -15,6 +15,7 @@
     "reader:allow-end-sessions",
     "reader:allow-password-policy",
     "reader:allow-password-recovery",
+    "reader:allow-open-account-management",
     "reader:allow-password-start",
     "reader:allow-password-finish",
     "reader:allow-goals",
