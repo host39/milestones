@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { expect, type Page, test } from "@playwright/test";
+import { type Browser, expect, type Page, test } from "@playwright/test";
+import type { EnrollmentResponse, InviteUserRequest } from "@rsauth/contracts";
 
 const origin = process.env.MILESTONES_RECOVERY_ORIGIN;
 const mailbox = process.env.MILESTONES_RECOVERY_MAILBOX;
@@ -56,8 +57,8 @@ async function verifyAddress(page: Page, password: string, seen: Set<string>) {
   await expect(form.getByRole("status")).toContainText(`${email} is verified`);
 }
 
-async function signIn(page: Page, password: string) {
-  await page.getByLabel("Username").fill(username);
+async function signIn(page: Page, password: string, account = username) {
+  await page.getByLabel("Username").fill(account);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
 }
@@ -176,6 +177,107 @@ async function completeReset(
   return replacement;
 }
 
+async function createEncryptedGoal(page: Page, title: string) {
+  await page.goto("/#/goals");
+  await page.getByRole("button", { name: "New Goal" }).click();
+  await page.getByLabel("Goal Name").fill(title);
+  const saved = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/web/api/v1/sealed/changes" &&
+      response.request().method() === "POST"
+  );
+  await page.getByRole("button", { name: "Create Goal" }).click();
+  const response = await saved;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postData()?.includes(title)).toBe(false);
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  return page.url();
+}
+
+async function adminPost(caller: Page, path: string, data?: object) {
+  const session = (await caller.context().cookies(origin)).find(
+    ({ name }) => name === "__Host-milestones"
+  );
+  if (!session) throw new Error("Missing fixture API session");
+  return caller.request
+    .post(`/api${path}`, {
+      data,
+      headers: { Authorization: `Bearer ${session.value}` },
+      ignoreHTTPSErrors: true,
+      maxRedirects: 0,
+    })
+    .catch(() => {
+      throw new Error("Could not reach the fixture administrator API");
+    });
+}
+
+async function enrollment(response: Awaited<ReturnType<typeof adminPost>>, status: number) {
+  expect(response.status()).toBe(status);
+  const { data }: { data?: EnrollmentResponse } = await response.json();
+  if (!data?.user || typeof data.enrollment !== "string" || !data.enrollment) {
+    throw new Error("Invalid fixture enrollment response");
+  }
+  return data;
+}
+
+async function completeAdministratorEnrollment(page: Page, token: string, password: string) {
+  const address = new URL("/auth/enroll", origin);
+  address.hash = new URLSearchParams({ token }).toString();
+  await page.goto(address.toString()).catch(() => {
+    throw new Error("Could not open the fixture enrollment link");
+  });
+  await expect(page.getByRole("heading", { name: "Choose a New Password" })).toBeVisible();
+  expect(page.url() === `${origin}/auth/enroll`).toBe(true);
+  await page.getByLabel("New Password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm New Password").fill(password);
+  await page.getByRole("button", { name: "Set Password" }).click();
+  await expect(page.getByRole("heading", { name: "Password Updated" })).toBeVisible();
+  expect(await sessionStatus(page)).toBe(401);
+  await page.getByRole("link", { name: "Sign In", exact: true }).click();
+}
+
+async function administratorRecovery(browser: Browser, admin: Page) {
+  const account = "enrolledmember";
+  const displayName = "Enrolled Member";
+  const title = "Administrator recovery garden";
+  const first = await enrollment(
+    await adminPost(admin, "/admin/users/invite", {
+      username: account,
+      displayName,
+      role: "user",
+    } satisfies InviteUserRequest),
+    201
+  );
+  expect(first.user.role).toBe("user");
+
+  const member = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
+  const password = randomUUID();
+  await completeAdministratorEnrollment(member, first.enrollment, password);
+  await signIn(member, password, account);
+  await expect(member.getByRole("button", { name: `${displayName} menu` })).toBeVisible();
+  const goalUrl = await createEncryptedGoal(member, title);
+  const endpoint = `/admin/users/${encodeURIComponent(first.user.id)}/enroll`;
+  expect((await adminPost(member, endpoint)).status()).toBe(403);
+  expect(await sessionStatus(member)).toBe(200);
+
+  const replacement = await enrollment(await adminPost(admin, endpoint), 200);
+  expect(replacement.user.id).toBe(first.user.id);
+  expect(await sessionStatus(member)).toBe(401);
+  expect(await sessionStatus(admin)).toBe(200);
+
+  const fresh = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
+  const newPassword = randomUUID();
+  await completeAdministratorEnrollment(fresh, replacement.enrollment, newPassword);
+  await signIn(fresh, password, account);
+  await expect(fresh.getByRole("alert")).toContainText("Check your username and password");
+  await signIn(fresh, newPassword, account);
+  await expect(fresh.getByRole("button", { name: `${displayName} menu` })).toBeVisible();
+  await fresh.goto(goalUrl);
+  await expect(fresh.getByRole("heading", { name: title })).toBeVisible();
+  await member.close();
+  await fresh.close();
+}
+
 test("recovers by mailed code and clean link, revokes old sessions and reopens encrypted records", async ({
   browser,
   page,
@@ -188,23 +290,12 @@ test("recovers by mailed code and clean link, revokes old sessions and reopens e
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Create Administrator Account" }).click();
   await expect(page.getByRole("button", { name: "Recovery Tester menu" })).toBeVisible();
+  await test.step("reset a member through the administrator enrollment route", () =>
+    administratorRecovery(browser, page));
 
   const seen = new Set<string>();
   await verifyAddress(page, password, seen);
-  await page.goto("/#/goals");
-  await page.getByRole("button", { name: "New Goal" }).click();
-  await page.getByLabel("Goal Name").fill(goal);
-  const saved = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === "/web/api/v1/sealed/changes" &&
-      response.request().method() === "POST"
-  );
-  await page.getByRole("button", { name: "Create Goal" }).click();
-  const response = await saved;
-  expect(response.ok()).toBe(true);
-  expect(response.request().postData()?.includes(goal)).toBe(false);
-  await expect(page.getByRole("heading", { name: goal })).toBeVisible();
-  const goalUrl = page.url();
+  const goalUrl = await createEncryptedGoal(page, goal);
 
   expect(await sessionStatus(page)).toBe(200);
   const codePage = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
