@@ -5,6 +5,8 @@ use axum::http::header::{CACHE_CONTROL, ETAG};
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
+use crate::backups::preview_after;
+use crate::encrypted::{line, start};
 use crate::resources::{Client, FIRST, failure, sessions};
 use crate::tasks::{create_item, project};
 use crate::{data, request, send, unauthorized};
@@ -194,6 +196,9 @@ async fn scopes_app_links_and_checks_work_revisions(pool: DbPool) {
     .await;
     lifecycle(&owner, &task, 2).await;
     lifecycle(&owner, &leaf, 1).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    let preview = preview_after(&device, "linking and unlinking external work references").await;
+    assert_eq!((preview.tasks, preview.subtasks), (2, 1));
     hidden(&other, &task).await;
     hidden(&other, &leaf).await;
     hidden(&owner, &task.replace(&garden, &second)).await;

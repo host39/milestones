@@ -7,6 +7,8 @@ use milestones_middleware::REQUEST_ID_HEADER;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::backups::preview_after;
+use crate::encrypted::{line, start};
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
 use crate::{data, read, unauthorized};
 
@@ -265,6 +267,9 @@ async fn scopes_goals_and_conditional_writes_to_real_sessions(pool: DbPool) {
         assert_eq!(reply.body, json!({"items":items,"total":total}), "{filter}");
     }
     competing_writes(&owner, &path).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    let preview = preview_after(&device, "editing a goal and creating a second goal").await;
+    assert_eq!(preview.goals, 2);
     let deleted = owner
         .write("DELETE", &path, Some("\"4\""), Value::Null)
         .await;

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::fs;
 use uuid::Uuid;
 
+use crate::backups::preview_after;
 use crate::encrypted::{ask, code, create, line, me, start};
 use crate::resources::{Client, FIRST, raw_sessions_with_storage};
 use crate::sealed::{DeviceFixture, Fixture, response, seal_file, send_file};
@@ -356,6 +357,8 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     interrupted_promotion(&storage, &root, account, file).await;
     storage.reconcile().await.expect("reconcile live files");
     downloaded(&owner, &goal_file, b"goal", "plan.txt", "text/plain").await;
+    let preview = preview_after(&device, "adding goal, task and subtask attachments").await;
+    assert_eq!((preview.goals, preview.attachments), (1, 3));
     assert_eq!(
         remove(&owner, &goal, FIRST).await.status,
         StatusCode::NO_CONTENT
@@ -380,6 +383,8 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     for path in [&task_file, &leaf_file] {
         assert_eq!(code(device.download(path).await), "ENTITY_NOT_FOUND");
     }
+    let preview = preview_after(&device, "deleting a goal and nested work with attachments").await;
+    assert_eq!((preview.goals, preview.attachments), (0, 0));
     drop(device);
     drop(other_device);
     drop(router);
