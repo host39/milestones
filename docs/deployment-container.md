@@ -29,7 +29,7 @@ Open `~/.config/milestones/.env` in a private editor. Add `WEB_ORIGIN=https://mi
 | `DB_PASSWORD` | Password for the Milestones PostgreSQL role |
 | `POSTGRES_ADMIN_PASSWORD` | Separate password for PostgreSQL initialization and administration |
 | `AUTH_ENCRYPTION_KEY` | RSAuth key for server-readable fields and server-held vault keys |
-| `AUTH_OPAQUE_SETUP` | RSAuth server setup for password sign-in |
+| `AUTH_OPAQUE_KEY` | RSAuth server setup for password sign-in |
 | `AUTH_SETUP_TOKEN` | First administrator registration token |
 
 Keep both database passwords and the RSAuth keys stable across restarts. Store the RSAuth encryption key in a separate secret backup. The API uses the Milestones role, which can create and update the application schemas. Only the PostgreSQL container receives the administration password. [Environment Variables](./env.md) lists the accepted formats.
@@ -101,7 +101,7 @@ On Android, connect to the same Milestones HTTPS origin that you registered. Tap
 
 ## Web Forward Auth With Authelia
 
-Enable this mode when Authelia already authenticates visitors through your reverse proxy. Password sign-in remains available with `AUTH_METHODS=password,forward`. To offer only proxy sign-in on the web, set `AUTH_METHODS=forward` and remove `AUTH_OPAQUE_SETUP` and the other [password settings](./env.md#authentication). For a local API build, include the Cargo feature `forward`.
+Enable this mode when Authelia already authenticates visitors through your reverse proxy. Password sign-in remains available with `AUTH_METHODS=password,forward`. To offer only proxy sign-in on the web, set `AUTH_METHODS=forward` and remove `AUTH_OPAQUE_KEY` and the other [password settings](./env.md#authentication). For a local API build, include the Cargo feature `forward`.
 
 ```dotenv
 WEB_ORIGIN=https://milestones.example.com
@@ -209,14 +209,13 @@ MILESTONES_API_PORT=13000 MILESTONES_NETWORK_SUBNET=172.31.90.0/24 MILESTONES_NE
 curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:13000/health/ready
 ```
 
-The restore starts PostgreSQL with an empty database and restores the dump and attachment volume before starting the API. Avoid `pg_restore --clean` against a live database because it drops existing objects. A database backup includes the memberships, invitations, sessions, and access tokens that existed when it was taken. The restore command ends all restored sessions and access tokens before starting the API. Review restored memberships and invitations, and disconnect clients that should stay disconnected before putting the recovered service back online.
+The restore starts PostgreSQL with an empty database and restores the dump and attachment volume before starting the API. Avoid `pg_restore --clean` against a live database because it drops existing objects. A database backup includes the memberships, invitations, sessions, and access tokens that existed when it was taken. The restore command ends restored sessions, access tokens, password enrollment links, and unfinished sign-ins before starting the API. Review restored memberships and invitations, and disconnect clients that should stay disconnected before putting the recovered service back online.
 
-The restore also starts a new history for each encrypted space. This lets a returning device recognize the restore even after other devices have made changes. When restoring manually, keep the restored API stopped. Run this once against the recovery project after loading the dump to start the new histories and end all restored sessions and tokens.
+The restore also starts new histories for RSAuth sharing and each encrypted space. This lets a returning device recognize the restore even after other devices have made changes. When restoring manually, keep the restored API stopped. Run this once against the recovery project after loading the dump to start the new histories and end all restored sessions and tokens.
 
 ```bash
 docker compose --env-file "$HOME/.config/milestones/.env" -p milestones-recovery -f deploy/compose.yml \
-  exec -T postgres psql -X -U milestones -d milestones -v ON_ERROR_STOP=1 \
-  -c 'BEGIN; DELETE FROM auth.sessions; DELETE FROM auth.access_tokens; UPDATE sealed_spaces SET previous_history = history, history = gen_random_uuid(), restore_seq = seq; COMMIT;'
+  run --rm --no-deps --pull never -T api finish-restore
 ```
 
 Use the restored instance to sign in, open a project, and download an attachment before switching the public origin to it.

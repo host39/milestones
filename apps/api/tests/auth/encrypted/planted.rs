@@ -19,7 +19,14 @@ async fn group_keys(client: &Client<'_>, session: &Value, keys: &Keys, space: Uu
     let path = format!("/api/auth/sharing/groups/{space}");
     let state = client.get(&path).await.body["data"].clone();
     let state = serde_json::from_value(state).expect("group state");
-    let group = identity.open_group(&mut trust, &space.to_string(), &state, Access::Server);
+    let group = read_group(
+        &identity,
+        keys,
+        &mut trust,
+        Access::Server,
+        &space.to_string(),
+        state,
+    );
     group.expect("group").keys().clone()
 }
 

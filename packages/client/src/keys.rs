@@ -1,10 +1,10 @@
 //! The keys of the account and of the people it shares with.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rsauth::vault::{
-    Access, Envelope, Familiarity, Group, GroupState, Identity, Keys, Memory, PublicKey,
-    RetiredKey, Sharing, Trust, VaultError,
+    Access, Envelope, Familiarity, Identity, Keys, Memory, People, PublicKey, RetiredKey, Sharing,
+    Trust, VaultError,
 };
 use uuid::Uuid;
 
@@ -144,19 +144,29 @@ impl Ring {
         self.past.get(kid).ok_or(VaultError::OtherKey)
     }
 
-    pub(crate) fn open_groups(
+    pub(crate) fn cached_groups(
         &self,
         account: Uuid,
         sealed: Option<&str>,
     ) -> rsauth::vault::KeyRing {
-        let account = account.to_string();
         sealed
-            .and_then(|sealed| {
-                std::iter::once(&self.current)
-                    .chain(self.past.values())
-                    .find_map(|keys| rsauth::vault::KeyRing::unseal(keys, &account, sealed).ok())
-            })
+            .and_then(|sealed| self.checked_groups(account, sealed).ok())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn checked_groups(
+        &self,
+        account: Uuid,
+        sealed: &str,
+    ) -> Result<rsauth::vault::KeyRing, VaultError> {
+        let account = account.to_string();
+        for key in std::iter::once(&self.current).chain(self.past.values()) {
+            match rsauth::vault::KeyRing::unseal(key, &account, sealed) {
+                Err(VaultError::OtherKey) => {}
+                result => return result,
+            }
+        }
+        Err(VaultError::OtherKey)
     }
 }
 
@@ -192,12 +202,14 @@ impl Circle {
         access: Access,
     ) -> Result<Self, Fault> {
         let name = account.to_string();
-        let seen =
-            seen.filter(|seen| access == Access::OnlyMyDevices || ring.key(&seen.kid).is_ok());
+        let seen = seen.filter(|seen| access == Access::EndToEnd || ring.key(&seen.kid).is_ok());
         // The vault and its first sharing state are created together.
         let stored: Sharing = api.get(SHARING).await?;
         let revision = seen.map_or(0, |seen| seen.revision);
-        let (identity, trust) = stored.open(&ring.current, &name, revision, access)?;
+        let (identity, mut trust) = stored.open(&ring.current, &name, revision, access)?;
+        if access == Access::EndToEnd {
+            trust.stop_on_change(true);
+        }
         Ok(Self {
             identity,
             saved: trust.clone(),
@@ -244,7 +256,7 @@ impl Circle {
 
     /// After a conflict, [`Circle::open`] again and repeat what changed the trust.
     pub async fn save<S: Server>(&mut self, api: &Api<'_, S>, ring: &Ring) -> Result<(), Fault> {
-        if self.trust == self.saved {
+        if !self.trust.worth_saving(&self.saved) {
             return Ok(());
         }
         self.store(api, ring).await
@@ -256,8 +268,10 @@ impl Circle {
         account: Uuid,
     ) -> Result<Option<(PublicKey, KeyCheck)>, Fault> {
         let name = account.to_string();
-        let path = format!("{SHARING}/people/{name}");
-        let Some(key) = api.find::<PublicKey>(path).await? else {
+        let Some(Some(key)) = people(api, std::slice::from_ref(&name))
+            .await?
+            .remove(&name)
+        else {
             return Ok(None);
         };
         let check = KeyCheck {
@@ -275,75 +289,45 @@ impl Circle {
         Ok(Some((key, check)))
     }
 
-    pub async fn open_group<S: Server>(
-        &mut self,
-        api: &Api<'_, S>,
-        group: Uuid,
-        owner: Uuid,
-        access: Access,
-    ) -> Result<Group, Fault> {
-        let (opened, trust) = self.checked_group(api, group, owner, access).await?;
-        self.trust = trust;
-        Ok(opened)
+    pub fn committed(&mut self, revision: i64) {
+        self.saved = self.trust.clone();
+        self.revision = revision;
     }
+}
 
-    /// A preview cannot add a group to this account's saved trust. Keep advancing
-    /// existing history, including for a group the account is invited back to.
-    pub(crate) async fn preview_group<S: Server>(
-        &mut self,
-        api: &Api<'_, S>,
-        group: Uuid,
-        owner: Uuid,
-        access: Access,
-    ) -> Result<Group, Fault> {
-        let (opened, trust) = self.checked_group(api, group, owner, access).await?;
-        if self
-            .trust
-            .epoch(&group.to_string(), Access::OnlyMyDevices)
-            .is_some()
-        {
-            self.trust = trust;
-        }
-        Ok(opened)
+pub(crate) async fn people<S: Server>(
+    api: &Api<'_, S>,
+    accounts: &[String],
+) -> Result<People, Fault> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Person {
+        account: String,
+        public_key: PublicKey,
     }
-
-    pub(crate) async fn checked_group<S: Server>(
-        &self,
-        api: &Api<'_, S>,
-        group: Uuid,
-        owner: Uuid,
-        access: Access,
-    ) -> Result<(Group, Trust), Fault> {
-        let group = group.to_string();
-        let from = self
-            .trust
-            .epoch(&group, access)
-            .map_or_else(String::new, |epoch| format!("?from={epoch}"));
-        let state: GroupState = api.get(format!("{GROUPS}/{group}{from}")).await?;
-        if state.id != group {
-            return Err(VaultError::Seal.into());
+    let mut found = People::new();
+    for page in accounts.chunks(100) {
+        let reply = api
+            .send(
+                "POST",
+                format!("{SHARING}/people"),
+                &serde_json::json!({"accounts": page}),
+            )
+            .await?;
+        let rows: milestones_contracts::ListResponse<Person> = serde_json::from_slice(&reply.body)?;
+        found.extend(page.iter().map(|account| (account.clone(), None)));
+        for person in rows.items {
+            if !page.contains(&person.account)
+                || found
+                    .insert(person.account, Some(person.public_key))
+                    .flatten()
+                    .is_some()
+            {
+                return Err(VaultError::Seal.into());
+            }
         }
-        let mut trust = self.trust.clone();
-        let opened = self
-            .identity
-            .open_group(&mut trust, &group, &state, access)?;
-        // The server says whose space it is. The group says who decides about its key.
-        let managers: HashSet<&str> = opened
-            .header()
-            .members
-            .iter()
-            .filter(|member| member.manager)
-            .map(|member| member.account.as_str())
-            .collect();
-        let active: HashSet<_> = opened.members().iter().collect();
-        if managers != HashSet::from([owner.to_string().as_str()])
-            || active.len() != opened.members().len()
-            || active.iter().any(|id| opened.header().member(id).is_none())
-        {
-            return Err(VaultError::Seal.into());
-        }
-        Ok((opened, trust))
     }
+    Ok(found)
 }
 
 /// The space and the version are part of the ID, so a record does not open as another copy.

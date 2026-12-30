@@ -1,0 +1,352 @@
+//! Goal sharing changes the whole subtree, preserving independent project grants.
+
+use super::*;
+use crate::encrypted::lies::{friends, share};
+
+const GOALS: &str = "/api/v1/goals";
+
+/// Only count commits that publish group updates. Record maintenance may follow a removal.
+type Changes = Rc<RefCell<Vec<(usize, usize, usize)>>>;
+
+fn observe(wire: &Line) -> Changes {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&changes);
+    wire.impostor.replace(Some(Rc::new(move |call| {
+        if call.method == "POST"
+            && matches!(
+                call.path.as_str(),
+                "/api/v1/sealed/changes" | "/api/v1/sealed/restore"
+            )
+            && let Payload::Json(body) = &call.payload
+        {
+            let batch: SaveSealedRequest = serde_json::from_str(body).expect("write");
+            if let Some(sharing) = batch.sharing
+                && let Some(groups) = sharing.groups
+            {
+                let updates = groups["groups"].as_array().expect("group edits");
+                recorded.borrow_mut().push((
+                    updates.len(),
+                    sharing.spaces.len(),
+                    batch.changes.len(),
+                ));
+            }
+        }
+        None
+    })));
+    changes
+}
+
+async fn share_goal(owner: &Engine<Line>, goal: &str, member: &Engine<Line>) {
+    share_with(owner, goal, member, "root").await;
+}
+
+async fn share_with(owner: &Engine<Line>, goal: &str, member: &Engine<Line>, name: &str) {
+    let path = format!("{GOALS}/{goal}/members");
+    ask(
+        owner,
+        "POST",
+        &path,
+        "",
+        json!({"account":name,"role":"viewer"}),
+    )
+    .await;
+    member.sync().await.expect("read invitation");
+    let list = get(member, "/api/v1/invitations").await;
+    assert_eq!(list["items"][0]["id"], goal);
+    ask(
+        member,
+        "POST",
+        &format!("/api/v1/invitations/{goal}/accept"),
+        "",
+        Value::Null,
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_goal_with_forty_projects_is_shared_with_one_change(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let goal = create(&owner, GOALS, json!({"title":"Garden"})).await;
+    let mut projects = Vec::new();
+    for index in 1..=40 {
+        let title = format!("Bed {index}");
+        let project = create(&owner, PROJECTS, json!({"title":title,"goalId":goal})).await;
+        projects.push((project, title));
+    }
+    let changes = observe(&wires[0]);
+    share_goal(&owner, &goal, &member).await;
+    let [(edits, places, records)] = changes.borrow()[..] else {
+        panic!("expected a single sharing write")
+    };
+    assert_eq!((edits, places), (41, 41));
+    assert!(records >= 41);
+    for (project, title) in projects {
+        let shared = get(&member, &format!("{PROJECTS}/{project}")).await;
+        assert_eq!(data(&shared, "title"), title);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn removing_a_person_changes_all_keys_with_one_request(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let goal = create(&owner, GOALS, json!({"title":"Garden"})).await;
+    let beds = create(&owner, PROJECTS, json!({"title":"Beds","goalId":goal})).await;
+    let pond = create(&owner, PROJECTS, json!({"title":"Pond","goalId":goal})).await;
+    share(&owner, beds.parse().expect("project"), "root", &member).await;
+    share_goal(&owner, &goal, &member).await;
+    let person = me(&root).id;
+    let old = groups(&pool, owner.account()).await;
+    assert_eq!(old.len(), 3);
+    let changes = observe(&wires[0]);
+    ask(
+        &owner,
+        "DELETE",
+        &format!("{GOALS}/{goal}/members/{person}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(changes.borrow().as_slice(), [(3, 0, 0)]);
+    let after = groups(&pool, owner.account()).await;
+    assert_eq!(after.len(), 3);
+    assert!(after.iter().all(|kid| !old.contains(kid)));
+    for project in [&beds, &pond] {
+        let path = format!("{PROJECTS}/{project}");
+        let header = get(&owner, &path).await;
+        let task = ask(
+            &owner,
+            "POST",
+            &format!("{path}/tasks"),
+            data(&header, "revision"),
+            json!({"title":"Later"}),
+        )
+        .await;
+        let kid:String=sqlx::query_scalar("SELECT kid FROM sealed_records WHERE space_id=$1::uuid AND kind='work' AND id=$2::uuid")
+        .bind(project)
+        .bind(data(&task,"id"))
+        .fetch_one(&pool).await.expect("new task");
+        assert!(!old.contains(&kid));
+        assert!(after.contains(&kid));
+    }
+    member.sync().await.expect("read changed grants");
+    assert_eq!(
+        titles(&member, &format!("{PROJECTS}/{beds}/tasks")).await,
+        ["Later"]
+    );
+    for path in [format!("{GOALS}/{goal}"), format!("{PROJECTS}/{pond}")] {
+        assert_eq!(
+            try_ask(&member, "GET", &path, "", Value::Null).await.status,
+            404
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_project_moves_between_two_shared_goals(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let wires = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let (other, _) = start(&wires[2], &observer).await;
+    let first = create(&owner, GOALS, json!({"title":"Garden"})).await;
+    let second = create(&owner, GOALS, json!({"title":"House"})).await;
+    share_goal(&owner, &first, &member).await;
+    share_with(&owner, &second, &other, "observer").await;
+    let id = create(&owner, PROJECTS, json!({"title":"Paths","goalId":first})).await;
+    let path = format!("{PROJECTS}/{id}");
+    let header = get(&owner, &path).await;
+    let revision = data(&header, "revision");
+    member.sync().await.expect("read the new project");
+    assert_eq!(data(&get(&member, &path).await, "title"), "Paths");
+    let refused = try_ask(&owner, "PATCH", &path, revision, json!({"goalId":second})).await;
+    assert_eq!(refused.code(), Some("SHARING_CONFIRMATION_REQUIRED"));
+    let changes = observe(&wires[0]);
+    ask(
+        &owner,
+        "PATCH",
+        &path,
+        revision,
+        json!({"goalId":second,"confirmSharing":true}),
+    )
+    .await;
+    assert_eq!(changes.borrow().len(), 1);
+    let (edits, places, records) = changes.borrow()[0];
+    assert_eq!((edits, places), (1, 1));
+    assert!(records > 0);
+    member.sync().await.expect("read removal");
+    other.sync().await.expect("read the moved project");
+    assert_eq!(
+        try_ask(&member, "GET", &path, "", Value::Null).await.status,
+        404
+    );
+    assert_eq!(data(&get(&other, &path).await, "goalId"), second);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_deleted_goal_frees_its_projects_and_ends(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let goal = create(&owner, GOALS, json!({"title":"Garden"})).await;
+    let project = create(&owner, PROJECTS, json!({"title":"Paths","goalId":goal})).await;
+    share_goal(&owner, &goal, &member).await;
+    let goal_path = format!("{GOALS}/{goal}");
+    let path = format!("{PROJECTS}/{project}");
+    assert_eq!(data(&get(&member, &path).await, "title"), "Paths");
+    let header = get(&owner, &goal_path).await;
+    ask(
+        &owner,
+        "DELETE",
+        &goal_path,
+        data(&header, "revision"),
+        Value::Null,
+    )
+    .await;
+    owner.sync().await.expect("end the goal");
+    assert_eq!(owner.problems().await, []);
+    assert!(get(&owner, &path).await["data"]["goalId"].is_null());
+    let ended: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM sealed_spaces WHERE id=$1::uuid)")
+            .bind(&goal)
+            .fetch_one(&pool)
+            .await
+            .expect("goal ended");
+    assert!(ended);
+    member.sync().await.expect("read removal");
+    assert_eq!(
+        try_ask(&member, "GET", &path, "", Value::Null).await.status,
+        404
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_changed_key_does_not_stop_a_removal(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let wires = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] =
+        lies::private_friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let (other, _) = start_private(&wires[2], &observer).await;
+    for (device, id) in [(&owner, other.account()), (&other, owner.account())] {
+        let key = device.key_of(id).await.expect("key").expect("contact");
+        device
+            .accept_key(id, &key.code, true)
+            .await
+            .expect("accepted");
+    }
+    let goal = create(&owner, GOALS, json!({"title":"Garden"})).await;
+    share_goal(&owner, &goal, &member).await;
+    share_with(&owner, &goal, &other, "observer").await;
+    owner.sync().await.expect("see both members");
+    let (next, slots) = new_vault();
+    other
+        .replace_key(next, slots)
+        .await
+        .expect("observer rotates");
+    let removed = member.account();
+    ask(
+        &owner,
+        "DELETE",
+        &format!("{GOALS}/{goal}/members/{removed}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    let issues = owner.problems().await;
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.code == "KEY_CHANGED" && issue.account == Some(other.account())),
+        "{issues:?}"
+    );
+    let project = create(&owner, PROJECTS, json!({"title":"Paths","goalId":goal})).await;
+    let path = format!("{PROJECTS}/{project}");
+    for device in [&member, &other] {
+        device.sync().await.expect("read changed grants");
+        assert!(!lies::has_key(&pool, goal.parse().expect("goal"), device.account()).await);
+        assert_eq!(
+            try_ask(device, "GET", &path, "", Value::Null).await.status,
+            404
+        );
+    }
+    let key = owner
+        .key_of(other.account())
+        .await
+        .expect("key")
+        .expect("contact");
+    owner
+        .accept_key(other.account(), &key.code, true)
+        .await
+        .expect("accept new key");
+    assert!(owner.problems().await.is_empty());
+    other.sync().await.expect("open with new key");
+    assert_eq!(data(&get(&other, &path).await, "title"), "Paths");
+    member.sync().await.expect("still removed");
+    assert_eq!(
+        try_ask(&member, "GET", &path, "", Value::Null).await.status,
+        404
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn somebody_who_left_is_invited_again(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let (project, tasks) = lies::project(&owner, "Garden", "Dig").await;
+    share(&owner, project, "root", &member).await;
+    let members = format!("{PROJECTS}/{project}/members");
+    let person = member.account();
+    ask(
+        &member,
+        "DELETE",
+        &format!("{members}/{person}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    owner.sync().await.expect("renew after departure");
+    assert!(!lies::has_key(&pool, project, person).await);
+    ask(
+        &owner,
+        "POST",
+        &members,
+        "",
+        json!({"account":"root","role":"editor"}),
+    )
+    .await;
+    member.sync().await.expect("see offer to rejoin");
+    let invitations = get(&member, "/api/v1/invitations").await;
+    assert_eq!(invitations["total"], 1);
+    assert_eq!(invitations["items"][0]["id"], json!(project));
+    assert!(!lies::has_key(&pool, project, person).await);
+    assert_eq!(
+        try_ask(&member, "GET", &tasks, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    ask(
+        &member,
+        "POST",
+        &format!("/api/v1/invitations/{project}/accept"),
+        "",
+        Value::Null,
+    )
+    .await;
+    owner.sync().await.expect("grant the new seat");
+    member.sync().await.expect("open with the new seat");
+    assert!(lies::has_key(&pool, project, person).await);
+    assert_eq!(titles(&member, &tasks).await, ["Dig"]);
+    assert!(member.problems().await.is_empty());
+}

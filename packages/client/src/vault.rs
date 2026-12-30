@@ -67,8 +67,7 @@ pub(crate) async fn read_group_round<S: Server>(
     let mut round = next.begin(caller.access, &checked_trust);
     loop {
         let page: GroupPage = api.get(format!("{GROUPS}?{}", round.query())).await?;
-        if caller.access == Access::OnlyMyDevices && !page.more && page.position < trust.position()
-        {
+        if caller.access == Access::EndToEnd && !page.more && page.position < trust.position() {
             return Err(VaultError::Restored.into());
         }
         if !round.add(caller.keys, page)? {
@@ -132,8 +131,8 @@ pub(crate) fn review_private_header(
     reviewed: &Header,
     live: Option<&Header>,
 ) -> Result<Memory, Fault> {
-    if memory.access() != Some(Access::OnlyMyDevices)
-        || reviewed.access() != Access::OnlyMyDevices
+    if memory.access() != Some(Access::EndToEnd)
+        || reviewed.access() != Access::EndToEnd
         || reviewed.epoch >= memory.epoch()
         || live != Some(reviewed)
     {
@@ -265,17 +264,14 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         let header = self.prepare_rotation(&mut state).await?;
         if header.access() != Access::Server {
-            return Err(VaultError::OnlyMyDevices.into());
+            return Err(VaultError::EndToEnd.into());
         }
-        let (groups, trust) = self.rotation_groups(&mut state).await?;
-        let mut sharing = state.circle.vault_state();
-        sharing.trust = &trust;
-        let closing = keys.only_my_devices(
+        let closing = keys.enable_end_to_end(
             &mut random,
             current(&state, &header),
             slots,
-            sharing,
-            &groups,
+            state.circle.vault_state(),
+            &state.groups,
         )?;
         let sealed_groups = closing
             .ring
@@ -287,6 +283,7 @@ impl<S: Server> Engine<S> {
         let memory = ready(&keys, &state.memory, Some(&closing.header), &[])?;
         state.ring.replace(keys);
         state.circle = circle;
+        state.groups = closing.ring;
         state.sealed_groups = Some(sealed_groups);
         state.remember(&self.api(), memory).await?;
         self.finish_rotation(&mut state).await;
@@ -299,12 +296,12 @@ impl<S: Server> Engine<S> {
         let header = self.prepare_rotation(&mut state).await?;
         let server = match header.access() {
             Access::Server => Some(server_public(&self.api()).await?),
-            Access::OnlyMyDevices => {
+            Access::EndToEnd => {
                 require_recovery(&slots.iter().map(|slot| slot.kind).collect::<Vec<_>>())?;
                 None
             }
         };
-        let (groups, mut trust) = self.rotation_groups(&mut state).await?;
+        let mut trust = state.circle.trust.clone();
         let identity = trust.replace(&mut random, &state.circle.identity)?;
         let circle = state.circle.renewed(identity, trust);
         let mut sharing = circle.vault_state();
@@ -314,10 +311,12 @@ impl<S: Server> Engine<S> {
             current(&state, &header),
             slots,
             sharing,
-            &groups,
+            &state.groups,
             server.as_deref(),
         )?;
-        let sealed_groups = groups.seal(&mut random, &keys, &self.account().to_string())?;
+        let sealed_groups = state
+            .groups
+            .seal(&mut random, &keys, &self.account().to_string())?;
         self.api()
             .send("POST", format!("{VAULT}/rotate"), &request)
             .await?;
@@ -331,68 +330,19 @@ impl<S: Server> Engine<S> {
     async fn prepare_rotation(&self, state: &mut State) -> Result<Header, Fault> {
         self.update(state).await?;
         state.require_recovered()?;
-        if state.spaces.values().any(|held| held.sharing_pending) {
+        if !state.shut.is_empty()
+            || !state.closed.is_empty()
+            || !state
+                .groups
+                .chores(state.caller(), &state.circle.trust)?
+                .is_empty()
+        {
             return Err(Fault::rule(
                 "Finish updating sharing before replacing your key.",
                 "SHARING_UNAVAILABLE",
             ));
         }
         self.read_vault(state).await
-    }
-
-    async fn rotation_groups(&self, state: &mut State) -> Result<(KeyRing, Trust), Fault> {
-        let api = self.api();
-        let caller = Caller {
-            identity: &state.circle.identity,
-            keys: &state.ring.current,
-            access: state.access(),
-        };
-        let mut groups = state
-            .ring
-            .open_groups(state.account, state.sealed_groups.as_deref());
-        let mut trust = state.circle.trust.clone();
-        let revision = state.circle.vault_state().revision;
-        let mut checked = read_group_round(&api, caller, revision, &mut groups, &mut trust).await;
-        if caller.access == Access::Server
-            && matches!(checked, Err(Fault::Vault(VaultError::Restored)))
-            && state.sealed_groups.is_some()
-        {
-            groups = KeyRing::new();
-            checked = read_group_round(&api, caller, revision, &mut groups, &mut trust).await;
-        }
-        let problems = match checked {
-            Ok(problems) => problems,
-            Err(fault) => {
-                state.stale |= fault.is_behind();
-                return Err(fault);
-            }
-        };
-        if let Some((_, fault)) = problems.into_iter().next() {
-            return Err(fault);
-        }
-        for (id, group) in groups.groups() {
-            let Some(signed) = group.header() else {
-                // The ring checked that the private slot opens with this account's key.
-                continue;
-            };
-            let id = id.parse::<Uuid>().map_err(|_| VaultError::Seal)?;
-            let owner = state
-                .spaces
-                .get(&id)
-                .map_or(self.account(), |held| held.info.owner.id);
-            let owner = owner.to_string();
-            if !signed
-                .managers()
-                .map(|member| member.account.as_str())
-                .eq([owner.as_str()])
-            {
-                return Err(Fault::rule(
-                    "Finish joining or leaving your shared spaces before replacing your key.",
-                    "SHARING_UNAVAILABLE",
-                ));
-            }
-        }
-        Ok((groups, trust))
     }
 
     async fn finish_rotation(&self, state: &mut State) {

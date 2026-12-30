@@ -3,6 +3,7 @@
 pub mod describe;
 pub mod migrate;
 pub mod readonly;
+pub mod restore;
 
 use milestones_core::{BoxError, Environment, LogLevel};
 use milestones_logger::LoggerOptions;

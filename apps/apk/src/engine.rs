@@ -94,7 +94,7 @@ impl<R: Runtime> Server for Phone<R> {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
             && !matches!(identity, "" | "." | "..")
         {
-            *self.folder.borrow_mut() = Folder::new(self.base.join(identity));
+            *self.folder.borrow_mut() = Folder::new(self.base.join(identity), self.scratch.clone());
         }
     }
 
@@ -102,11 +102,17 @@ impl<R: Runtime> Server for Phone<R> {
         self.folder.borrow().kept(space)
     }
 
-    async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) -> bool {
+    async fn keep(&self, space: Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
         if self.broken.get() {
             return false;
         }
-        if let Err(error) = self.folder.borrow().keep(space, records) {
+        if let Err(error) = self.folder.borrow().keep(space, after, records) {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::NotFound
+            ) {
+                return false;
+            }
             tracing::warn!(%error, "android.engine.keep.failed");
             self.broken.set(true);
             self.folder.borrow().drop_kept(space);
@@ -134,7 +140,7 @@ fn work<R: Runtime>(java: &PluginHandle<R>) -> Result<(), PluginInvokeError> {
         let base = folder.join(Memory::place(&selected.borrow(), &account.id.to_string()));
         Phone {
             java: phone.clone(),
-            folder: RefCell::new(Folder::new(base.clone())),
+            folder: RefCell::new(Folder::new(base.clone(), scratch.clone())),
             base,
             scratch: scratch.clone(),
             broken: Cell::new(false),

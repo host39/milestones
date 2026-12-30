@@ -4,7 +4,7 @@ import { forgetKept } from "@rsauth/vault/kept";
 
 const records = "records";
 const memory = "memory";
-const keptAccounts = "kept";
+const verifiedSession = "verified-session";
 
 type Row = { seq: number; record: string };
 type Marker = { lease: string; complete?: { identity: string; count: number; seq: number } };
@@ -100,7 +100,7 @@ export function recordCache(account: string) {
         // Keep the previous copy until a fresh download can replace it.
         store.put({ ...marker, lease: session.lease }, [account, identity, space]);
         const complete = marker?.complete;
-        if (complete?.identity !== identity) return;
+        if (complete?.identity !== identity || !Number.isSafeInteger(complete.seq)) return;
         const all: IDBRequest<Row[]> = store.getAll(rows);
         all.onsuccess = () => {
           const copy = all.result.sort((a, b) => a.seq - b.seq);
@@ -112,7 +112,7 @@ export function recordCache(account: string) {
       leases.set(space, session);
       return list;
     },
-    async keep(space: string, list: string): Promise<boolean> {
+    async keep(space: string, after: string, list: string): Promise<boolean> {
       const session = leases.get(space);
       if (!session) return false;
       const cacheIdentity = identity;
@@ -120,9 +120,10 @@ export function recordCache(account: string) {
       try {
         const page: { kind: string; id: string; seq: number }[] = JSON.parse(list);
         const last = page.at(-1);
-        if (!last) return false;
+        if (!last || !page.every(({ seq }) => Number.isSafeInteger(seq))) return false;
+        const startsCopy = after === "0";
         const append = (store: IDBObjectStore, rows: IDBKeyRange) => {
-          if (session.replace) store.delete(rows);
+          if (startsCopy) store.delete(rows);
           for (const row of page) {
             const key = [account, cacheIdentity, space, row.kind, row.id];
             store.put({ seq: row.seq, record: JSON.stringify(row) } satisfies Row, key);
@@ -140,7 +141,8 @@ export function recordCache(account: string) {
         };
         await access(space, (store, rows, marker) => {
           if (marker?.lease !== session.lease) return;
-          if (session.replace) return append(store, rows);
+          if (startsCopy) return append(store, rows);
+          if (session.replace || String(marker.complete?.seq) !== after) return;
           const count = store.count(rows);
           count.onsuccess = () => {
             if (marker.complete?.count === count.result) append(store, rows);
@@ -216,31 +218,25 @@ export function forgetMemory(place: string) {
   return write(memory, (store) => store.delete(place));
 }
 
-/** Record the verified account before keeping its key, so a denied startup can clean it up. */
-export function trackKeptAccount(account: string) {
-  return write(memory, (store) => store.put(true, [keptAccounts, account]));
+/** Persist the owner of the verified browser cookie for cleanup after a reload. */
+export function rememberVerifiedSession(account: string) {
+  return write(memory, (store) => store.put(account, verifiedSession));
 }
 
-async function forgetKey(account: string) {
-  await forgetKept(vaultServer, account);
-  await write(memory, (store) => store.delete([keptAccounts, account]));
+export function verifiedSessionOwner() {
+  return readMemory(verifiedSession);
 }
 
-/** The browser has one session cookie per origin. Keep only the account it verified. */
-export async function forgetOtherSessions(active?: string) {
-  const saved = await result((await read(memory)).getAllKeys(under(keptAccounts)));
-  await Promise.all(
-    saved.map(async (key) => {
-      const account = Array.isArray(key) ? key[1] : undefined;
-      if (typeof account === "string" && account !== active) await forgetKey(account);
-    })
-  );
-}
-
-/** A denied session may be the first request after a reload, before any account is known. */
-export async function endSession(account?: string) {
-  if (account) await forgetKey(account);
-  else await forgetOtherSessions();
+export async function endSession(owner: string | undefined) {
+  if (owner) {
+    await forgetKept(vaultServer, owner);
+    await write(memory, (store) => {
+      const current: IDBRequest<string | undefined> = store.get(verifiedSession);
+      current.onsuccess = () => {
+        if (current.result === owner) store.delete(verifiedSession);
+      };
+    });
+  }
   return (await result((await read(records)).count())) > 0;
 }
 

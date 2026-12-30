@@ -15,6 +15,7 @@ docs = ["dep:utoipa-swagger-ui"]
 oidc = ["rsauth/oidc"]
 # Optional web sign-in behind a trusted reverse proxy. Runtime activation is explicit.
 forward = ["rsauth/forward"]
+mail = ["rsauth/email", "rsauth/smtp"]
 
 [[bin]]
 name = "server"

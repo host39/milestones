@@ -228,7 +228,7 @@ async fn hosted_project_move_requires_current_grant_and_provider_seats(pool: DbP
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn hosted_create_and_copy_refuse_shared_goals_before_writing(pool: DbPool) {
+async fn hosted_create_and_copy_inherit_a_shared_goal_atomically(pool: DbPool) {
     migrate::prepare(&pool, true).await.unwrap();
     let setup = RandomTokens.issue().0;
     let auth = tokens(&pool, setup.expose(), true).await;
@@ -288,7 +288,17 @@ async fn hosted_create_and_copy_refuse_shared_goals_before_writing(pool: DbPool)
             .fetch_all(&pool)
     };
     let unchanged = positions().await.unwrap();
-    for (tool, arguments) in [
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_shared_creation() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'fixture refused shared creation'; END $$;
+         CREATE CONSTRAINT TRIGGER refuse_shared_creation AFTER INSERT ON sealed_spaces
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind = 'project')
+         EXECUTE FUNCTION refuse_shared_creation();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let changes = [
         (
             "create_project",
             json!({"title":"Shared project","goalId":shared}),
@@ -297,9 +307,17 @@ async fn hosted_create_and_copy_refuse_shared_goals_before_writing(pool: DbPool)
             "copy_project",
             json!({"title":"Shared copy","projectId":source,"goalId":shared,"includeTasks":true}),
         ),
-    ] {
-        let refusal = call(&app, &writer, tool, arguments).await.unwrap_err();
-        assert!(refusal.contains("Milestones app"), "{refusal}");
+    ];
+    for (tool, arguments) in &changes {
+        let reply = rpc(
+            &app,
+            Some(&writer),
+            MCP,
+            message("tools/call", json!({"name":tool,"arguments":arguments})),
+            &[],
+        )
+        .await;
+        assert_eq!(reply.body["error"]["code"], -32000, "{}", reply.body);
         assert_eq!(positions().await.unwrap(), unchanged);
         assert_eq!(group_ids(&auth, &principal).await, groups);
         assert_eq!(
@@ -309,6 +327,36 @@ async fn hosted_create_and_copy_refuse_shared_goals_before_writing(pool: DbPool)
             before
         );
     }
+    sqlx::query("DROP TRIGGER refuse_shared_creation ON sealed_spaces")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (tool, arguments) in changes {
+        let project = call(&app, &writer, tool, arguments).await.unwrap();
+        let id = project["id"].as_str().unwrap();
+        let path = format!("/api/v1/projects/{id}");
+        let visible = member.get(&path).await;
+        assert_eq!(
+            visible.status,
+            axum::http::StatusCode::OK,
+            "{}",
+            visible.body
+        );
+        assert_eq!(data(&visible.body, "goalId"), shared);
+        if tool == "copy_project" {
+            let tasks = call(&app, &writer, "list_tasks", json!({"projectId":id}))
+                .await
+                .unwrap();
+            assert_eq!(tasks["items"][0]["title"], "Original task");
+        }
+    }
+    assert_eq!(
+        member
+            .get(&format!("/api/v1/projects/{}", source.as_str().unwrap()))
+            .await
+            .status,
+        axum::http::StatusCode::NOT_FOUND
+    );
     let copied = call(
         &app,
         &writer,

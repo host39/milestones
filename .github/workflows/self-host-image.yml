@@ -63,7 +63,7 @@ jobs:
           DB_PASSWORD: ci-fake-db-password
           POSTGRES_ADMIN_PASSWORD: ci-fake-admin-password
           AUTH_ENCRYPTION_KEY: <encryption-key>
-          AUTH_OPAQUE_SETUP: <opaque-setup>
+          AUTH_OPAQUE_KEY: <opaque-setup>
           AUTH_SETUP_TOKEN: <setup-token>
         run: |
           docker compose --env-file /dev/null -f deploy/compose.yml config --quiet

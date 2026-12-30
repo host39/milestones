@@ -1,0 +1,208 @@
+import { createHash } from "node:crypto";
+import { expect, type Page, test } from "@playwright/test";
+import { ready, server } from "@serenity-kit/opaque";
+
+const api = "**/web/api/auth";
+const recovery = "/auth/recover";
+const enrollmentPath = "/auth/enroll";
+const email = "casey@example.test";
+const otherEmail = "unknown@example.test";
+const token = "fixture-link-token";
+const enrollment = "fixture-enrollment";
+const now = "2026-03-25T00:00:00Z";
+const account = {
+  id: "01994860-38b2-7123-8316-78234be12231",
+  username: "casey",
+  displayName: "Casey Chen",
+  role: "administrator",
+  pending: false,
+  disabled: false,
+  createdAt: now,
+  updatedAt: now,
+};
+
+async function setup(page: Page, options = {}) {
+  await page.route(`${api}/setup`, (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          needsSetup: false,
+          methods: ["password", "email"],
+          registration: "off",
+          passwordMinLength: 20,
+          passwordRecovery: true,
+          administratorPasswordEnrollment: true,
+          administratorMfaReset: false,
+          ...options,
+        },
+      },
+    })
+  );
+  await page.route(`${api}/me`, (route) => route.fulfill({ status: 401 }));
+}
+
+function boundCode(origin: string, code: string) {
+  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  const digest = createHash("sha256").update(`${origin}\n${code}`).digest().subarray(0, 4);
+  return `${code.slice(0, 4)}-${code.slice(4)}-${[...digest].map((byte) => alphabet[byte & 31]).join("")}`;
+}
+
+test("requests recovery neutrally and rejects a code for another server before sending it", async ({
+  page,
+}) => {
+  await setup(page);
+  const receipts: string[] = [];
+  let resets = 0;
+  await page.route(`${api}/password/forgot`, (route) => {
+    expect(route.request().headers()["x-milestones-csrf"]).toBe("1");
+    receipts.push(route.request().postDataJSON().email);
+    return route.fulfill({ status: 202, json: { data: { expiresInSecs: 600 } } });
+  });
+  await page.route(`${api}/password/reset`, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ email, code: "23456789" });
+    resets++;
+    return route.fulfill({
+      status: 403,
+      json: { error: "Recovery forbidden", code: "FORBIDDEN" },
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Forgot password?" }).click();
+  for (const address of [otherEmail, email]) {
+    await page.getByLabel("Email Address").fill(address);
+    await page.getByRole("button", { name: "Send Recovery Email" }).click();
+    await expect(page.getByRole("heading", { name: "Check Your Email" })).toBeFocused();
+    await expect(page.getByText("If the address is eligible", { exact: false })).toBeVisible();
+    if (address !== email) await page.getByRole("button", { name: "Use Another Address" }).click();
+  }
+  expect(receipts).toEqual([otherEmail, email]);
+  await page
+    .getByLabel("Recovery Code")
+    .fill(boundCode("https://elsewhere.example.test", "23456789"));
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("alert")).toContainText("That code didn’t work");
+  expect(resets).toBe(0);
+  await page.getByLabel("Recovery Code").fill(boundCode(new URL(page.url()).origin, "23456789"));
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "Recovery Unavailable" })).toBeVisible();
+  expect(resets).toBe(1);
+});
+
+for (const proof of ["email link", "email code", "administrator link"]) {
+  test(`completes OPAQUE enrollment from a clean ${proof}`, async ({ page }) => {
+    const administrator = proof === "administrator link";
+    const byCode = proof === "email code";
+    await setup(page);
+    await ready;
+    const serverSetup = server.createSetup();
+    let resetCalls = 0;
+    let registrations = 0;
+    const enrollmentPaths: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.includes("/opaque/enroll/")) enrollmentPaths.push(path);
+    });
+    const password = "a local replacement password";
+    await page.route(`${api}/password/forgot`, (route) =>
+      route.fulfill({ status: 202, json: { data: { expiresInSecs: 600 } } })
+    );
+    await page.route(`${api}/password/reset`, (route) => {
+      resetCalls++;
+      expect(route.request().postDataJSON()).toEqual(
+        byCode ? { email, code: "23456789" } : { token }
+      );
+      if (resetCalls > 1)
+        return route.fulfill({ status: 401, json: { error: "Proof used", code: "INVALID_CODE" } });
+      return route.fulfill({
+        json: {
+          data: {
+            user: account,
+            enrollment,
+            expiresAt: now,
+            contentNeedsKey: true,
+            passkeysEnded: 1,
+            signInEmail: email,
+          },
+        },
+      });
+    });
+    await page.route(`${api}/opaque/enroll/start`, (route) => {
+      const request = route.request();
+      expect(request.url()).not.toContain(token);
+      expect(request.postData()).not.toContain(password);
+      const { enrollment: proof, registrationRequest } = request.postDataJSON();
+      expect(proof).toBe(enrollment);
+      const reply = server.createRegistrationResponse({
+        serverSetup,
+        userIdentifier: "fixture-account",
+        registrationRequest,
+      });
+      return route.fulfill({
+        json: {
+          data: {
+            ...reply,
+            registration: "fixture-registration",
+            username: account.username,
+            expiresAt: now,
+          },
+        },
+      });
+    });
+    await page.route(`${api}/opaque/enroll/finish`, (route) => {
+      expect(route.request().postData()).not.toContain(password);
+      expect(route.request().postDataJSON()).toEqual({
+        registration: "fixture-registration",
+        registrationRecord: expect.any(String),
+      });
+      registrations++;
+      return route.fulfill({ json: { data: { contentNeedsKey: true, passkeysEnded: 0 } } });
+    });
+    const path = administrator ? enrollmentPath : recovery;
+    await page.goto(byCode ? path : `${path}#token=${administrator ? enrollment : token}`);
+    await expect(page).toHaveURL(new RegExp(`${path}$`));
+    if (byCode) {
+      await page.getByLabel("Email Address").fill(email);
+      await page.getByRole("button", { name: "Send Recovery Email" }).click();
+      await page
+        .getByLabel("Recovery Code")
+        .fill(boundCode(new URL(page.url()).origin, "23456789"));
+      await page.getByRole("button", { name: "Continue" }).click();
+    } else if (!administrator) {
+      await expect(page.getByRole("heading", { name: "Continue Password Recovery" })).toBeFocused();
+      expect(resetCalls).toBe(0);
+      await page.getByRole("button", { name: "Continue" }).click();
+    }
+    await expect(page.getByRole("heading", { name: "Choose a New Password" })).toBeFocused();
+    await page.getByLabel("New Password", { exact: true }).fill(password);
+    await page.getByLabel("Confirm New Password").fill(password);
+    await page.getByRole("button", { name: "Set Password" }).click();
+    await expect
+      .poll(() => enrollmentPaths)
+      .toEqual(["/web/api/auth/opaque/enroll/start", "/web/api/auth/opaque/enroll/finish"]);
+    await expect(page.getByRole("heading", { name: "Password Updated" })).toBeVisible();
+    await expect(page.getByText(/Encrypted data requires an existing unlock method/)).toBeVisible();
+    expect(registrations).toBe(1);
+    expect(resetCalls).toBe(administrator ? 0 : 1);
+    await page.getByRole("link", { name: "Sign In", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+    if (proof === "email link") {
+      await page.goto(`${path}#token=${token}`);
+      await page.getByRole("button", { name: "Continue" }).click();
+      await expect(page.getByRole("alert")).toContainText("Request a new email");
+      expect(registrations).toBe(1);
+    }
+  });
+}
+
+test("disabled email recovery offers only advertised assistance", async ({ page }) => {
+  await setup(page, { methods: ["password"], passwordRecovery: false });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Forgot password?" })).toHaveCount(0);
+  await expect(
+    page.getByText("Your administrator may be able to issue an enrollment link", { exact: false })
+  ).toBeVisible();
+  await page.goto(recovery);
+  await expect(page.getByRole("heading", { name: "Recovery Unavailable" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send Recovery Email" })).toHaveCount(0);
+});

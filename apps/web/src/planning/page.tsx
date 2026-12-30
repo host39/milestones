@@ -805,6 +805,7 @@ function Page({
       {dialog === "settings" && (
         <Settings
           account={account}
+          refreshAccount={recheckStream}
           appearance={appearance}
           setAppearance={setAppearance}
           backup={{

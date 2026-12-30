@@ -51,7 +51,7 @@ function keep(page: Page, ids: string[], after = 0) {
   return page.evaluate(
     ({ ids, after }) => {
       const rows = ids.map((id, i) => ({ kind: "project", id, seq: after + i + 1 }));
-      return window.cache.keep("space", JSON.stringify(rows));
+      return window.cache.keep("space", String(after), JSON.stringify(rows));
     },
     { ids, after }
   );
@@ -96,11 +96,30 @@ test("a failed page cannot advance the saved position past a gap", async ({ page
   await open(page, "identity");
   await read(page);
   await keep(page, ["one", "two"]);
-  expect(await page.evaluate(() => window.cache.keep("space", "invalid"))).toBe(false);
+  expect(await page.evaluate(() => window.cache.keep("space", "2", "invalid"))).toBe(false);
   expect(await keep(page, ["four"], 3)).toBe(false);
   expect(await read(page)).toEqual(["one", "two"]);
   await keep(page, ["three", "four"], 2);
   expect(await read(page)).toEqual(["one", "two", "three", "four"]);
+});
+
+test("a page can extend only the position that was saved", async ({ page }) => {
+  await open(page, "identity");
+  await read(page);
+  expect(await keep(page, ["one", "two"])).toBe(true);
+  expect(await keep(page, ["four"], 3)).toBe(false);
+  expect(await read(page)).toEqual(["one", "two"]);
+  expect(await keep(page, ["three", "four"], 2)).toBe(true);
+  expect(await read(page)).toEqual(["one", "two", "three", "four"]);
+});
+
+test("a fresh page replaces the saved copy through its current lease", async ({ page }) => {
+  await open(page, "identity");
+  await read(page);
+  expect(await keep(page, ["one", "two"])).toBe(true);
+  expect(await read(page)).toEqual(["one", "two"]);
+  expect(await keep(page, ["replacement"])).toBe(true);
+  expect(await read(page)).toEqual(["replacement"]);
 });
 
 test("a cache write is refused when the transaction aborts after its requests succeed", async ({
@@ -121,6 +140,7 @@ test("a cache write is refused when the transaction aborts after its requests su
     try {
       return await window.cache.keep(
         "space",
+        "2",
         JSON.stringify([{ kind: "project", id: "three", seq: 3 }])
       );
     } finally {

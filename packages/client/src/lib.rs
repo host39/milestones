@@ -32,7 +32,7 @@ pub use crate::files::{Download, RetainedGoalAttachment};
 pub use crate::folder::Folder;
 pub use crate::keys::{KeyCheck, Seen};
 pub use crate::problem::Problem;
-pub use crate::server::{Call, HostedProject, Payload, Reply, Server};
+pub use crate::server::{Call, Payload, Reply, Server};
 pub use crate::ways::{Unlock, Way, unlock_slots};
 pub use rsauth::vault::{Access, Memory};
 

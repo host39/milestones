@@ -145,6 +145,7 @@ test("retains an install prompt supplied before the sign-in screen is ready", as
           needsSetup: false,
           registration: "off",
           methods: ["password"],
+          passwordMinLength: 15,
           passwordRecovery: false,
         },
       },

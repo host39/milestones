@@ -40,9 +40,9 @@ pub fn vault_code(error: &VaultError) -> &'static str {
         VaultError::RecoveryTypo => "RECOVERY_KEY_TYPO",
         VaultError::WeakPassphrase(_) => "WEAK_PASSPHRASE",
         VaultError::NoPrf => "SECURITY_KEY_UNSUPPORTED",
-        VaultError::Rollback => "ENCRYPTION_ROLLBACK",
+        VaultError::Rollback | VaultError::Restored => "ENCRYPTION_ROLLBACK",
         VaultError::StartedOver => "ENCRYPTION_STARTED_OVER",
-        VaultError::OnlyMyDevices => "ONLY_MY_DEVICES",
+        VaultError::EndToEnd => "ONLY_MY_DEVICES",
         VaultError::Unproven => "ENCRYPTION_UNPROVEN",
         _ => "ENCRYPTION_FAILED",
     }

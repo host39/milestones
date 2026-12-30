@@ -23,6 +23,7 @@ const setup = {
   needsSetup: false,
   registration: "off",
   methods: ["password"],
+  passwordMinLength: 15,
   passwordRecovery: false,
 };
 

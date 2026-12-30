@@ -7,6 +7,8 @@ fn main() {
         "oidc_sign_in",
         "sessions",
         "end_sessions",
+        "password_policy",
+        "password_recovery",
         "password_start",
         "password_finish",
         "goals",

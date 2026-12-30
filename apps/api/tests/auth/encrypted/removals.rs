@@ -4,7 +4,7 @@
 use uuid::Uuid;
 
 use super::*;
-use crate::encrypted::lies::{friends, has_key, project, reply, run, share, space_of};
+use crate::encrypted::lies::{friends, has_key, project, run, share, space_of};
 
 async fn add(engine: &Engine<Line>, project: Uuid, title: &str) {
     let path = format!("{PROJECTS}/{project}");
@@ -33,15 +33,16 @@ async fn a_server_that_keeps_a_member_does_not_keep_their_key(pool: DbPool) {
 
     let them = me(&root).id;
     let member = format!("{PROJECTS}/{beds}/members/{them}");
-    lines[0].impostor.replace(Some(Rc::new(|call: &Call| {
-        let is_removal = call.method == "DELETE" && call.path.contains("/members/");
-        is_removal.then(|| reply(204, &Value::Null))
-    })));
     ask(&owner, "DELETE", &member, "", Value::Null).await;
+    let added = format!(
+        "INSERT INTO sealed_members (accepted_at, space_id, account_id, role)
+         VALUES (now(), '{space}', '{them}', 'editor')"
+    );
+    run(&pool, &added).await;
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None).await;
     for engine in [&owner, &fresh.expect("another device")] {
         engine.sync().await.expect("sync");
-        assert_eq!(codes(engine).await, ["UNFINISHED"]);
+        assert_eq!(codes(engine).await, ["MEMBER_NEW"]);
         assert!(!has_key(&pool, space, them).await);
     }
     add(&owner, beds, "After the removal").await;
@@ -52,8 +53,12 @@ async fn a_server_that_keeps_a_member_does_not_keep_their_key(pool: DbPool) {
     assert!(!String::from_utf8_lossy(&seen.body).contains("After"));
 
     // An honest server finishes it, and a new invitation works.
-    lines[0].impostor.replace(None);
-    ask(&owner, "DELETE", &member, "", Value::Null).await;
+    run(
+        &pool,
+        &format!("DELETE FROM sealed_members WHERE space_id = '{space}' AND account_id = '{them}'"),
+    )
+    .await;
+    owner.sync().await.expect("read the corrected roster");
     assert_eq!(owner.problems().await, []);
     friend.sync().await.expect("sync");
     share(&owner, beds, "root", &friend).await;

@@ -47,14 +47,9 @@ async fn a_new_space_cannot_get_another_target(pool: DbPool) {
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None);
     drop(fresh.await.expect("an honest answer"));
     let lying = Engine::open(lines[0].clone(), me(&user), keys, None).await;
-    for device in [&owner, &lying.expect("another device")] {
-        // The device stops, or it goes on without the space.
-        if device.sync().await.is_ok() {
-            assert_eq!(closed(device).await, [Some(beds)]);
-            assert_eq!(titles(device, &secrets).await, ["Secret"]);
-        }
-        assert!(!sealed_in(&pool, space).await.contains(&diary));
-    }
+    assert_eq!(code(lying), "ENCRYPTION_MIXED_UP");
+    assert_eq!(code(owner.sync().await), "ENCRYPTION_MIXED_UP");
+    assert!(!sealed_in(&pool, space).await.contains(&diary));
 
     lines[0].lie.replace(None);
     owner.sync().await.expect("sync");
@@ -65,7 +60,7 @@ async fn a_new_space_cannot_get_another_target(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn an_ended_space_does_not_come_back(pool: DbPool) {
+async fn an_old_copy_of_a_space_cannot_reinstate_a_removed_member(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
@@ -102,7 +97,7 @@ async fn an_ended_space_does_not_come_back(pool: DbPool) {
     owner.sync().await.expect("sync");
     assert_eq!(owner.problems().await, []);
 
-    // Later it offers the space again, with or without what was in it.
+    // The owner retains the space. The server offers the old copy alongside it.
     for is_empty in [false, true] {
         let device = line(&router, &user, false);
         let mut old = old.clone();
@@ -130,17 +125,11 @@ async fn an_ended_space_does_not_come_back(pool: DbPool) {
         })));
         let fresh = Engine::open(device.clone(), me(&user), keys.clone(), None).await;
         let again = Engine::open(device, me(&user), keys.clone(), Some(owner.seen().await)).await;
-        for engine in [fresh, again].into_iter().flatten() {
-            drop(engine.sync().await);
-            let current = get(&engine, &format!("{PROJECTS}/{beds}")).await;
-            let revision = data(&current, "revision");
-            let secret = json!({"title":"After the removal"});
-            try_ask(&engine, "POST", &tasks, revision, secret).await;
-            drop(engine.sync().await);
-            assert_eq!(closed(&engine).await, [Some(beds)]);
+        for engine in [fresh, again] {
+            assert_eq!(code(engine), "ENCRYPTION_MIXED_UP");
         }
+        assert!(!has_key(&pool, space, me(&root).id).await);
         let sent = sent.borrow();
-        assert!(!sent.is_empty());
         let space = space.to_string();
         let to_space =
             |call: &&String| call.starts_with("/api/v1/sealed/") && call.contains(&space);
@@ -203,7 +192,12 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
         let members = format!("{PROJECTS}/{beds}/members");
         let confirmed = confirm_private_invitation(&owner, &members, &invitation).await;
         interrupt_membership_invite(&owner, &lines[0], confirmed, them, interruption).await;
-        let interrupted_space = space_of(&pool, beds).await;
+        let interrupted_space: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE record_id=$1")
+                .bind(beds)
+                .fetch_optional(&pool)
+                .await
+                .expect("read the result of the interrupted request");
 
         second
             .sync()
@@ -220,9 +214,10 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
                 .status,
             404
         );
-        assert!(!has_key(&pool, interrupted_space, them).await);
         match interruption {
             InvitationInterruption::Request => {
+                assert_eq!(interrupted_space, None);
+                assert!(!has_key(&pool, beds, them).await);
                 assert!(second.problems().await.is_empty());
                 assert_eq!(get(&friend, "/api/v1/invitations").await["total"], 0);
                 let confirmed = confirm_private_invitation(&second, &members, &invitation).await;
@@ -230,17 +225,9 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
                 assert!(reply.is_success(), "{:?}", reply.code());
             }
             InvitationInterruption::Answer => {
-                let problems = second.problems().await;
-                let [problem] = problems.as_slice() else {
-                    panic!("expected one pending confirmation: {problems:?}");
-                };
-                assert_eq!((problem.code, problem.account), ("MEMBER_NEW", Some(them)));
-                assert_eq!(problem.target.map(|target| target.id), Some(beds));
-                let key = second.key_of(them).await.expect("key").expect("contact");
-                second
-                    .admit(beds, them, &key.code, true)
-                    .await
-                    .expect("the owner confirms");
+                assert_eq!(interrupted_space, Some(beds));
+                assert!(has_key(&pool, beds, them).await);
+                assert!(second.problems().await.is_empty());
             }
         }
         friend.sync().await.expect("find the confirmed invitation");
@@ -252,11 +239,7 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
         assert_eq!(pending["role"], "viewer");
         let invitation_id = pending["id"].as_str().expect("invitation ID");
         let space = space_of(&pool, beds).await;
-        // An undelivered invite leaves an empty group that the next sync can retire.
-        match interruption {
-            InvitationInterruption::Request => assert_ne!(space, interrupted_space),
-            InvitationInterruption::Answer => assert_eq!(space, interrupted_space),
-        }
+        assert_eq!(space, beds);
         assert_eq!(invitation_id, space.to_string());
         let accept = format!("/api/v1/invitations/{invitation_id}/accept");
         ask(&friend, "POST", &accept, "", Value::Null).await;

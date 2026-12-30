@@ -498,22 +498,16 @@ function VaultAccess({ account }: { account: Account }) {
     form.reset();
     setSaved(false);
     void run(async () => {
-      setCurrent(
-        await changeAccess(current, { access: "only_my_devices", key: newKey, passphrase })
-      );
+      setCurrent(await changeAccess(current, { access: "end_to_end", key: newKey, passphrase }));
       setNewKey(undefined);
     });
   }
 
   return (
     <fieldset disabled={busy}>
-      <legend>Who Can Open My Data</legend>
-      <p>
-        {encryption.access === "server"
-          ? "The server can open my data"
-          : "Only my devices can open it"}
-      </p>
-      {encryption.access === "only_my_devices" && encryption.renewing && (
+      <legend>Encryption</legend>
+      {encryption.access === "end_to_end" && <p>End-to-end encryption is enabled.</p>}
+      {encryption.access === "end_to_end" && encryption.renewing && (
         <p role="status">
           Your device is still updating the keys for your account and shared spaces.
         </p>
@@ -530,7 +524,7 @@ function VaultAccess({ account }: { account: Account }) {
               })
             }
           >
-            Only My Devices
+            Enable end-to-end encryption
           </button>
           <button
             type="button"
@@ -584,11 +578,11 @@ function VaultAccess({ account }: { account: Account }) {
             Cancel
           </button>
           <button type="submit" className="control" disabled={!saved}>
-            Allow Only My Devices
+            Enable end-to-end encryption
           </button>
         </form>
       )}
-      {encryption.access === "only_my_devices" && !reopen && (
+      {encryption.access === "end_to_end" && !reopen && (
         <button type="button" className="control" onClick={() => setReopen(true)}>
           Allow the Server
         </button>

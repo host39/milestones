@@ -119,7 +119,10 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_FORWARD_NAME_HEADER` | No | `Remote-Name` | Trusted optional header that sets a new account’s display name |
 | `AUTH_FORWARD_NEW_ACCOUNTS` | No | `pending` | First sign-in waits for administrator approval. `active` permits immediate use |
 | `AUTH_REGISTRATION` | No | `off` | Self-registration after first-run setup. `pending` requires administrator approval and `open` permits immediate sign-in |
-| `AUTH_OPAQUE_SETUP` | With `password` | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
+| `AUTH_OPAQUE_KEY` | With `password` | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
+| `AUTH_OPAQUE_KEY_PREVIOUS` | No | none | The old OPAQUE setup during a coordinated rotation |
+| `AUTH_PASSWORD_MIN_LENGTH` | No | `15` | Minimum length of a new password. RSAuth accepts 8 to 64 and publishes the policy to clients |
+| `AUTH_OPAQUE_ENROLL_HOURS` | No | `72` | Lifetime of an administrator-issued enrollment link in hours |
 | `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. RSAuth uses this key to seal server-readable fields and to hold copies of account keys when authorized. Back it up separately from the database |
 | `AUTH_ENCRYPTION_KEY_PREVIOUS` | No | none | The old key during rotation. Run `server reseal` after all instances have the new key, and keep it available for older backups |
 | `AUTH_SETUP_TOKEN` | Yes | none | Private token for first-administrator registration. Use a random value with at least 16 characters and no whitespace |
@@ -131,18 +134,36 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_LOCKOUT_MAX_MINUTES` | No | `60` | Maximum lockout in minutes as repeated lockouts double in length |
 | `AUTH_IP_FAILURE_LIMIT` | No | `30` | Failed sign-in attempts per client IP within the failure window |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | No | `60` | Public auth requests per client IP per minute, including bursts up to this value |
+| `AUTH_PASSWORD_RECOVERY_URL` | For password recovery mail | none | The same-origin `https://your-milestones-host/auth/recover` page. Requires `password,email` in `AUTH_METHODS` and an RSAuth mailer |
+| `AUTH_EMAIL_LINK_URL` | With `email` | none | Trusted email-link destination required by RSAuth's email method |
+| `AUTH_EMAIL_SECRET` | With `email` | none | At least 32 bytes of random text. Keep it in the server secret store and share it across instances |
+| `AUTH_EMAIL_SECRET_PREVIOUS` | No | none | Prior email secret during rotation |
+| `AUTH_PRODUCT_NAME` | No | none | Product name used in messages from RSAuth |
+| `AUTH_EMAIL_NEW_ACCOUNTS` | No | `off` | Whether email sign-in can create accounts at the provider. Keep it off for deployments using mail only for recovery |
+| `AUTH_EMAIL_TTL_MINUTES` | No | `15` | Lifetime of a code and link |
+| `AUTH_EMAIL_PER_HOUR` | No | `5` | Requests per mailbox per hour |
+| `AUTH_EMAIL_IP_PER_HOUR` | No | `30` | Requests per address per hour on each instance |
+| `AUTH_SMTP_URL` | To deliver mail | none | SMTP over TLS or required STARTTLS. Store the URL and its credentials as secrets |
+| `AUTH_SMTP_FROM` | With SMTP | none | Sender address |
+| `AUTH_SMTP_REPLY_TO` | No | none | Reply address |
+| `AUTH_SMTP_TIMEOUT_SECONDS` | No | `10` | SMTP timeout |
+| `AUTH_SMTP_CHECK` | No | `false` | Connect to the SMTP server at startup to validate the configuration |
+| `AUTH_SMTP_ALLOW_PLAIN` | No | `false` | Permit a loopback mail catcher in local development |
+| `AUTH_SMTP_LOG` | No | `false` | Log only mail metadata in local development. It cannot deliver a usable code or link |
+
+The self-host image includes RSAuth mail support. For a local server with mail, build with Cargo feature `mail`. Password recovery sends a code or link only to a verified account address. It resets the sign-in password through RSAuth. If the account uses end-to-end encryption, opening the existing data still requires a device or another unlock method.
 
 `server reseal` rotates server-readable fields. The Milestones columns are `public.sealed_members.invited_as` for pending invitation handles, `public.security_audit.peer_address` for audit peer addresses, and `public.mcp_actions.undo` for MCP undo data. The command keeps audit event IDs, actors, timestamps, and outcomes intact.
 
-The server refuses to start when an `AUTH_*` setting has no effect, for example one of a sign-in method that is off. The error names it. Without `password`, remove `AUTH_OPAQUE_SETUP`, `AUTH_REGISTRATION` and the `AUTH_LOCKOUT_*` settings.
+The server refuses to start when an `AUTH_*` setting has no effect, for example one of a sign-in method that is off. The error names it. Without `password`, remove `AUTH_OPAQUE_KEY`, `AUTH_REGISTRATION` and the `AUTH_LOCKOUT_*` settings.
 
 The pinned rsauth provider uses a 15-minute failure window. Account lockouts are shared through PostgreSQL. The two per-IP limits are kept in memory by each API instance, and its native and browser routes share those limits.
 
 `make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. Use development secrets for local work. For a deployment, set `AUTH_PUBLIC_URL` and supply the required auth secrets from your secret store.
 
-Inject deployment secrets from your secret store. Keep the OPAQUE setup and name key identical across API instances and include them in your secure backups. Losing them can prevent password sign-in or make stored display names unreadable. Give the setup token only to the operator who creates the first administrator.
+Inject deployment secrets from your secret store. Keep the OPAQUE setup and server encryption key identical across API instances and include them in your secure backups. Losing them can prevent password sign-in or make stored display names unreadable. Give the setup token only to the operator who creates the first administrator.
 
-`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/1138bac3f7636fdfc0816d489393153fbfe26fa4/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
+`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
 
 Set `WEB_ORIGIN` to the web app's public HTTPS origin. Forward that origin to the container's HTTP port. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. It stays after the browser or desktop app closes, for at most `AUTH_SESSION_MAX_DAYS`. Signing out or an expired RSAuth session ends it sooner. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
 

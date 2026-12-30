@@ -3,29 +3,97 @@ import {
   bindToServer,
   type MfaChallengeResponse,
   mfaChallengeBodySchema,
+  opaqueConfirmRequestSchema,
   opaqueLoginStartBodySchema,
   opaquePasswordFinishRequestSchema,
   opaquePasswordStartBodySchema,
   opaquePasswordStartRequestSchema,
   opaqueRegisterStartBodySchema,
+  type PasswordSetResponse,
+  type RecoveryPost,
 } from "@rsauth/contracts";
 import { serverFetch } from "@web/api/browser";
 import { ApiError, readError } from "@web/api/errors";
-import { AuthError, enroll, request, sessionBody } from "@web/auth/api";
+import { AuthError, enroll, ownerPost, readSetup, request, sessionBody } from "@web/auth/api";
 import { deviceToken, keepDevice } from "@web/auth/device";
 import { messages } from "@web/auth/messages";
-import type { Command, Reply } from "@web/auth/worker";
+import type {
+  Command,
+  EnrollmentAnswer,
+  EnrollmentCommand,
+  EnrollmentReply,
+  Reply,
+} from "@web/auth/worker";
 import { call, rememberName } from "@web/encryption/client";
 
 type Registration = { displayName: string; setupToken?: string };
 
 type Ask = (command: Command) => Promise<string>;
 
-export function openWorker() {
-  const worker = new Worker(new URL("@web/auth/worker.ts", import.meta.url), {
+function passwordWorker() {
+  return new Worker(new URL("@web/auth/worker.ts", import.meta.url), {
     type: "module",
     name: "opaque",
   });
+}
+
+/** Keep OPAQUE in the network-disabled worker. The page forwards just the enrollment rounds. */
+export function enrollRecoveryPassword(
+  post: RecoveryPost,
+  signal: AbortSignal,
+  enrollment: string,
+  password: string,
+  minLength: number
+): Promise<PasswordSetResponse> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const worker = passwordWorker();
+    function stop() {
+      signal.removeEventListener("abort", cancel);
+      window.clearTimeout(timeout);
+      worker.terminate();
+    }
+    function fail(error: unknown) {
+      stop();
+      reject(error);
+    }
+    function cancel() {
+      fail(signal.reason);
+    }
+    const timeout = window.setTimeout(() => fail(new Error("Enrollment timed out.")), 60_000);
+    signal.addEventListener("abort", cancel, { once: true });
+    worker.onerror = worker.onmessageerror = () => fail(new Error("Enrollment failed."));
+    worker.onmessage = async ({ data }: MessageEvent<EnrollmentReply>) => {
+      if (data.kind === "enrolled") {
+        stop();
+        resolve(data.data);
+        return;
+      }
+      if (
+        data.kind !== "enrollmentRequest" ||
+        (data.path !== authRoutes.opaqueEnrollStart && data.path !== authRoutes.opaqueEnrollFinish)
+      ) {
+        fail(new Error("Enrollment failed."));
+        return;
+      }
+      try {
+        const body = await post(data.path, data.body);
+        worker.postMessage({ kind: "enrollmentAnswer", body } satisfies EnrollmentAnswer);
+      } catch (error) {
+        fail(error);
+      }
+    };
+    worker.postMessage({
+      kind: "enroll",
+      enrollment,
+      password,
+      minLength,
+    } satisfies EnrollmentCommand);
+  });
+}
+
+export function openWorker() {
+  const worker = passwordWorker();
   let closed = false;
   let exportKey: string | undefined;
   let sessionKey: string | undefined;
@@ -125,7 +193,7 @@ export async function readExportKey(username: string, password: string) {
   }
 }
 
-async function login(
+async function loginProof(
   { ask, serverProof }: ReturnType<typeof openWorker>,
   username: string,
   credentialRequest: string
@@ -140,11 +208,26 @@ async function login(
     kind: "finish",
     response: credentialResponse,
   });
-  const finish = await request(authRoutes.opaqueLoginFinish, {
-    login,
-    credentialFinalization,
-    serverProof: await serverProof(location.origin),
-  });
+  return { login, credentialFinalization, serverProof: await serverProof(location.origin) };
+}
+
+export async function confirmPassword(owner: string, username: string, password: string) {
+  const worker = openWorker();
+  try {
+    const proof = await loginProof(worker, username, await worker.ask({ kind: "login", password }));
+    await ownerPost(owner, authRoutes.opaqueConfirm, opaqueConfirmRequestSchema.parse(proof));
+  } finally {
+    worker.close();
+  }
+}
+
+async function login(
+  worker: ReturnType<typeof openWorker>,
+  username: string,
+  credentialRequest: string
+) {
+  const proof = await loginProof(worker, username, credentialRequest);
+  const finish = await request(authRoutes.opaqueLoginFinish, proof);
   if (finish.status !== 200 && finish.status !== 202) throw new Error();
   const schema = finish.status === 202 ? mfaChallengeBodySchema : sessionBody;
   const { data } = schema.parse(await finish.json());
@@ -220,14 +303,18 @@ type PasswordFinish = ReturnType<typeof opaquePasswordFinishRequestSchema.parse>
 
 export type PasswordTransport = {
   server: string;
+  passwordMinLength(): Promise<number>;
   start(body: PasswordStart): Promise<unknown>;
   finish(body: PasswordFinish): Promise<void>;
   updateSlot?(exportKey: string): Promise<void>;
 };
 
-function browserPassword(owner: string): PasswordTransport {
+export function browserPassword(owner: string): PasswordTransport {
   return {
     server: location.origin,
+    async passwordMinLength() {
+      return (await readSetup()).passwordMinLength;
+    },
     async start(body) {
       const response = await serverFetch(authRoutes.opaquePasswordStart, { owner, body });
       if (!response.ok) throw await readError(response);

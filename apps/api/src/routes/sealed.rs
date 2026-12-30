@@ -10,23 +10,26 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
+use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use milestones_contracts::sealed::{
     EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest, PersonDto,
-    SaveSealedRequest, SaveSpaceRequest, SavedSpaceDto, SealedChangeDto, SealedRecordDto, SpaceDto,
-    SpaceInvitationDto, SpaceMemberDto, SpaceTargetDto, SpacesDto,
+    SaveSealedRequest, SaveSpaceRequest, SavedRecordsDto, SavedSpaceDto, SealedChangeDto,
+    SealedRecordDto, SpaceDto, SpaceInvitationDto, SpaceMemberDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
 };
 use milestones_core::domains::sealed::{
-    MAX_CHANGES, ObservedAccount, RecordKind, Sealed, SealedChange, SealedRecord, SpaceScope,
+    MAX_CHANGES, ObservedAccount, RecordKind, Sealed, SealedChange, SealedRecord, SpaceChanges,
+    SpaceScope,
 };
 use milestones_core::{DomainError, DomainResult, NewMember};
 use milestones_middleware::{Caller, HttpError, JsonBody, Person, deadline};
 use milestones_planning::check_expected_owner;
 use milestones_planning::input::{AccountId, ResourceId};
 use milestones_planning::sharing::{role, role_dto};
+use rsauth::AuthUser;
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
@@ -34,11 +37,12 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
+use crate::sealed::SharingAsker;
 
 /// Records in one answer, unless the device asks for fewer.
 const PAGE: u32 = 1000;
 /// Enough for the most changes at a usual size, or for a few of the largest.
-const MAX_BODY: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
 /// Shown for an account that was deleted while the request ran.
 const UNKNOWN: &str = "Unknown";
 
@@ -422,6 +426,8 @@ async fn records(
     security(("bearerAuth" = [])),
     request_body = SaveSealedRequest,
     responses(
+        (status = 200, description = "Sharing and records saved", body = DetailsResponse<SavedRecordsDto>),
+        (status = 200, description = "Saved sharing and records", body = DetailsResponse<SavedRecordsDto>),
         (status = 204, description = "Saved"),
         (status = 400, description = "Invalid record", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
@@ -437,14 +443,26 @@ async fn records(
 async fn save(
     State(state): State<AppState>,
     caller: Caller,
+    user: Option<Extension<AuthUser>>,
     JsonBody(input): JsonBody<SaveSealedRequest>,
-) -> Result<StatusCode, HttpError> {
+) -> Result<Response, HttpError> {
     if input.archive.is_some() || input.transfer.is_some() || input.replacement.is_some() {
         return Err(
             DomainError::validation("Use the backup restore route for a backup.")
                 .with_field("changes")
                 .into(),
         );
+    }
+    if input.sharing.is_some() {
+        let user = user.as_ref().ok_or_else(crate::hosted::write_required)?;
+        return sharing_save(
+            &state,
+            caller.user_id,
+            SharingAsker::Person(user.principal()),
+            input,
+            MAX_CHANGES,
+        )
+        .await;
     }
     let changes = input
         .changes
@@ -459,7 +477,91 @@ async fn save(
         .service
         .push(caller.user_id, &spaces, &changes)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(crate) async fn sharing_save(
+    state: &AppState,
+    account: Uuid,
+    asker: SharingAsker<'_>,
+    input: SaveSealedRequest,
+    limit: usize,
+) -> Result<Response, HttpError> {
+    let invalid = || {
+        DomainError::validation("Send one sharing change with its records.").with_field("sharing")
+    };
+    if input.changes.len() > limit
+        || input.archive.is_some()
+        || input.transfer.is_some()
+        || input.replacement.is_some()
+    {
+        return Err(invalid().into());
+    }
+    let input_rows = input.sharing.ok_or_else(invalid)?;
+    let batch = input_rows
+        .groups
+        .map(|value| {
+            serde_json::from_value::<rsauth::vault::SharingChanges>(value).map_err(|_| {
+                DomainError::validation("Invalid sharing request.").with_field("groups")
+            })
+        })
+        .transpose()?;
+    let placed = input_rows
+        .spaces
+        .into_iter()
+        .map(|space| {
+            let scope = match (space.target.kind, space.target.goal_id) {
+                (SharedKindDto::Goal, None) => SpaceScope::Goal(space.target.id),
+                (SharedKindDto::Goal, Some(_)) => return Err(invalid()),
+                (SharedKindDto::Project, goal) => SpaceScope::Project {
+                    id: space.target.id,
+                    goal,
+                },
+            };
+            Ok((scope, space.history))
+        })
+        .collect::<DomainResult<_>>()?;
+    let invited = input_rows
+        .invited
+        .into_iter()
+        .map(|offer| {
+            let member = NewMember {
+                account: offer.account_id,
+                role: role(offer.role),
+                invited_as: offer.invited_as,
+            };
+            Ok((
+                offer.space_id,
+                member,
+                offer.title.map(envelope).transpose()?,
+            ))
+        })
+        .collect::<DomainResult<_>>()?;
+    let rows = SpaceChanges {
+        account_history: input_rows.account_history,
+        placed,
+        ended: input_rows
+            .ended
+            .into_iter()
+            .map(|space| (space.id, space.history, space.seq))
+            .collect(),
+        invited,
+        removed: input_rows
+            .removed
+            .into_iter()
+            .map(|person| (person.space_id, person.account_id))
+            .collect(),
+    };
+    let changes = input
+        .changes
+        .into_iter()
+        .map(change)
+        .collect::<DomainResult<Vec<_>>>()?;
+    let saved = state
+        .encryption
+        .save_sharing(account, asker, &rows, &changes, batch)
+        .await?;
+    Ok(details(saved).into_response())
 }
 
 /// Finds the account to invite, so that the owner can check its key first.
@@ -631,12 +733,18 @@ async fn remove_member(
     ResourceId(id): ResourceId,
     query: Result<Query<AccountHistory>, QueryRejection>,
     AccountId(account): AccountId,
+    user: Option<Extension<AuthUser>>,
 ) -> Result<StatusCode, HttpError> {
-    state
-        .encryption
-        .service
-        .remove_member(observed(caller.user_id, query)?, id, account)
-        .await?;
+    let observed = observed(caller.user_id, query)?;
+    if account == caller.user_id {
+        answer_space(&state, user, observed, id, SpaceAnswer::Leave).await?;
+    } else {
+        state
+            .encryption
+            .service
+            .remove_member(observed, id, account)
+            .await?;
+    }
     tracing::info!(user_id = %caller.user_id, member_id = %account, space_id = %id, "api.sealed.member.removed");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -657,14 +765,18 @@ async fn remove_member(
 async fn accept(
     State(state): State<AppState>,
     caller: Caller,
+    user: Option<Extension<AuthUser>>,
     ResourceId(id): ResourceId,
     query: Result<Query<AccountHistory>, QueryRejection>,
 ) -> Result<StatusCode, HttpError> {
-    state
-        .encryption
-        .service
-        .accept(observed(caller.user_id, query)?, id)
-        .await?;
+    answer_space(
+        &state,
+        user,
+        observed(caller.user_id, query)?,
+        id,
+        SpaceAnswer::Accept,
+    )
+    .await?;
     tracing::info!(user_id = %caller.user_id, space_id = %id, "api.sealed.member.joined");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -685,13 +797,83 @@ async fn accept(
 async fn decline(
     State(state): State<AppState>,
     caller: Caller,
+    user: Option<Extension<AuthUser>>,
     ResourceId(id): ResourceId,
     query: Result<Query<AccountHistory>, QueryRejection>,
 ) -> Result<StatusCode, HttpError> {
-    state
-        .encryption
-        .service
-        .decline(observed(caller.user_id, query)?, id)
-        .await?;
+    answer_space(
+        &state,
+        user,
+        observed(caller.user_id, query)?,
+        id,
+        SpaceAnswer::Decline,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Clone, Copy)]
+enum SpaceAnswer {
+    Accept,
+    Decline,
+    Leave,
+}
+
+async fn answer_space(
+    state: &AppState,
+    user: Option<Extension<AuthUser>>,
+    account: ObservedAccount,
+    space: Uuid,
+    answer: SpaceAnswer,
+) -> Result<(), HttpError> {
+    use rsauth::{AuthError, GroupId};
+
+    let Extension(user) = user.ok_or(AuthError::Unauthorized)?;
+    let principal = user.principal();
+    if principal.user_id.as_uuid() != account.id {
+        return Err(AuthError::Unauthorized.into());
+    }
+    let records = &state.encryption.records;
+    let mut tx = records.begin_membership_write(account.id).await?;
+    let group = GroupId::from(space);
+    {
+        let mut sharing = state.encryption.auth.sharing_on(&mut tx);
+        let result = match answer {
+            SpaceAnswer::Accept => match sharing.accept(principal, group).await {
+                Err(AuthError::NotFound { .. }) => sharing.rejoin(principal, group).await,
+                result => result,
+            },
+            SpaceAnswer::Decline | SpaceAnswer::Leave => sharing.leave(principal, group).await,
+        };
+        if let Err(error) = result
+            && !matches!(error, AuthError::NotFound { .. })
+        {
+            return Err(error.into());
+        }
+    }
+
+    let changed = match answer {
+        SpaceAnswer::Accept => {
+            records
+                .accept_sharing_invitation(&mut tx, account, space)
+                .await?
+        }
+        SpaceAnswer::Decline => {
+            records
+                .decline_sharing_invitation(&mut tx, account, space)
+                .await?
+        }
+        SpaceAnswer::Leave => records.leave_sharing_space(&mut tx, account, space).await?,
+    };
+    if !changed {
+        let (entity, id) = match answer {
+            SpaceAnswer::Leave => ("Member", account.id),
+            SpaceAnswer::Accept | SpaceAnswer::Decline => ("Invitation", space),
+        };
+        return Err(DomainError::not_found(entity, id.to_string()).into());
+    }
+    tx.commit()
+        .await
+        .map_err(|error| DomainError::internal("api.sharing.answer.failed", error))?;
+    Ok(())
 }

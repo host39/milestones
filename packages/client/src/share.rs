@@ -1,29 +1,29 @@
 //! Who can open what. The server decides who is in a goal or project and refuses everybody else.
 //! The owner's device gives the key to those people, and makes a new one when somebody leaves.
 
-use std::collections::HashSet;
-
 use milestones_contracts::sealed::{
-    EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, SpaceInvitationDto, SpaceTargetDto,
+    EnvelopeDto, FindPersonRequest, IdDto, NewMemberDto, SpaceInvitationDto, SpacePersonDto,
+    SpaceTargetDto,
 };
 use milestones_contracts::{
     DetailsResponse, InviteMemberRequest, MemberRoleRequest, RoleDto, SharedKindDto,
 };
-use milestones_core::domains::sealed::{MAX_INVITATION_TITLE, SEALED_HISTORY_CHANGED};
+use milestones_core::domains::sealed::MAX_INVITATION_TITLE;
 use milestones_core::{DomainError, Role, Shared, SharingService};
 use milestones_device::Store;
-use milestones_device::rows::DirectGrant;
-use rsauth::vault::Access;
+use rsauth::vault::{Access, Keys, Operation, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{ContactName, GROUPS, KeyCheck, seal};
+use crate::keys::{ContactName, KeyCheck, seal};
 use crate::server::{Api, Call, Payload, Server};
 use crate::state::State;
 use crate::sync::{Held, INVITATION, SEALED, Upload, read_title, shared};
 
-mod hosted;
-mod seats;
+mod change;
+mod places;
+pub(crate) use change::Publication;
+use change::Rows;
 mod settle;
 
 /// A change to who is in something.
@@ -117,16 +117,15 @@ impl State {
 
     fn space_of(&self, owner: Uuid, target: Shared) -> Option<&Held> {
         self.spaces
-            .values()
+            .get(&target.id())
             .filter(|held| held.info.owner.id == owner && !self.ending.contains(&held.info.id))
-            .find(|held| held.info.target.map(shared) == Some(target))
+            .filter(|held| held.info.target.map(shared) == Some(target))
     }
 
     /// Notes that the person wants an account in the shared goal or project `target`.
     pub async fn admit<S: Server>(
         &mut self,
         api: &Api<'_, S>,
-        store: &Store,
         target: Uuid,
         account: Uuid,
     ) -> Result<(), Fault> {
@@ -139,15 +138,16 @@ impl State {
         });
         let space = held.map(|held| held.info.id);
         let space = space.ok_or_else(|| DomainError::not_found("Member", account.to_string()))?;
-        if store.direct_grant(self.account, space, account) == Some(DirectGrant::Removed) {
-            return Err(Fault::rule(
-                "Invite this person again to give them access.",
-                "MEMBER_REMOVED",
-            ));
-        }
-        self.save_grant(api, store, space, account, DirectGrant::Invited, &[])
-            .await?;
-        self.invited.insert((space, account));
+        self.change(
+            api,
+            &[Operation::Add {
+                group: space.to_string(),
+                people: vec![account.to_string()],
+            }],
+            Rows::default(),
+        )
+        .await?;
+        self.invited.remove(&(space, account));
         Ok(())
     }
 
@@ -185,15 +185,14 @@ impl State {
                 .circle
                 .trust
                 .accept(&account.to_string(), &key, false)?,
-            Access::OnlyMyDevices if !check.is_accepted() || confirmed != Some(&expected) => {
+            Access::EndToEnd if !check.is_accepted() || confirmed != Some(&expected) => {
                 return Err(Fault::Key(check));
             }
-            Access::OnlyMyDevices => {}
+            Access::EndToEnd => {}
         }
-        self.keys.insert(account, key);
+        self.people.insert(account.to_string(), Some(key));
         if first {
             store.remember_contact(self.account, fingerprint, name.to_owned())?;
-            self.push(api, store, Upload::Action).await?;
         }
         Ok(())
     }
@@ -219,7 +218,7 @@ impl State {
             self.circle
                 .trust
                 .accept(&account.to_string(), &key, verified)?;
-            self.keys.insert(account, key);
+            self.people.insert(account.to_string(), Some(key));
             match self.circle.save(api, &self.ring).await {
                 Err(fault) if fault.is_behind() && attempt < 3 => {
                     self.stale = true;
@@ -251,9 +250,7 @@ impl State {
                 let request = MemberRoleRequest { role: *role };
                 api.send("PATCH", path, &request).await.map(drop)
             }
-            Action::Remove(target, account) => {
-                self.remove(api, store, sharing, *target, *account).await
-            }
+            Action::Remove(target, account) => self.remove(api, sharing, *target, *account).await,
             Action::Accept(id, confirmed) => {
                 // This device may not be the one that displayed the invitation.
                 let owner = api
@@ -261,11 +258,20 @@ impl State {
                     .await?
                     .into_iter()
                     .find(|offer| offer.space_id == *id)
+                    .filter(|offer| offer.space_id == offer.target.id)
                     .map(|offer| offer.owner)
                     .ok_or_else(|| DomainError::not_found("Invitation", id.to_string()))?;
                 let name = owner.username.as_deref().unwrap_or(&owner.name);
                 self.confirm_contact(api, store, owner.id, name, confirmed.as_ref())
                     .await?;
+                self.push(api, store, Upload::Action).await?;
+                self.read_groups(api).await?;
+                if self.shut.contains_key(id)
+                    || (self.groups.group(&id.to_string()).is_some()
+                        && self.verified_group(*id, owner.id).is_none())
+                {
+                    return Err(VaultError::Seal.into());
+                }
                 api.act(
                     "POST",
                     self.observed_path(&format!("{SEALED}/spaces/{id}/invitation"))?,
@@ -279,7 +285,7 @@ impl State {
                     self.observed_path(&format!("{SEALED}/spaces/{id}/invitation"))?,
                 )
                 .await?;
-                self.leave(api, [*id]).await
+                Ok(())
             }
         }
     }
@@ -302,7 +308,6 @@ impl State {
         input: &InviteMemberRequest,
         confirmed: Option<&serde_json::Value>,
     ) -> Result<(), Fault> {
-        self.require_grants()?;
         let handle = input.account.trim();
         let request = FindPersonRequest {
             account: handle.to_owned(),
@@ -320,55 +325,53 @@ impl State {
         }
         self.confirm_contact(api, store, account, handle, confirmed)
             .await?;
-        let space = match self.space_of(self.account, target) {
-            Some(held) => held.info.id,
-            None => {
-                let goal = store
-                    .owned(self.account)
-                    .into_iter()
-                    .find(|(owned, _)| *owned == target)
-                    .and_then(|(_, goal)| goal)
-                    .filter(|goal| self.space_of(self.account, Shared::Goal(*goal)).is_some());
-                let id = self.create_space(api, store, target, goal).await?;
-                self.show_spaces(store);
-                self.push(api, store, Upload::Action).await?;
-                self.circle.save(api, &self.ring).await?;
-                id
-            }
-        };
-        let title = self.invitation_title(store, space, target)?;
-        let path = self.observed_path(&format!("{SEALED}/spaces/{space}/members"))?;
-        let added = self.invited.insert((space, account));
-        let request = InviteToSpaceRequest {
+        let space = target.id();
+        let (operations, mut rows) = self.invite_plan(store, target, account)?;
+        let invitation = NewMemberDto {
+            space_id: space,
             account_id: account,
             role: input.role,
             invited_as: handle.to_owned(),
-            title,
+            title: None,
         };
-        let result = api.send("POST", path, &request).await;
-        // A lost response might mean the invitation succeeded. A history rejection
-        // confirms it did not and must not authorize a key on the restored server.
-        if added
-            && result
-                .as_ref()
-                .is_err_and(|error| error.code() == SEALED_HISTORY_CHANGED)
-        {
-            self.invited.remove(&(space, account));
-        }
-        result?;
-        self.save_grant(api, store, space, account, DirectGrant::Invited, &[])
+        rows.invited.push(invitation.clone());
+        let mut publication = self
+            .publication(api, &operations, rows)
+            .await?
+            .ok_or(VaultError::Seal)?;
+        let id = space.to_string();
+        let group = publication
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.group(&id))
+            .or_else(|| self.groups.group(&id))
+            .ok_or(VaultError::Seal)?;
+        publication.rows.invited[0].title = Self::invitation_title(store, group.keys(), target)?;
+        match self
+            .publish(api, store, Upload::Action, Some(publication))
             .await
+        {
+            Err(error) if error.code() == "LEFT_GROUP" => {
+                let rows = Rows {
+                    invited: vec![invitation],
+                    ..Rows::default()
+                };
+                let retry = self.publication(api, &[], rows).await?;
+                self.publish(api, store, Upload::Action, retry).await?;
+                self.invited.insert((space, account));
+            }
+            result => {
+                result?;
+            }
+        }
+        Ok(())
     }
 
     fn invitation_title(
-        &self,
         store: &Store,
-        space: Uuid,
+        keys: &Keys,
         target: Shared,
     ) -> Result<Option<EnvelopeDto>, Fault> {
-        let Some(group) = self.spaces.get(&space).and_then(|held| held.group.as_ref()) else {
-            return Ok(None);
-        };
         let Some(name) = title(store, target_dto(target, None))? else {
             return Ok(None);
         };
@@ -376,7 +379,7 @@ impl State {
             return Ok(None);
         }
         let json = serde_json::to_string(&name)?;
-        let title = seal(group.keys(), space, INVITATION, target.id(), 1, &json)?;
+        let title = seal(keys, target.id(), INVITATION, target.id(), 1, &json)?;
         Ok(
             (title.sealed.len() <= MAX_INVITATION_TITLE).then_some(EnvelopeDto {
                 kid: title.kid,
@@ -388,7 +391,6 @@ impl State {
     async fn remove<S: Server>(
         &mut self,
         api: &Api<'_, S>,
-        store: &Store,
         sharing: &SharingService,
         target: Shared,
         account: Uuid,
@@ -400,8 +402,9 @@ impl State {
                 "OWNER_STAYS",
             ));
         }
-        let path = if account == self.account {
-            self.member_path(access.owner, target, account)?
+        if account == self.account {
+            let path = self.member_path(access.owner, target, account)?;
+            api.act("DELETE", path).await?;
         } else {
             if access.owner != self.account {
                 return Err(DomainError::forbidden("Only the owner can do this.").into());
@@ -416,85 +419,31 @@ impl State {
                 })
                 .map(|held| held.info.id)
                 .ok_or_else(|| DomainError::not_found("Member", account.to_string()))?;
-            let path = self.observed_path(&format!("{SEALED}/spaces/{space}/members/{account}"))?;
-            let projects = self.projects_of(store, target);
-            self.save_grant(api, store, space, account, DirectGrant::Removed, &projects)
-                .await?;
+            let operations = if self.has_direct(space, account) {
+                vec![Operation::Remove {
+                    group: space.to_string(),
+                    people: vec![account.to_string()],
+                }]
+            } else {
+                Vec::new()
+            };
+            let removed = vec![SpacePersonDto {
+                space_id: space,
+                account_id: account,
+            }];
+            self.change(
+                api,
+                &operations,
+                Rows {
+                    removed,
+                    ..Rows::default()
+                },
+            )
+            .await?;
             self.invited.remove(&(space, account));
-            self.note_unfinished();
-            path
-        };
-        api.act("DELETE", path).await?;
-        if account != self.account {
-            return Ok(());
-        }
-        // The projects of a goal that this account was in only because of the goal.
-        let left: Vec<Uuid> = self
-            .spaces
-            .values()
-            .filter(|held| {
-                let info = &held.info;
-                if info.owner.id != access.owner {
-                    return false;
-                }
-                let is_target = info.target.map(shared) == Some(target);
-                let follows = match (target, info.target) {
-                    (Shared::Goal(goal), Some(space)) => space.goal_id == Some(goal),
-                    _ => false,
-                };
-                let direct = info
-                    .members
-                    .iter()
-                    .any(|member| member.person.id == account && !member.inherited);
-                is_target || (follows && !direct)
-            })
-            .map(|held| held.info.id)
-            .collect();
-        self.leave(api, left).await
-    }
-
-    fn projects_of(&self, store: &Store, target: Shared) -> Vec<Uuid> {
-        let Shared::Goal(goal) = target else {
-            return Vec::new();
-        };
-        let children: HashSet<_> = store
-            .owned(self.account)
-            .into_iter()
-            .filter_map(|(project, parent)| (parent == Some(goal)).then_some(project))
-            .collect();
-        self.owned()
-            .filter_map(|held| {
-                let scope = held.info.target?;
-                (scope.goal_id == Some(goal) || children.contains(&shared(scope)))
-                    .then_some(held.info.id)
-            })
-            .collect()
-    }
-
-    /// Gives back keys. The owner's device then makes new ones.
-    async fn leave<S: Server>(
-        &mut self,
-        api: &Api<'_, S>,
-        groups: impl IntoIterator<Item = Uuid>,
-    ) -> Result<(), Fault> {
-        for group in groups {
-            match api.act("POST", format!("{GROUPS}/{group}/leave")).await {
-                Ok(_) => {}
-                // Never had the key, or the group is gone.
-                Err(fault) if fault.is_missing() => {}
-                Err(fault) => return Err(fault),
-            }
-            self.circle.trust.forget(&group.to_string());
         }
         Ok(())
     }
-}
-
-fn excluded(store: &Store, owner: Uuid, space: Uuid, person: Uuid) -> bool {
-    matches!(
-        store.direct_grant(owner, space, person),
-        Some(DirectGrant::Removed | DirectGrant::Confirm)
-    )
 }
 
 /// What the owner calls a goal or project of their own.

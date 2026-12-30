@@ -9,6 +9,7 @@ import { ForwardSignIn } from "@web/auth/forward-sign-in";
 import { messages, withPasswordRecovery } from "@web/auth/messages";
 import { oidcStart } from "@web/auth/oidc-paths";
 import { authenticate, type Challenge } from "@web/auth/password";
+import { passwordRecoveryPath } from "@web/auth/recovery-paths";
 import { Verification } from "@web/auth/verification";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { useInstall } from "@web/pwa/controls";
@@ -19,11 +20,11 @@ type Props = {
   onSignedIn: () => void;
 };
 
-function validate(username: string, displayName: string, password: string) {
+function validate(username: string, displayName: string, password: string, minLength: number) {
   const results = [
     opaqueRegisterStartRequestSchema.shape.username.safeParse(username),
     opaqueRegisterFinishRequestSchema.shape.displayName.safeParse(displayName),
-    newPasswordSchema.safeParse(password),
+    newPasswordSchema(minLength).safeParse(password),
   ];
   return results.find((result) => !result.success)?.error.issues[0].message;
 }
@@ -35,6 +36,13 @@ function InstallAction() {
       Install Milestones
     </button>
   ) : null;
+}
+
+function PasswordRecoveryAction({ setup }: { setup: SetupStatusResponse }) {
+  if (setup.passwordRecovery) return <a href={passwordRecoveryPath}>Forgot password?</a>;
+  if (setup.administratorPasswordEnrollment)
+    return <p>{messages.administratorPasswordEnrollment}</p>;
+  return null;
 }
 
 export function SignIn(props: Props) {
@@ -55,7 +63,17 @@ export function SignIn(props: Props) {
   if (setup.methods.includes("password")) {
     return (
       <>
-        <PasswordSignIn {...props} alternative={setup.needsSetup ? null : alternative} />
+        <PasswordSignIn
+          {...props}
+          alternative={
+            setup.needsSetup ? null : (
+              <>
+                <PasswordRecoveryAction setup={setup} />
+                {alternative}
+              </>
+            )
+          }
+        />
         {setup.needsSetup && alternative}
       </>
     );
@@ -67,6 +85,8 @@ export function SignIn(props: Props) {
       <PageTitle page={title} />
       <h1>{title}</h1>
       {alternative}
+      {oidc && <p>For help signing in, contact {oidc.name}.</p>}
+      {forward && <p>For help with forwarded sign-in, contact your Milestones administrator.</p>}
       <InstallAction />
     </>
   );
@@ -96,7 +116,7 @@ function PasswordSignIn({ setup, onSignedIn, alternative }: Props & { alternativ
     const password = String(fields.get("password"));
     const displayName = String(fields.get("displayName")).trim();
     const setupToken = fields.get("setupToken")?.toString().trim();
-    const invalid = register && validate(username, displayName, password);
+    const invalid = register && validate(username, displayName, password, setup.passwordMinLength);
     if (invalid) {
       setError(invalid);
       return;
@@ -130,6 +150,7 @@ function PasswordSignIn({ setup, onSignedIn, alternative }: Props & { alternativ
       <Verification
         challenge={challenge}
         onSignedIn={onSignedIn}
+        administratorMfaReset={setup.administratorMfaReset}
         cancel={(reason) => {
           setChallenge(undefined);
           setError(reason);
@@ -171,7 +192,7 @@ function PasswordSignIn({ setup, onSignedIn, alternative }: Props & { alternativ
               aria-describedby={register ? "policy" : undefined}
             />
           </label>
-          {register && <small id="policy">{messages.passwordHelp}</small>}
+          {register && <small id="policy">{messages.passwordHelp(setup.passwordMinLength)}</small>}
           {setup.needsSetup && (
             <label>
               {messages.setup}

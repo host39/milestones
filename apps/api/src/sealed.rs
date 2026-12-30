@@ -6,16 +6,17 @@ use axum::extract::{OriginalUri, Request, State};
 use axum::http::{Method, header::AUTHORIZATION};
 use axum::middleware::Next;
 use axum::response::Response;
+use milestones_contracts::sealed::{SavedGroupsDto, SavedRecordsDto, SpacePositionDto};
 use milestones_core::DomainError;
 use milestones_core::domains::sealed::{
-    SealedChange, SealedService, Space, SpaceScope, VAULT_MISSING,
+    SealedChange, SealedService, Space, SpaceChanges, SpaceScope, VAULT_MISSING,
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{KeyWriteGuard, KeyWrites, PgSealedRepository};
 use milestones_middleware::HttpError;
 use rsauth::{
-    AuthError, AuthService, Refusal, RsAuth, SharingService, VaultService, VaultStatus, admit,
-    bearer,
+    AuthError, AuthService, GroupId, JobVault, Principal, Refusal, RsAuth, SharingService,
+    VaultService, VaultStatus, admit, bearer,
 };
 use uuid::Uuid;
 
@@ -30,6 +31,12 @@ pub struct Encryption {
     keys: Keys,
     pub(crate) gate: KeyWrites,
     pub(crate) restores: Queue,
+    pub(crate) auth: RsAuth,
+}
+
+pub(crate) enum SharingAsker<'a> {
+    Person(&'a Principal),
+    Job(&'a JobVault),
 }
 
 struct Keys {
@@ -61,7 +68,130 @@ impl Encryption {
             keys,
             gate: KeyWrites::new(db),
             restores: Queue::uploads(RESTORES, "ENCRYPTION_BUSY"),
+            auth: auth.clone(),
         }
+    }
+
+    pub(crate) async fn save_sharing(
+        &self,
+        account: Uuid,
+        asker: SharingAsker<'_>,
+        rows: &SpaceChanges,
+        changes: &[SealedChange],
+        batch: Option<rsauth::vault::SharingChanges>,
+    ) -> Result<SavedRecordsDto, HttpError> {
+        let actor = match &asker {
+            SharingAsker::Person(person) => person.user_id.as_uuid(),
+            SharingAsker::Job(job) => job.user().as_uuid(),
+        };
+        if actor != account {
+            return Err(AuthError::Unauthorized.into());
+        }
+        if matches!(&asker, SharingAsker::Job(_))
+            && (!rows.invited.is_empty()
+                || !rows.removed.is_empty()
+                || !rows.ended.is_empty()
+                || batch.as_ref().is_some_and(|batch| !batch.delete.is_empty()))
+        {
+            return Err(HttpError::Status {
+                status: axum::http::StatusCode::FORBIDDEN,
+                message: "This operation needs an unlocked device.",
+                code: "HOSTED_OPERATION_UNAVAILABLE",
+            });
+        }
+        rows.check(account, changes, batch.is_some())?;
+        for (_, member, title) in &rows.invited {
+            self.service
+                .check_invitation(account, member, title.as_ref())?;
+        }
+        let mut ids = Vec::new();
+        let mut affected = Vec::new();
+        let mut deleted = Vec::new();
+        if let Some(batch) = &batch {
+            for group in &batch.groups {
+                let id = GroupId::parse(&group.id, "groups")?;
+                ids.push(id);
+                affected.push(id.as_uuid());
+            }
+            for group in &batch.delete {
+                let id = GroupId::parse(group, "delete")?;
+                deleted.push(id);
+                affected.push(id.as_uuid());
+            }
+        }
+        ids.extend(
+            changes
+                .iter()
+                .filter(|change| change.space != account)
+                .map(|change| GroupId::from(change.space)),
+        );
+        ids.extend(
+            rows.placed
+                .iter()
+                .filter_map(|(scope, _)| scope.shared())
+                .map(|target| GroupId::from(target.id())),
+        );
+        ids.extend(
+            rows.invited
+                .iter()
+                .map(|(space, _, _)| GroupId::from(*space)),
+        );
+        ids.extend(rows.removed.iter().map(|(space, _)| GroupId::from(*space)));
+        ids.sort_unstable_by_key(GroupId::as_uuid);
+        ids.dedup();
+        ids.retain(|id| !deleted.contains(id));
+        if let Some(batch) = &batch {
+            check_group_edits(rows, batch)?;
+        }
+        let private = changes.iter().any(|change| change.space == account);
+        let _guard = if private && matches!(&asker, SharingAsker::Person(_)) {
+            let guard = self.gate.lock([account], false).await?;
+            let status = self.require_vault(account).await?;
+            for change in changes.iter().filter(|change| change.space == account) {
+                admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        let mut tx = self.records.begin_sharing_write().await?;
+        let mut sharing = self.auth.sharing_on(&mut tx);
+        let groups = if let Some(batch) = batch {
+            let input = rsauth::vault::to_changes(batch);
+            let changed = match &asker {
+                SharingAsker::Person(person) => sharing.change_groups(person, &input).await?,
+                SharingAsker::Job(job) => sharing.change_groups_for(job, &input).await?,
+            };
+            Some(SavedGroupsDto {
+                history: changed.history.to_string(),
+                position: changed.position,
+                revision: changed.revision,
+            })
+        } else {
+            None
+        };
+        sharing.lock(&ids).await?;
+        let places = sharing.memberships(account.into(), &ids).await?;
+        if let SharingAsker::Job(job) = asker {
+            let (status, _) = self.auth.check_job_on(&mut tx, job).await?;
+            for change in changes.iter().filter(|change| change.space == account) {
+                admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
+            }
+        }
+        let spaces = self
+            .records
+            .save_sharing_rows(&mut tx, account, rows, changes, &places, &affected)
+            .await?;
+        tx.commit()
+            .await
+            .map_err(|error| DomainError::internal("api.sharing.commit.failed", error))?;
+        Ok(SavedRecordsDto {
+            spaces: spaces
+                .into_iter()
+                .map(|(id, history, seq)| SpacePositionDto { id, history, seq })
+                .collect(),
+            groups,
+        })
     }
 
     pub(crate) async fn snapshot_exceeds(
@@ -170,6 +300,58 @@ impl Encryption {
 
 pub(crate) fn refused(refusal: Refusal) -> HttpError {
     DomainError::business_rule(refusal.to_string(), refusal.code()).into()
+}
+
+fn check_group_edits(
+    rows: &SpaceChanges,
+    batch: &rsauth::vault::SharingChanges,
+) -> Result<(), HttpError> {
+    for edit in &batch.groups {
+        let group = GroupId::parse(&edit.id, "groups")?.as_uuid();
+        let header = edit
+            .headers
+            .last()
+            .map(|last| {
+                serde_json::from_str::<rsauth::vault::GroupHeader>(&last.header)
+                    .map_err(|_| AuthError::validation("groups", "Invalid sharing header."))
+            })
+            .transpose()?;
+        let parent = if let Some(header) = &header {
+            Some(header.parent.as_ref().map(|parent| parent.group.as_str()))
+        } else {
+            edit.own.as_ref().map(|slot| slot.parent.as_deref())
+        };
+        if let Some(parent) = parent {
+            let parent = parent
+                .map(|id| GroupId::parse(id, "groups").map(|group| group.as_uuid()))
+                .transpose()?;
+            if rows.placed.iter().any(|(scope, _)| {
+                matches!(scope, SpaceScope::Project { id, goal } if *id == group && *goal != parent)
+            }) {
+                return Err(AuthError::SharingConflict.into());
+            }
+        }
+        let Some(header) = header else {
+            continue;
+        };
+        let direct = |account: &Uuid| {
+            header
+                .member(&account.to_string())
+                .is_some_and(|member| !member.inherited)
+        };
+        if rows
+            .invited
+            .iter()
+            .any(|(space, member, _)| *space == group && !direct(&member.account))
+            || rows
+                .removed
+                .iter()
+                .any(|(space, account)| *space == group && direct(account))
+        {
+            return Err(AuthError::SharingConflict.into());
+        }
+    }
+    Ok(())
 }
 
 /// Serialize provider key and membership changes with record admission across instances.

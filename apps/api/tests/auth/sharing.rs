@@ -226,6 +226,11 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     let (owner, member, outsider) = (client(&user), client(&root), client(&other));
     let (id, project) = create(&owner, COLLECTION, None, json!({"title":"Launch"})).await;
     let members = format!("{project}/members");
+    let rejoin = || async {
+        join(&owner, &member, &project, "root", "viewer").await;
+        // The recipient authorizes a return. An owner device then grants the current key.
+        assert_eq!(owner.get(&project).await.status, StatusCode::OK);
+    };
     for path in [members.as_str(), INVITATIONS, SHARED] {
         unauthorized(&read(&router, path, None).await);
     }
@@ -278,7 +283,7 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     missing(&accept(&member, &invitation).await);
 
     let before = member.get("/api/v1/changes").await.body;
-    join(&owner, &member, &project, "root", "viewer").await;
+    rejoin().await;
     assert_ne!(member.get("/api/v1/changes").await.body, before);
     let shared = member.get(SHARED).await.body;
     assert_eq!(shared["data"]["projects"][0]["project"]["id"], id.as_str());
@@ -312,7 +317,7 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     // Leaving, and being removed.
     done(&member.write("DELETE", &of(&root), None, Value::Null).await);
     missing(&member.get(&project).await);
-    join(&owner, &member, &project, "root", "viewer").await;
+    rejoin().await;
     done(&owner.write("DELETE", &of(&root), None, Value::Null).await);
     missing(&member.get(&project).await);
     missing(&owner.write("DELETE", &of(&root), None, Value::Null).await);
@@ -369,7 +374,13 @@ async fn a_goal_shares_all_its_projects_with_the_higher_role(pool: DbPool) {
             .write("POST", &tasks, Some(FIRST), task.clone())
             .await,
     );
-    join(&owner, &member, &inside, "root", "editor").await;
+    done(&invite(&owner, &inside, "root", "editor").await);
+    // A pending direct grant must leave the accepted inherited role in effect.
+    let pending = member.get(&format!("{inside}/members")).await.body;
+    assert_eq!(pending["items"][1]["role"], "viewer");
+    assert_eq!(pending["items"][1]["inherited"], true);
+    let id = invitation(&member).await;
+    done(&accept(&member, &id).await);
     create(&member, &tasks, Some(FIRST), task).await;
     let people = member.get(&format!("{inside}/members")).await.body;
     assert_eq!(people["total"], 2);

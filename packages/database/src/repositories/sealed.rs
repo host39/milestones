@@ -28,6 +28,7 @@ mod pages;
 mod publish;
 mod quota;
 mod replacement;
+mod sharing;
 
 pub use cleanup::PgVaultCleanup;
 pub use invitations::INVITATION_HANDLE_FIELD;
@@ -212,8 +213,16 @@ const RETIRE_FILES: &str =
     AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id = f.id)";
 
 fn failed(error: sqlx::Error) -> DomainError {
-    if error.as_database_error().and_then(|db| db.constraint()) == Some("record_reservations_id") {
-        return id_reserved();
+    if let Some(db) = error.as_database_error() {
+        if db.constraint() == Some("record_reservations_id") {
+            return id_reserved();
+        }
+        if db
+            .code()
+            .is_some_and(|code| matches!(code.as_ref(), "40P01" | "40001"))
+        {
+            return milestones_core::domains::sealed::conflict();
+        }
     }
     DomainError::internal("database.sealed.failed", error)
 }
@@ -594,17 +603,33 @@ impl PgSealedRepository {
         caller: ObservedAccount,
         space: Uuid,
     ) -> DomainResult<Transaction<'static, Postgres>> {
-        let mut tx = self.pool.begin_write(caller.id).await?;
+        let mut tx = self.begin_membership_write(caller.id).await?;
+        Self::lock_observed(&mut tx, caller, space).await?;
+        Ok(tx)
+    }
+
+    pub async fn begin_membership_write(
+        &self,
+        account: Uuid,
+    ) -> DomainResult<Transaction<'static, Postgres>> {
+        self.pool.begin_write(account).await
+    }
+
+    async fn lock_observed(
+        tx: &mut Transaction<'_, Postgres>,
+        caller: ObservedAccount,
+        space: Uuid,
+    ) -> DomainResult<()> {
         let current: Vec<(Uuid, Uuid)> = sqlx::query_as(SHARING_HISTORIES)
             .bind(caller.id)
             .bind(space)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await
             .map_err(failed)?;
         if !current.contains(&(caller.id, caller.history)) {
             return Err(history_changed());
         }
-        Ok(tx)
+        Ok(())
     }
 
     /// Runs one statement on a space and moves its owner's cursor when it changed something.
@@ -640,18 +665,31 @@ impl PgSealedRepository {
         account: ObservedAccount,
         space: Uuid,
     ) -> DomainResult<bool> {
-        let mut tx = self.begin_observed(account, space).await?;
+        let mut tx = self.begin_membership_write(account.id).await?;
+        let answered = Self::answer_on(&mut tx, statement, account, space).await?;
+        if answered {
+            tx.commit().await.map_err(failed)?;
+        }
+        Ok(answered)
+    }
+
+    async fn answer_on(
+        tx: &mut Transaction<'_, Postgres>,
+        statement: &'static str,
+        account: ObservedAccount,
+        space: Uuid,
+    ) -> DomainResult<bool> {
+        Self::lock_observed(tx, account, space).await?;
         let owner = sqlx::query_scalar::<_, Uuid>(statement)
             .bind(space)
             .bind(account.id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(failed)?;
         let Some(owner) = owner else {
             return Ok(false);
         };
-        notify(&mut tx, owner).await?;
-        tx.commit().await.map_err(failed)?;
+        notify(tx, owner).await?;
         Ok(true)
     }
 }

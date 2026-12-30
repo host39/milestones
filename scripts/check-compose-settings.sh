@@ -10,7 +10,7 @@ cat > "$fixture" <<'ENV'
 DB_PASSWORD=fixture-password
 POSTGRES_ADMIN_PASSWORD=fixture-admin-password
 AUTH_ENCRYPTION_KEY=<encryption-key>
-AUTH_OPAQUE_SETUP=<opaque-setup>
+AUTH_OPAQUE_KEY=<opaque-setup>
 AUTH_SETUP_TOKEN=<setup-token>
 WEB_ORIGIN=https://milestones.example.invalid
 ENV

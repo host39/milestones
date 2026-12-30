@@ -109,8 +109,8 @@ async function recipient() {
   return publicKey;
 }
 
-export async function encryption(page: Page, server = new VaultServer()) {
-  await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: user } }));
+export async function encryption(page: Page, server = new VaultServer(), profile = user) {
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: profile } }));
   const publicKey = await server.publicKey;
   page.on("request", (request) => server.sent.push(request.postData() ?? ""));
   await page.route("**/web/api/auth/vault/server", (route) =>
@@ -165,16 +165,17 @@ export async function encryption(page: Page, server = new VaultServer()) {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.split("/sealed/")[1];
-    const owner = { id: account, name: "Casey Chen", username: "casey" };
+    const { id, username, displayName } = profile;
+    const owner = { id, name: displayName, username };
     const restored = server.restoreSeq !== undefined;
     const space = {
-      id: account,
+      id,
       owner,
       target: null,
       role: "owner",
       seq: server.seq,
-      history: restored ? "01994860-38b2-7123-8316-78234be12244" : account,
-      previousHistory: restored ? account : null,
+      history: restored ? "01994860-38b2-7123-8316-78234be12244" : id,
+      previousHistory: restored ? id : null,
       restoreSeq: server.restoreSeq ?? 0,
       members: [],
     };
@@ -183,7 +184,7 @@ export async function encryption(page: Page, server = new VaultServer()) {
         return route.fulfill({ json: { data: { spaces: [space] } } });
       case "invitations":
         return route.fulfill({ json: { items: [], total: 0 } });
-      case `spaces/${account}/records`: {
+      case `spaces/${id}/records`: {
         const after = Number(url.searchParams.get("after"));
         const items = [...server.records.values()]
           .filter((row) => row.seq > after)
@@ -196,7 +197,7 @@ export async function encryption(page: Page, server = new VaultServer()) {
             data: {
               keyId: server.vault?.kid,
               ownedRevision: 1,
-              spaces: [{ id: account, history: space.history, seq: space.seq }],
+              spaces: [{ id, history: space.history, seq: space.seq }],
             },
           },
         });

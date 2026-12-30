@@ -31,7 +31,12 @@ extern "C" {
     async fn kept(this: &Host, space: String) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
-    async fn keep(this: &Host, space: String, records: String) -> Result<JsValue, JsValue>;
+    async fn keep(
+        this: &Host,
+        space: String,
+        after: String,
+        records: String,
+    ) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = dropKept)]
     async fn drop_space(this: &Host, space: String) -> Result<JsValue, JsValue>;
@@ -106,11 +111,11 @@ impl Server for Host {
             .unwrap_or_default()
     }
 
-    async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) -> bool {
+    async fn keep(&self, space: Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
         let Ok(records) = serde_json::to_string(records) else {
             return false;
         };
-        Host::keep(self, space.to_string(), records)
+        Host::keep(self, space.to_string(), after.to_string(), records)
             .await
             .is_ok_and(|value| value.as_bool() == Some(true))
     }

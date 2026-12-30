@@ -6,6 +6,7 @@ import {
   connect,
   logout,
   message,
+  openPasswordRecovery,
   restore,
   signIn,
   signInOidc,
@@ -41,10 +42,11 @@ function SignInForm({
   update: (
     action: () => Promise<Connection>,
     clear?: boolean,
-    passwordRecovery?: boolean
+    recovery?: Pick<Exclude<Connection, Account>, "passwordRecovery" | "administratorMfaReset">
   ) => Promise<void>;
   changeServer: () => void;
 }) {
+  const [recoveryError, setRecoveryError] = useState("");
   const password = guest.password !== false;
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -56,7 +58,7 @@ function SignInForm({
     void update(
       () => signIn(origin, String(fields.get("username")).trim(), String(fields.get("password"))),
       false,
-      guest.passwordRecovery
+      guest
     );
   }
 
@@ -114,6 +116,22 @@ function SignInForm({
               {busy ? messages.working : title}
             </button>
           )}
+          {guest.origin && guest.passwordRecovery && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                if (!guest.origin) return;
+                setRecoveryError("");
+                void openPasswordRecovery(guest.origin).catch((error: unknown) =>
+                  setRecoveryError(message(error))
+                );
+              }}
+            >
+              Forgot password?
+            </button>
+          )}
+          {recoveryError && <p role="alert">{recoveryError}</p>}
           {guest.origin && guest.oidc && (
             <button
               type="button"
@@ -133,6 +151,9 @@ function SignInForm({
           )}
         </fieldset>
       </form>
+      {guest.origin && !guest.passwordRecovery && guest.administratorPasswordEnrollment && (
+        <p>{messages.administratorPasswordEnrollment}</p>
+      )}
     </>
   );
 }
@@ -158,7 +179,11 @@ export default function Android() {
   }, [opened, navigate]);
 
   const update = useCallback(
-    async (action: () => Promise<Connection>, clear = false, passwordRecovery = false) => {
+    async (
+      action: () => Promise<Connection>,
+      clear = false,
+      recovery?: { passwordRecovery?: boolean; administratorMfaReset?: boolean }
+    ) => {
       const current = ++version.current;
       if (clear) setConnection(undefined);
       setBusy(true);
@@ -169,7 +194,7 @@ export default function Android() {
       } catch (caught) {
         if (current !== version.current) return;
         if (code(caught) === "DENIED") setConnection({});
-        setError(message(caught, passwordRecovery));
+        setError(message(caught, recovery?.passwordRecovery, recovery?.administratorMfaReset));
       } finally {
         if (current === version.current) setBusy(false);
       }

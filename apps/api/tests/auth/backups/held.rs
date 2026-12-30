@@ -318,18 +318,30 @@ async fn prepared_edit(
     let sharing = client.get("/api/auth/sharing").await.body["data"].clone();
     let sharing: rsauth::vault::Sharing = serde_json::from_value(sharing)?;
     let access = editor.vault().await.expect("editor vault").access();
-    let (identity, mut trust) = sharing.open(&editor.keys().await, account(session), 0, access)?;
+    let keys = editor.keys().await;
+    let (identity, mut trust) = sharing.open(&keys, account(session), 0, access)?;
+    let caller = rsauth::vault::Caller {
+        identity: &identity,
+        keys: &keys,
+        access,
+    };
+    let mut ring = rsauth::vault::KeyRing::new();
+    ring.begin(access, &trust);
     let state = client
         .get(&format!("/api/auth/sharing/groups/{group}"))
         .await
         .body["data"]
         .clone();
-    let key = identity.open_group(
+    let group_id = group.to_string();
+    let refused = ring.retry(
+        caller,
         &mut trust,
-        &group.to_string(),
-        &serde_json::from_value(state)?,
-        access,
+        vec![(group_id.clone(), Some(serde_json::from_value(state)?))],
     )?;
+    assert!(refused.is_empty(), "{refused:?}");
+    let key = ring
+        .group(&group_id)
+        .expect("editor can open the shared group");
     let records = client
         .get(&format!("/api/v1/sealed/spaces/{group}/records?after=0"))
         .await

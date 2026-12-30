@@ -46,6 +46,9 @@ mod progress;
 mod projects;
 #[path = "auth/providers.rs"]
 mod providers;
+#[cfg(feature = "mail")]
+#[path = "auth/recovery.rs"]
+mod recovery;
 #[path = "auth/resources.rs"]
 mod resources;
 #[path = "auth/sealed.rs"]
@@ -387,7 +390,8 @@ fn sealed_file_contracts(openapi: &Value) {
 
 async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value {
     let (registration, registration_request) =
-        Registration::start(PASSWORD).expect("start registration");
+        Registration::start(PASSWORD, rsauth::Password::DEFAULT_MIN_CHARS)
+            .expect("start registration");
     let started = post(
         router,
         REGISTER_START,
@@ -450,7 +454,9 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     let registered = register(&router, "root", Some(setup.expose())).await;
     assert_eq!(registered["data"]["user"]["role"], "administrator");
 
-    let (_, registration_request) = Registration::start(PASSWORD).expect("start registration");
+    let (_, registration_request) =
+        Registration::start(PASSWORD, rsauth::Password::DEFAULT_MIN_CHARS)
+            .expect("start registration");
     let closed = post(
         &router,
         REGISTER_START,
@@ -524,7 +530,7 @@ async fn login_with_export_key(
         json!({
             "login": data(&started, "login"),
             "credentialFinalization": base64url::encode(&proof.finalization),
-            "serverProof": bind_to_server(SERVER, &base64url::encode(&proof.session_key)),
+            "serverProof": bind_to_server(SERVER, &base64url::encode(&proof.session_key)).expect("valid server URL"),
         }),
         StatusCode::OK,
     )
@@ -576,7 +582,9 @@ async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(poo
     unauthorized(&read(&router, "/api/v1/sealed/spaces", Some(token)).await);
 
     let password = "another disposable password";
-    let (registration, request) = Registration::start(password).expect("start enrollment");
+    let (registration, request) =
+        Registration::start(password, rsauth::Password::DEFAULT_MIN_CHARS)
+            .expect("start enrollment");
     let started = post(
         &router,
         "/api/auth/opaque/enroll/start",
@@ -616,7 +624,7 @@ async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(poo
     let vault: Header =
         serde_json::from_value(fetched.body["data"].clone()).expect("private vault");
     assert_eq!(vault.kid, expected_key);
-    assert_eq!(vault.access(), Access::OnlyMyDevices);
+    assert_eq!(vault.access(), Access::EndToEnd);
     let stale = vault.password().expect("old password slot");
     assert_eq!(stale.id, password_id);
     assert!(stale.stale);
@@ -641,7 +649,7 @@ async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(poo
         .expect("renew the password slot from the recovered device");
     assert_eq!(renewed.kid, expected_key);
     assert_eq!(renewed.epoch, vault.epoch + 1);
-    assert_eq!(renewed.access(), Access::OnlyMyDevices);
+    assert_eq!(renewed.access(), Access::EndToEnd);
     let slot = renewed.password().expect("updated password slot");
     assert_eq!(slot.id, password_id);
     assert!(!slot.stale);

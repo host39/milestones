@@ -29,6 +29,10 @@ allow = [
     "Zlib",
 ]
 
+[[licenses.exceptions]]
+name = "quoted_printable"
+allow = ["0BSD"]
+
 # The workspace crates are unpublished and carry the project's own license.
 [licenses.private]
 ignore = true

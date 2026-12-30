@@ -30,19 +30,12 @@ impl Data {
     ) -> DomainResult<()> {
         let owner = project.record().owner();
         self.require_goal(owner, project.goal_id())?;
-        // Hosted create and copy have no confirmation for inherited sharing. Refuse
-        // before staging even the first record of a copy.
-        if self.hosted
-            && project
-                .goal_id()
-                .is_some_and(|id| self.space_of(owner, Shared::Goal(id)).is_some())
-        {
-            return Err(DomainError::business_rule(
-                "Use the Milestones app to create or copy a project into a shared goal.",
-                "SHARING_UNAVAILABLE",
-            ));
-        }
         self.require_new_id(project.id())?;
+        self.moves.push(Move {
+            project: project.id(),
+            task: false,
+            confirmed: false,
+        });
         self.projects.set(
             project.id(),
             ProjectRow {
@@ -403,10 +396,9 @@ impl ProjectRepository for Store {
                 ]),
             );
             if current.goal_id() != project.goal_id() {
-                data.moves.push(Move::Project {
+                data.moves.push(Move {
                     project: edit.id,
-                    previous: current.goal_id(),
-                    destination: project.goal_id(),
+                    task: false,
                     confirmed: confirm_sharing,
                 });
             }

@@ -47,8 +47,8 @@ pub fn generate(path: &Path) -> io::Result<()> {
             writeln!(additions, "{key}={}", RandomTokens.issue().0.expose())?;
         }
     }
-    if !keys.contains("AUTH_OPAQUE_SETUP") {
-        writeln!(additions, "AUTH_OPAQUE_SETUP={}", generate_setup())?;
+    if !keys.contains("AUTH_OPAQUE_KEY") {
+        writeln!(additions, "AUTH_OPAQUE_KEY={}", generate_setup())?;
     }
     if additions.is_empty() {
         return Ok(());
@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
         let full = fs::read_to_string(&path)?;
         assert_eq!(full.lines().count(), 5);
-        assert!(full.contains("AUTH_OPAQUE_SETUP=opaque-v1:"));
+        assert!(full.contains("AUTH_OPAQUE_KEY=opaque-v1:"));
         assert!(full.contains("AUTH_ENCRYPTION_KEY="));
         assert!(full.contains("AUTH_SETUP_TOKEN="));
         assert!(full.contains("DB_PASSWORD="));

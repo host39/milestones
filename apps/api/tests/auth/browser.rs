@@ -118,7 +118,7 @@ async fn empty(router: &Router, builder: Builder) -> Reply {
 /// from the password.
 fn server_proof(password: &str) -> String {
     let key = [b"session:", password.as_bytes()].concat();
-    bind_to_server(SITE, &base64url::encode(&key))
+    bind_to_server(SITE, &base64url::encode(&key)).expect("valid server URL")
 }
 
 fn password_start() -> Value {
@@ -218,7 +218,8 @@ async fn browser_and_native_password_changes_work_with_one_provider_connection(p
 
         let new = "another disposable password";
         let (login, proof) = Login::start(PASSWORD).expect("password proof");
-        let (registration, upload) = Registration::start(new).expect("password registration");
+        let (registration, upload) = Registration::start(new, rsauth::Password::DEFAULT_MIN_CHARS)
+            .expect("password registration");
         let start = submit(
             &router, request([PASSWORD_START, DEVICE_START]),
             json!({"credentialRequest": base64url::encode(&proof), "registrationRequest": base64url::encode(&upload)}),
@@ -238,7 +239,7 @@ async fn browser_and_native_password_changes_work_with_one_provider_connection(p
             json!({
                 "change": data(&start.body, "change"),
                 "credentialFinalization": base64url::encode(&proof.finalization),
-                "serverProof": bind_to_server(SITE, &base64url::encode(&proof.session_key)),
+                "serverProof": bind_to_server(SITE, &base64url::encode(&proof.session_key)).expect("valid server URL"),
                 "registrationRecord": base64url::encode(&registered.upload),
             }),
         )
@@ -1058,8 +1059,8 @@ async fn key_options(router: &Router, builder: Builder, body: Value) -> Vec<u8> 
     let reply = submit(router, builder, body).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(!reply.headers.contains_key(SET_COOKIE));
-    base64url::decode(&bind_to_server(SITE, data(&reply.body, "challenge")))
-        .expect("WebAuthn challenge")
+    let challenge = bind_to_server(SITE, data(&reply.body, "challenge")).expect("valid server URL");
+    base64url::decode(&challenge).expect("WebAuthn challenge")
 }
 
 async fn register_key(router: &Router, cookie: &str, id: &[u8], mut body: Value) -> Reply {

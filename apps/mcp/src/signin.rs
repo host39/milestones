@@ -51,7 +51,7 @@ pub async fn sign_in(
     let body = json!({
         "login": text(&started["login"])?,
         "credentialFinalization": encode(&finished.finalization),
-        "serverProof": bind_to_server(&http.origin(), &encode(&finished.session_key)),
+        "serverProof": bind_to_server(&http.origin(), &encode(&finished.session_key)).map_err(|_| Error::Answer)?,
     });
     let (status, session) = http
         .json("POST", "/api/auth/opaque/login/finish", &body)

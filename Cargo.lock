@@ -964,6 +964,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "email-encoding"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a39e1f97267413d1585683852a5abb1dd99046e53ad175512f193565a1edc2b"
+dependencies = [
+ "base64 0.23.1",
+ "memchr",
+]
+
+[[package]]
+name = "email_address"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ac312ad587ffc81c0295a636520aff8b16a5f925c2a9f6a6b2f40453c25b1bc"
+
+[[package]]
 name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1417,6 +1433,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
+]
+
+[[package]]
+name = "hostname"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617aaa3557aef3810a6369d0a99fac8a080891b68bd9f9812a1eeda0c0730cbd"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1947,6 +1974,34 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "lettre"
+version = "0.11.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e02758b223b0a40f9f399e745bd9c63a2b93efd7900bf2724e5d004ed67d1fd7"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "email-encoding",
+ "email_address",
+ "futures-io",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hostname",
+ "httpdate",
+ "idna",
+ "mime",
+ "nom",
+ "percent-encoding",
+ "quoted_printable",
+ "rustls",
+ "socket2",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "webpki-roots",
+]
 
 [[package]]
 name = "libc"
@@ -2835,6 +2890,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "quoted_printable"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "478e0585659a122aa407eb7e3c0e1fa51b1d8a870038bd29f0cf4a8551eea972"
+
+[[package]]
 name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2971,7 +3032,7 @@ dependencies = [
 [[package]]
 name = "rsauth"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "async-trait",
  "rsauth-axum",
@@ -2981,6 +3042,7 @@ dependencies = [
  "rsauth-oidc",
  "rsauth-opaque",
  "rsauth-postgres",
+ "rsauth-smtp",
  "rsauth-vault",
  "sqlx",
  "thiserror 2.0.24",
@@ -2992,7 +3054,7 @@ dependencies = [
 [[package]]
 name = "rsauth-axum"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "axum",
  "rsauth-contracts",
@@ -3010,7 +3072,7 @@ dependencies = [
 [[package]]
 name = "rsauth-contracts"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "jiff 0.2.46",
  "rsauth-core",
@@ -3023,7 +3085,7 @@ dependencies = [
 [[package]]
 name = "rsauth-core"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "async-trait",
  "jiff 0.2.46",
@@ -3038,7 +3100,7 @@ dependencies = [
 [[package]]
 name = "rsauth-crypto"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -3048,20 +3110,24 @@ dependencies = [
  "rsauth-vault",
  "sha1",
  "sha2 0.11.3",
+ "url",
 ]
 
 [[package]]
 name = "rsauth-https"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
  "rustls",
  "rustls-native-certs",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "webpki-roots",
@@ -3070,12 +3136,12 @@ dependencies = [
 [[package]]
 name = "rsauth-oidc"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "base64 0.23.1",
  "jiff 0.2.46",
- "ring",
  "rsauth-core",
  "rsauth-https",
  "serde",
@@ -3086,7 +3152,7 @@ dependencies = [
 [[package]]
 name = "rsauth-opaque"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "argon2",
  "opaque-ke",
@@ -3100,7 +3166,7 @@ dependencies = [
 [[package]]
 name = "rsauth-postgres"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "async-trait",
  "jiff 0.2.46",
@@ -3113,9 +3179,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsauth-smtp"
+version = "0.1.0"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
+dependencies = [
+ "async-trait",
+ "lettre",
+ "rsauth-core",
+ "rustls",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rsauth-vault"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=1138bac3f7636fdfc0816d489393153fbfe26fa4#1138bac3f7636fdfc0816d489393153fbfe26fa4"
+source = "git+https://github.com/atb00ker/rsauth?rev=8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3214,6 +3293,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
