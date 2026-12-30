@@ -1907,7 +1907,15 @@ async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: Db
     let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let wire = line(&router, &user, false);
     let (phone, keys) = start(&wire, &user).await;
+    let (id, _) = project(&phone, "Before either edit", "Keep").await;
+    let path = format!("{PROJECTS}/{id}");
+    let rename = async |device: &Engine<Line>, title: &str| {
+        let version = data(&get(device, &path).await, "revision").to_owned();
+        ask(device, "PATCH", &path, &version, json!({"title":title})).await;
+    };
+    phone.sync().await.expect("snapshot");
     back_up(&pool).await;
+    rename(&phone, "Original edit").await;
     project(&phone, "Original work", "Keep").await;
     phone.sync().await.expect("saved on phone");
     let old = wire.kept(me(&user).id).await;
@@ -1915,21 +1923,58 @@ async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: Db
     let rotate = "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq";
     restore(&pool).await;
     run(&pool, rotate).await;
-    let laptop = Engine::open(line(&router, &user, false), me(&user), keys, None)
+    let laptop = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None)
         .await
         .expect("restored account");
+    rename(&laptop, "New edit").await;
     project(&laptop, "New work", "Plant").await;
     phone.sync().await.expect("new history");
-    assert_eq!(titles(&phone, PROJECTS).await, ["New work"]);
-    assert_eq!(wire.kept(me(&user).id).await, old);
+    assert_eq!(data(&get(&phone, &path).await, "title"), "New edit");
+    assert!(
+        titles(&phone, PROJECTS)
+            .await
+            .contains(&"New work".to_owned())
+    );
+    assert!(
+        !titles(&phone, PROJECTS)
+            .await
+            .contains(&"Original work".to_owned())
+    );
+    assert!(
+        wire.kept(me(&user).id).await == old,
+        "keep the unreviewed copy"
+    );
 
     // Rewind the laptop's branch to its starting point. Only the laptop's
     // work can be replayed automatically, the old fork remains separate.
     restore(&pool).await;
     run(&pool, rotate).await;
     phone.sync().await.expect("second restore");
-    assert_eq!(titles(&phone, PROJECTS).await, ["New work"]);
-    assert_eq!(wire.kept(me(&user).id).await, old);
+    assert_eq!(data(&get(&phone, &path).await, "title"), "New edit");
+    assert!(
+        titles(&phone, PROJECTS)
+            .await
+            .contains(&"New work".to_owned())
+    );
+    assert!(
+        !titles(&phone, PROJECTS)
+            .await
+            .contains(&"Original work".to_owned())
+    );
+    assert!(
+        wire.kept(me(&user).id).await == old,
+        "keep the unreviewed copy"
+    );
+    let restarted = Engine::open(wire.clone(), me(&user), keys, None)
+        .await
+        .expect("reconnect");
+    assert_eq!(data(&get(&restarted, &path).await, "title"), "New edit");
+    let (archive, _) = restarted.previous_backup().await.expect("earlier ZIP");
+    assert!(
+        archive
+            .windows(b"Original edit".len())
+            .any(|part| part == b"Original edit")
+    );
     let (replacement, slots) = new_vault();
     assert_eq!(
         code(phone.replace_key(replacement, slots).await),
