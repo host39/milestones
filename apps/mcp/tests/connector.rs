@@ -1,5 +1,9 @@
 //! The program against a real server.
 
+#[cfg(all(target_os = "linux", feature = "backup-acceptance"))]
+#[path = "connector/backup_acceptance.rs"]
+mod backup_acceptance;
+
 #[path = "connector/tools.rs"]
 mod tools;
 
@@ -77,6 +81,10 @@ impl World {
     }
 
     async fn with_registration(pool: DbPool, registration: Signups) -> Self {
+        Self::in_folder(pool, registration, &std::env::temp_dir()).await
+    }
+
+    async fn in_folder(pool: DbPool, registration: Signups, parent: &Path) -> Self {
         migrate::prepare(&pool, true).await.expect("migrate");
         let (setup, key) = (RandomTokens.issue().0, RandomTokens.issue().0);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -93,7 +101,7 @@ impl World {
             .build()
             .expect("configuration");
         let auth = RsAuth::builder().pool(pool.clone()).config(config);
-        let folder = std::env::temp_dir().join(format!("milestones-mcp-{}", Uuid::now_v7()));
+        let folder = parent.join(format!("milestones-mcp-{}", Uuid::now_v7()));
         std::fs::create_dir(&folder).expect("folder");
         let files = LocalAttachments::open(&folder.join("server"), pool.clone()).await;
         let config = AppConfig::parse(&Env::from([
@@ -182,17 +190,33 @@ impl World {
     }
 
     async fn run(&self, line: &str, answers: &[&'static str]) -> Result<String, Error> {
+        let mut words = line.split_whitespace().map(str::to_owned);
+        let command = words.next().expect("a command");
+        self.run_at(
+            self.location(),
+            &command,
+            &words.collect::<Vec<_>>(),
+            answers,
+        )
+        .await
+    }
+
+    async fn run_at(
+        &self,
+        location: Location,
+        command: &str,
+        arguments: &[String],
+        answers: &[&'static str],
+    ) -> Result<String, Error> {
         let terminal = Typist::default();
         terminal.answers.borrow_mut().extend(answers);
         let commands = Commands {
             name: "default".to_owned(),
-            location: self.location(),
+            location,
             changes: self.changes(),
             terminal: terminal.clone(),
         };
-        let mut words = line.split_whitespace().map(str::to_owned);
-        let command = words.next().expect("a command");
-        commands.run(&command, &words.collect::<Vec<_>>()).await?;
+        commands.run(command, arguments).await?;
         assert!(terminal.answers.borrow().is_empty(), "not asked for all");
         Ok(terminal.said.borrow().join("\n"))
     }
