@@ -6,6 +6,7 @@ import {
   connect,
   logout,
   message,
+  openPasswordRecovery,
   restore,
   signIn,
   signInOidc,
@@ -38,9 +39,14 @@ function SignInForm({
   guest: Exclude<Connection, Account>;
   busy: boolean;
   retry: () => void;
-  update: (action: () => Promise<Connection>) => Promise<void>;
+  update: (
+    action: () => Promise<Connection>,
+    clear?: boolean,
+    recovery?: Pick<Exclude<Connection, Account>, "passwordRecovery" | "administratorMfaReset">
+  ) => Promise<void>;
   changeServer: () => void;
 }) {
+  const [recoveryError, setRecoveryError] = useState("");
   const password = guest.password !== false;
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -49,8 +55,10 @@ function SignInForm({
     const origin = guest.origin;
     if (!origin) return void update(() => connect(String(fields.get("origin")).trim()));
     form.reset();
-    void update(() =>
-      signIn(origin, String(fields.get("username")).trim(), String(fields.get("password")))
+    void update(
+      () => signIn(origin, String(fields.get("username")).trim(), String(fields.get("password"))),
+      false,
+      guest
     );
   }
 
@@ -108,6 +116,22 @@ function SignInForm({
               {busy ? messages.working : title}
             </button>
           )}
+          {guest.origin && guest.passwordRecovery && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                if (!guest.origin) return;
+                setRecoveryError("");
+                void openPasswordRecovery(guest.origin).catch((error: unknown) =>
+                  setRecoveryError(message(error))
+                );
+              }}
+            >
+              Forgot password?
+            </button>
+          )}
+          {recoveryError && <p role="alert">{recoveryError}</p>}
           {guest.origin && guest.oidc && (
             <button
               type="button"
@@ -127,6 +151,9 @@ function SignInForm({
           )}
         </fieldset>
       </form>
+      {guest.origin && !guest.passwordRecovery && guest.administratorPasswordEnrollment && (
+        <p>{messages.administratorPasswordEnrollment}</p>
+      )}
     </>
   );
 }
@@ -140,7 +167,7 @@ export default function Android() {
   const version = useRef(0);
   const navigate = useNavigate();
 
-  const locked = account && ["locked", "off"].includes(account.encryption.state);
+  const locked = account && account.encryption.state !== "unlocked";
 
   const opened = account && accountKey(account);
   const lastOpened = useRef<string | undefined>(undefined);
@@ -151,22 +178,29 @@ export default function Android() {
     lastOpened.current = opened;
   }, [opened, navigate]);
 
-  const update = useCallback(async (action: () => Promise<Connection>, clear = false) => {
-    const current = ++version.current;
-    if (clear) setConnection(undefined);
-    setBusy(true);
-    setError("");
-    try {
-      const result = await action();
-      if (current === version.current) setConnection(result);
-    } catch (caught) {
-      if (current !== version.current) return;
-      if (code(caught) === "DENIED") setConnection({});
-      setError(message(caught));
-    } finally {
-      if (current === version.current) setBusy(false);
-    }
-  }, []);
+  const update = useCallback(
+    async (
+      action: () => Promise<Connection>,
+      clear = false,
+      recovery?: { passwordRecovery?: boolean; administratorMfaReset?: boolean }
+    ) => {
+      const current = ++version.current;
+      if (clear) setConnection(undefined);
+      setBusy(true);
+      setError("");
+      try {
+        const result = await action();
+        if (current === version.current) setConnection(result);
+      } catch (caught) {
+        if (current !== version.current) return;
+        if (code(caught) === "DENIED") setConnection({});
+        setError(message(caught, recovery?.passwordRecovery, recovery?.administratorMfaReset));
+      } finally {
+        if (current === version.current) setBusy(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     void update(restore);

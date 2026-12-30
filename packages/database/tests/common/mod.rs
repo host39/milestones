@@ -15,6 +15,10 @@ pub async fn administrator(pool: &PgPool) -> Result<(RsAuth, Principal), BoxErro
     let setup = RandomTokens.issue().0;
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url("https://app.example.org")
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
@@ -28,7 +32,8 @@ pub async fn administrator(pool: &PgPool) -> Result<(RsAuth, Principal), BoxErro
 
     let password = RandomTokens.issue().0;
     let opaque = auth.opaque().expect("password sign-in enabled");
-    let (registration, request) = Registration::start(password.expose())?;
+    let (registration, request) =
+        Registration::start(password.expose(), auth.config().password_min_length())?;
     let step = opaque.register_start("root", &request).await?;
     let upload = registration.finish(password.expose(), &step.response)?;
     let signed = opaque
@@ -49,9 +54,9 @@ pub async fn invite(auth: &RsAuth, actor: &Principal, name: &str) -> Result<User
     Ok(auth.admin().invite(actor, invitee).await?.user.id)
 }
 
-pub async fn owners(pool: &PgPool) -> Result<(Uuid, Uuid), BoxError> {
+pub async fn owners(pool: &PgPool) -> Result<(RsAuth, Uuid, Uuid), BoxError> {
     let (auth, actor) = administrator(pool).await?;
     let owner = invite(&auth, &actor, "owner").await?;
     let other = invite(&auth, &actor, "other").await?;
-    Ok((owner.as_uuid(), other.as_uuid()))
+    Ok((auth, owner.as_uuid(), other.as_uuid()))
 }

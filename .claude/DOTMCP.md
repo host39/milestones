@@ -1,31 +1,36 @@
 # Local Development Skills
 
-A copy of release 2 of the development guidance in DotMCP (`atb00ker/dotmcp`), from commit `d422d43b788cdd4f76819b8ea56d6e4226e3649407cc4fb1a47da7d54ee10063`.
+A copy of release 4 of the development guidance in DotMCP (`atb00ker/dotmcp`), from commit `149bb49417fb5e0db4ae9ed31320947a124252abb45f9543dbafc084e5135473` of 2026-12-29.
 
 Do not edit the files listed here. Change them in DotMCP, which refreshes this copy. Skills that are not listed belong to this repository.
+
+## Left Out
+
+This repository is public, so the copy leaves out the security audit skill, every row and sentence that points to it, and the list of decoded words in the Voice Input section of `shared/WRITING.md`.
 
 ## Versions
 
 | Item | Version |
 | --- | --- |
-| `development/CLAUDE.md` | 1 |
+| `development/CLAUDE.md` | 3 |
 | `development/hooks/README.md` | 1 |
 | `development/performance/BASELINE.md` | 1 |
 | `development/projects/host39/LOGOS.md` | 1 |
 | `development/skills/bootstrap-project` | 1 |
 | `development/skills/brand-kit-workflow` | 1 |
-| `development/skills/build-tickets` | 1 |
+| `development/skills/build-tickets` | 2 |
 | `development/skills/code-quality` | 2 |
 | `development/skills/create-tickets` | 1 |
 | `development/skills/dependency-updates` | 1 |
 | `development/skills/homelab-deploy` | 1 |
 | `development/skills/product-ui` | 1 |
+| `development/skills/read-github` | 2 |
 | `development/skills/review-accessibility` | 1 |
-| `development/skills/review-project` | 1 |
+| `development/skills/review-project` | 2 |
 | `development/skills/run-checks` | 1 |
 | `development/skills/security-check` | 1 |
 | `development/skills/shape-idea` | 1 |
-| `development/skills/ship-change` | 1 |
+| `development/skills/ship-change` | 2 |
 | `development/skills/test-desktop-web` | 1 |
 | `development/skills/test-mobile-screens` | 1 |
 | `shared/MODELS.md` | 1 |
@@ -72,6 +77,7 @@ Paths are relative to this directory.
 - [`skills/dependency-updates/SKILL.md`](skills/dependency-updates/SKILL.md)
 - [`skills/homelab-deploy/SKILL.md`](skills/homelab-deploy/SKILL.md)
 - [`skills/product-ui/SKILL.md`](skills/product-ui/SKILL.md)
+- [`skills/read-github/SKILL.md`](skills/read-github/SKILL.md)
 - [`skills/review-accessibility/SKILL.md`](skills/review-accessibility/SKILL.md)
 - [`skills/review-project/CHECKLIST.md`](skills/review-project/CHECKLIST.md)
 - [`skills/review-project/SKILL.md`](skills/review-project/SKILL.md)

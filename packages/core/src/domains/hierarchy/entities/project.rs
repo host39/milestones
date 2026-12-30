@@ -560,8 +560,8 @@ mod tests {
     #[test]
     fn additions_preserve_ids_and_enforce_the_parent_precondition() -> DomainResult<()> {
         let mut project = Project::new(Record::sample(), "Race", None)?;
-        let task = Uuid::now_v7();
-        let step = Uuid::now_v7();
+        let task = crate::clock::identifier();
+        let step = crate::clock::identifier();
         let first = project.record().edit();
         assert_eq!(project.add_task(first, Some(task), "Run")?, task);
         assert!(project.add_task(first, None, "Stale").is_err());

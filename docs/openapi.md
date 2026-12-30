@@ -13,11 +13,11 @@ Both endpoints are public. The specification includes the RSAuth routes under `/
 
 The API exposes these routes when it was built with the `docs` feature and `ENVIRONMENT=local`. Cargo enables `docs` in local builds by default. The homelab image builds with OIDC support and omits the documentation routes. The Swagger UI uses bundled assets and restricts scripts and requests to the API origin.
 
-## Core Planning Routes
+## Device Planning Routes
 
-Under `/api/v1`, an RSAuth bearer session scopes requests to the account. Nested routes also check the project and immediate parent. Responses use `Cache-Control: private, no-store`.
+The unlocked device engine handles planning paths under `/api/v1`. Its nested routes check the project and immediate parent. The OpenAPI document lists the server endpoints for authentication and encrypted synchronization.
 
-Filters accept up to 2,048 characters, 32 terms and 16 alternatives per term, with at most 64 values across the entire filter. The API queues planning reads above three per account or ten overall. List and saved-view queries have a 25-second budget. Aggregates retain their five-second budget.
+Filters accept up to 2,048 characters, 32 terms and 16 alternatives per term, with at most 64 values across the entire filter.
 
 - `/goals` and `/projects` provide CRUD. Use `/goals/{goalId}/project-counts` for the three project status counts and `/projects/{projectId}/progress` or `/projects/{projectId}/weighted-progress` for project progress. `GET /planning/progress` lists the task counts and overdue open tasks of every active project in pages.
 - `GET /goals` accepts `filter=goal:"Launch Plan"` for exact, case-sensitive titles.
@@ -25,7 +25,7 @@ Filters accept up to 2,048 characters, 32 terms and 16 alternatives per term, wi
 - `/projects/{projectId}/tasks` provides task CRUD. A task's `/subtasks` collection provides leaf subtask CRUD. Its `/progress` endpoint counts immediate children.
 - `/labels` provides shared and project-scoped label CRUD. Projects list both scopes at `/available-labels`. Tasks and subtasks list, add and remove labels at `/label-assignments`.
 - `/dependencies` provides CRUD for directed edges between projects, tasks and subtasks. Both endpoints must be live and owned by the same caller.
-- Goals, tasks and subtasks list and upload files at `/attachments` under the parent route, for example `/goals/{goalId}/attachments`. Goal files carry `goalId` and null project, task and subtask IDs. Task and subtask files carry a null `goalId`. Use `multipart/form-data` with one named `file` field. At `/attachments/{attachmentId}`, `GET` downloads the original bytes as `application/octet-stream`, `PATCH` renames the file and `DELETE` removes it. Attachment routes return `503` when [storage is disabled](./env.md#attachment-storage).
+- Goal, task and subtask attachment paths let a device list, rename or remove attachments. The device uploads and downloads encrypted bytes using the [server file routes](#encrypted-attachment-transfers).
 
 For list filters, spaces join clauses with AND, commas join values within a field with OR, and a leading minus negates the entire clause. Quote names containing spaces or commas. Omit the expression or leave it blank to apply only the other list parameters. Unsupported and malformed expressions return `400`. The filtered total is independent of page size and offset.
 
@@ -46,8 +46,8 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 - `PATCH .../members/{accountId}` changes a role and `DELETE` removes a person. Members can only delete their own membership.
 - `GET /api/v1/invitations` lists pending invitations, oldest first. An account can receive up to 32 at a time (`422`, `TOO_MANY_INVITATIONS`).
 - Encrypted devices read `GET /api/v1/sealed/invitations` separately from `GET /api/v1/sealed/spaces`. Each invitation can include a separately encrypted title of at most 960 base64url bytes. A missing or unreadable title uses a generic label and the invitation can still be declined. Direct encrypted invitations have the same limit of 20 in 10 minutes as account lookups. The server withholds planning records until acceptance.
-- For a sealed file upload, a plaintext file upload during decryption, a membership change, an invitation reply or a shared space deletion, send `?accountHistory=<uuid>` with the private history read by the caller from `GET /api/v1/sealed/spaces`. Omit it only when uploading private files before enabling encryption. A restore changes every private history. On HTTP 409 with `SEALED_HISTORY_CHANGED`, reload and review the restored records before retrying.
-- Each change sent to `POST /api/v1/sealed/changes` or `POST /api/v1/sealed/restore` includes the `history` read with that space. Turning encryption off requires the private space’s `history` and `seq`. To create or move a shared space, send the private space’s `accountHistory` with the target. A successful `PUT /api/v1/sealed/spaces/{spaceId}` returns HTTP 200 with the shared space’s `data.history` for its first edit. On HTTP 409 with `SEALED_HISTORY_CHANGED`, reload and review the restored records before editing again.
+- For a file upload, membership change, invitation reply or shared space deletion, send `?accountHistory=<uuid>` using the caller’s private history from `GET /api/v1/sealed/spaces`.
+- Each change sent to `POST /api/v1/sealed/changes` or `POST /api/v1/sealed/restore` includes the history of the affected space. To create or move a shared space, include the private space’s `accountHistory`. A successful `PUT /api/v1/sealed/spaces/{spaceId}` returns the shared space’s `data.history`. On `409 SEALED_HISTORY_CHANGED`, reload and review the restored records before editing again.
 - `GET /api/v1/shared` lists the goals and projects shared with the account, with the owner and the role.
 - Without access, every route answers `404`, as if the goal or project did not exist.
 
@@ -65,7 +65,7 @@ Filters find the people on a task with `assignee:<username>`, `assignee:@me`, `h
 
 ### Notifications
 
-The server tells an account when someone else assigns it to a task, mentions it in a comment or description, or comments on a task assigned to it. A mention is `@` followed by the username. A person only hears about projects they can open and never about their own work. An invitation is not a notification and stays at `/invitations` until it is answered.
+The device shows an account when someone else assigns it to a task, mentions it in a comment or description, or comments on a task assigned to it. A mention is `@` followed by the username. A person only hears about projects they can open and never about their own work. An invitation is not a notification and stays at `/invitations` until it is answered.
 
 - `GET /api/v1/notifications` lists them, newest first. Add `unread=true` for the unread ones. Those of deleted tasks and of projects the account can no longer open are left out.
 - `PATCH /api/v1/notifications/{notificationId}` marks one read or unread, and `POST /api/v1/notifications/read` marks all of them read.
@@ -87,29 +87,21 @@ Home, planning selections and progress include the projects shared with the acco
 
 ## Requests from multiple devices
 
-The server runs one request per signed-in account for each of these operations. A second request of the same kind waits for the first to finish, including when it comes from another device. Further requests return `429`.
+A second request of the same kind for an account waits when the server has capacity. Further requests can return `429`.
 
 | Operation | Shared capacity |
 | --- | --- |
-| Preview, merge or replace a backup, with or without a password | One archive |
-| Read an entire account, turn encryption on or off, or restore sealed records | Two accounts |
-| Append an attachment chunk | Four chunks |
-| Download a backup with a password | One password operation, shared with encrypted imports |
+| Apply a staged sealed restore or large edit | Two accounts |
+| Run a planning job for an account that permits server access | One hosted job |
 | Send an assistant prompt | Eight prompts |
 
-Each of the first three groups stages uploads from up to 16 accounts at a time. Transfers use private temporary files. Processing starts once the complete body has arrived. A slow download releases the password slot as soon as the key is ready.
+The restore route stages up to 16 accounts in private temporary files. The server processes the request after the complete body arrives and rechecks write access before saving. Backup archives are created and read by the device.
 
-## Attachment Uploads and Previews
+## Encrypted attachment transfers
 
-For a single request, post one multipart `file` to the parent's attachment collection. To send a larger file in chunks, use that same route and field for each request.
+Upload the RSAuth-sealed bytes to `POST /api/v1/sealed/spaces/{spaceId}/files` as `application/octet-stream` with the caller’s `accountHistory`. A successful upload returns a file ID. A sealed attachment record must reference that ID before the pending file becomes a live attachment.
 
-1. Send up to 4 MiB of file data per request. Set `Upload-Length` to the total file size in bytes and `Upload-Offset` to `0` for the first chunk. Keep the parent, filename, media type and total length unchanged throughout the upload.
-2. On `204`, include the returned `Upload-Id` and `Upload-Offset` in the next request. Send one chunk at a time. An offset or metadata conflict returns `409`. A chunk that takes over 60 seconds to receive returns `408` and can be retried at the last acknowledged offset.
-3. The final chunk returns `201` with the attachment, `Location` and `ETag`. Only completed files appear in listings. An unfinished upload reserves its announced size against the owner’s quota. The configured file size limit applies to the whole upload.
-
-Each uploader can have two pending uploads across all file routes, with 16 across the server. Only the uploader can resume one, even when several editors work on the same project. Restart an incomplete upload after a server restart or 30 minutes of inactivity. A busy server can return `429`.
-
-Use `GET` on an attachment with `?thumbnail=true` to preview a JPEG or PNG. The API returns a PNG up to 320 pixels on its longest side. Unsupported images and files that exceed decoding limits return `415`. Download the original by omitting the query parameter.
+Read the encrypted bytes from `GET /api/v1/sealed/files/{fileId}`. Access follows the record that references the file. The device decrypts it and handles its name and preview. The server returns `503` when [storage is disabled](./env.md#attachment-storage).
 
 ## Encrypted record pages
 

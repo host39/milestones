@@ -2,26 +2,36 @@
 
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
-    ObservedAccount, Sealed, SealedChange, SealedFile, SealedRecord, SealedRepository, Space,
-    SpaceInvitation, SpaceMember, SpaceScope, history_changed,
+    BackupAudit, BackupReplacement, BackupTransfer, ObservedAccount, Sealed, SealedChange,
+    SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceScope,
+    backup_conflict, history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
+use milestones_core::domains::taskies::TaskiesFeed;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
+use rsauth::{AuthError, GroupId, Refusal, RsAuth, Sealer, admit};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::attachments::{exceeded, release};
+use crate::repositories::attachments::{exceeded, lock_file, release};
+use crate::repositories::audit;
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::record::reserved;
-use crate::repositories::sharing::reserve_invitation;
+use crate::repositories::sealed::invitations::{invitation_place, reserve_invitation};
 
-mod convert;
+mod access;
+pub use access::{KeyWriteGuard, KeyWrites};
+mod cleanup;
+mod invitations;
 #[cfg(test)]
 #[path = "../../tests/sealed/pages.rs"]
 mod pages;
+mod publish;
 mod quota;
+mod replacement;
+mod sharing;
 
-pub use convert::{Conversion, PgConversionRepository, SealedInput, Tables};
+pub use cleanup::PgVaultCleanup;
+pub use invitations::INVITATION_HANDLE_FIELD;
 
 pub(super) const IS_ENCRYPTED: &str =
     "SELECT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)";
@@ -68,6 +78,22 @@ WHERE used <= $4 ORDER BY seq";
 
 const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER BY id FOR UPDATE";
 
+const PARENT_SPACES: &str =
+    "SELECT child.id, goal.id FROM sealed_spaces child JOIN sealed_spaces goal
+       ON goal.owner_id = child.owner_id AND goal.record_id = child.goal_id AND goal.kind = 'goal'
+     WHERE child.id = ANY($1) ORDER BY child.id";
+
+fn refused(refusal: Refusal) -> DomainError {
+    DomainError::business_rule(refusal.to_string(), refusal.code())
+}
+
+fn group_check_failed(error: AuthError) -> DomainError {
+    match error {
+        AuthError::SharingConflict => refused(Refusal::OtherKey),
+        error => DomainError::internal("database.sealed.groups.failed", error),
+    }
+}
+
 macro_rules! changes {
     () => {
         "unnest($1::uuid[], $2::text[], $3::uuid[], $4::bigint[], $5::text[], $6::text[],
@@ -87,7 +113,7 @@ const UNKNOWN_FILE: &str = concat!(
     "SELECT EXISTS (SELECT FROM ",
     changes!(),
     " JOIN sealed_spaces s ON s.id = c.space_id
-     LEFT JOIN sealed_files f ON f.id = c.file_id AND f.owner_id = s.owner_id AND NOT f.plain
+     LEFT JOIN sealed_files f ON f.id = c.file_id AND f.owner_id = s.owner_id
      WHERE c.file_id IS NOT NULL AND f.id IS NULL)"
 );
 
@@ -101,8 +127,17 @@ const WRITE: &str = concat!(
     " JOIN sealed_spaces s ON s.id = c.space_id
      ON CONFLICT (space_id, kind, id) DO UPDATE SET version = excluded.version, seq = excluded.seq,
        file_id = excluded.file_id, kid = excluded.kid, sealed = excluded.sealed,
-       removed = excluded.removed"
+       removed = excluded.removed, feed_position = excluded.feed_position"
 );
+
+const DISPLACED_FILES: &str =
+    "SELECT DISTINCT r.file_id FROM unnest($1::uuid[], $2::text[], $3::uuid[], $4::uuid[])
+         AS c(space_id, kind, id, file_id)
+     JOIN sealed_records r ON (r.space_id,r.kind,r.id)=(c.space_id,c.kind,c.id)
+     WHERE c.kind='attachment' AND r.file_id IS NOT NULL AND r.file_id IS DISTINCT FROM c.file_id";
+
+const RETIRE_DISPLACED: &str = "DELETE FROM sealed_files f WHERE f.id=ANY($1)
+     AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id=f.id)";
 
 const ADVANCE: &str = "UPDATE sealed_spaces s SET seq = c.seq
      FROM (SELECT space_id, max(seq) AS seq FROM sealed_records WHERE space_id = ANY($1)
@@ -148,7 +183,7 @@ const SET_ROLE: &str =
 
 const REMOVE: &str = "DELETE FROM sealed_members WHERE space_id = $1 AND account_id = $2";
 
-const ACCEPT: &str = "UPDATE sealed_members m SET accepted_at = now(), title_kid = NULL, sealed_title = NULL FROM sealed_spaces s
+const ACCEPT: &str = "UPDATE sealed_members m SET accepted_at = now(), invited_as = NULL, title_kid = NULL, sealed_title = NULL FROM sealed_spaces s
      WHERE m.space_id = $1 AND m.account_id = $2 AND m.accepted_at IS NULL AND s.id = m.space_id
      RETURNING s.owner_id";
 
@@ -158,25 +193,36 @@ const DECLINE: &str = "DELETE FROM sealed_members m USING sealed_spaces s
 
 const STORED: &str = "SELECT (COALESCE(SUM(byte_size), 0) +
         COALESCE((SELECT SUM(byte_size) FROM attachment_uploads
-            WHERE owner_id=$1 AND purpose=CASE WHEN $2 THEN 'plain' ELSE 'sealed' END), 0))::bigint
-     FROM sealed_files WHERE owner_id = $1 AND plain = $2";
+            WHERE owner_id=$1), 0))::bigint
+     FROM sealed_files WHERE owner_id = $1";
 
-const ADD_FILE: &str =
-    "INSERT INTO sealed_files (id, owner_id, byte_size, plain) VALUES ($1, $2, $3, $4)";
+const ADD_FILE: &str = "INSERT INTO sealed_files (id, owner_id, byte_size) VALUES ($1, $2, $3)";
 
 const FILE: &str = "SELECT f.owner_id, f.byte_size FROM sealed_files f WHERE f.id = $2 AND EXISTS (
        SELECT FROM sealed_records r JOIN sealed_access a ON a.space_id = r.space_id
        WHERE r.file_id = f.id AND a.account_id = $1)";
 
-const RETIRE_FILES: &str = "WITH unused AS (
-       DELETE FROM sealed_files f WHERE f.created_at < now() - interval '1 day'
-         AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id = f.id)
-       RETURNING f.id, f.owner_id)
-     INSERT INTO retired_attachments (file_id, owner_id) SELECT id, owner_id FROM unused";
+const BACKUP_COLLISIONS: &str = "SELECT id FROM record_reservations
+    WHERE owner_id <> $1 AND id = ANY($2) ORDER BY id";
+
+const LOCK_BACKUP_IDENTITIES: &str = "SELECT id FROM record_reservations
+    WHERE (owner_id <> $1 AND id = ANY($2)) OR id = ANY($3) ORDER BY id FOR SHARE";
+
+const RETIRE_FILES: &str =
+    "DELETE FROM sealed_files f WHERE f.created_at < now() - interval '1 day'
+    AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id = f.id)";
 
 fn failed(error: sqlx::Error) -> DomainError {
-    if reserved(&error) {
-        return id_reserved();
+    if let Some(db) = error.as_database_error() {
+        if db.constraint() == Some("record_reservations_id") {
+            return id_reserved();
+        }
+        if db
+            .code()
+            .is_some_and(|code| matches!(code.as_ref(), "40P01" | "40001"))
+        {
+            return milestones_core::domains::sealed::conflict();
+        }
     }
     DomainError::internal("database.sealed.failed", error)
 }
@@ -323,7 +369,7 @@ macro_rules! bind {
     };
 }
 
-/// The caller holds the lock of every space. Reports whether it wrote anything.
+/// The caller holds the owner locks and the lock of every space. Reports whether it wrote anything.
 async fn write(
     tx: &mut Transaction<'_, Postgres>,
     columns: &Columns<'_>,
@@ -349,10 +395,31 @@ async fn write(
     if let Some(limit) = limit {
         quota::changes(tx, columns, limit).await?;
     }
+    let displaced = if columns.kinds.contains(&"attachment") {
+        sqlx::query_scalar::<_, Uuid>(DISPLACED_FILES)
+            .bind(&columns.spaces)
+            .bind(&columns.kinds)
+            .bind(&columns.ids)
+            .bind(&columns.files)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(failed)?
+    } else {
+        Vec::new()
+    };
     bind!(sqlx::query(WRITE), columns)
         .execute(&mut **tx)
         .await
         .map_err(failed)?;
+    if !displaced.is_empty() {
+        // Files uploaded for another request remain staged, and moving or sharing an
+        // attachment can leave a live reference in another space.
+        sqlx::query(RETIRE_DISPLACED)
+            .bind(&displaced)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+    }
     for statement in [ADVANCE, NOTIFY] {
         sqlx::query(statement)
             .bind(&columns.spaces)
@@ -372,20 +439,161 @@ async fn notify(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> DomainResult
     Ok(())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PgSealedRepository {
     pool: PgPool,
+    auth: RsAuth,
+    sealer: Sealer,
     owner_max_bytes: Option<u64>,
     sealed_max_bytes: u64,
 }
 
 impl PgSealedRepository {
-    pub fn new(pool: PgPool, owner_max_bytes: Option<u64>, sealed_max_bytes: u64) -> Self {
+    pub fn new(
+        pool: PgPool,
+        auth: RsAuth,
+        sealer: Sealer,
+        owner_max_bytes: Option<u64>,
+        sealed_max_bytes: u64,
+    ) -> Self {
         Self {
             pool,
+            auth,
+            sealer,
             owner_max_bytes,
             sealed_max_bytes,
         }
+    }
+
+    async fn check_group_keys(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account: Uuid,
+        groups: &[GroupId],
+        parents: &[(Uuid, Uuid)],
+        changes: &[SealedChange],
+    ) -> DomainResult<()> {
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let mut all = groups.to_vec();
+        all.extend(parents.iter().map(|(_, parent)| GroupId::from(*parent)));
+        let mut sharing = self.auth.sharing_on(tx);
+        sharing.lock(&all).await.map_err(group_check_failed)?;
+        let places = sharing
+            .memberships(account.into(), groups)
+            .await
+            .map_err(group_check_failed)?;
+        for group in groups {
+            let place = places
+                .iter()
+                .find(|place| place.group == *group)
+                .ok_or_else(|| refused(Refusal::OtherKey))?;
+            if let Some(parent) = place.through
+                && !parents.contains(&(group.as_uuid(), parent.as_uuid()))
+            {
+                return Err(refused(Refusal::OtherKey));
+            }
+            let status = place.status();
+            for change in changes
+                .iter()
+                .filter(|change| change.space == group.as_uuid())
+            {
+                admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The hosted engine loads every space the account owns, including removed records.
+    /// Count envelopes in PostgreSQL so the ciphertext never has to leave the database.
+    pub async fn snapshot_exceeds(&self, owner: Uuid, limit: usize) -> DomainResult<bool> {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(octet_length(r.kid) + octet_length(r.sealed)), 0) > $2::bigint
+             FROM sealed_records r JOIN sealed_spaces s ON s.id = r.space_id
+             WHERE s.owner_id = $1",
+        )
+        .bind(owner)
+        .bind(i64::try_from(limit).map_err(invalid)?)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub async fn taskies_positions(&self, owner: Uuid) -> DomainResult<TaskiesFeed> {
+        // Read the space histories and the public feed positions in one database snapshot.
+        let rows =
+            sqlx::query_as::<_, (Uuid, Uuid, i64, Option<String>, Option<Uuid>, Option<i64>)>(
+                "SELECT s.id, s.history, s.seq, r.kind, r.id, r.feed_position
+             FROM sealed_spaces s LEFT JOIN sealed_records r ON s.id=r.space_id
+                 AND r.kind IN ('project','work','label','label_assignment') AND NOT r.removed
+             WHERE s.owner_id=$1 LIMIT 100001",
+            )
+            .bind(owner)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        if rows.len() > 100_000 {
+            return Err(DomainError::business_rule(
+                "This account exceeds the server’s linked work limit.",
+                "TASKIES_PULL_UNAVAILABLE",
+            ));
+        }
+        let mut feed = TaskiesFeed::default();
+        for (space, history, seq, kind, id, position) in rows {
+            feed.spaces.insert(space, (history, seq));
+            if let (Some(kind), Some(id), Some(position)) = (kind, id, position) {
+                feed.records.push((kind, id, position));
+            }
+        }
+        Ok(feed)
+    }
+
+    pub async fn due_accounts(&self) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT owner_id FROM sealed_accounts
+             WHERE next_upkeep_at <= now() ORDER BY next_upkeep_at, owner_id LIMIT 6",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub async fn schedule_next(&self, account: Uuid, succeeded: bool) -> DomainResult<()> {
+        sqlx::query("UPDATE sealed_accounts SET next_upkeep_at = now() +
+                    CASE WHEN $2 THEN interval '1 day' ELSE interval '15 minutes' END WHERE owner_id=$1")
+            .bind(account).bind(succeeded).execute(&self.pool).await.map_err(failed)?;
+        Ok(())
+    }
+
+    /// The vault FK makes account initialization atomic with concurrent vault deletion.
+    pub async fn initialize_account(&self, owner: Uuid) -> DomainResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let result = sqlx::query(
+            "INSERT INTO sealed_accounts (owner_id) VALUES ($1) ON CONFLICT DO NOTHING",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await;
+        if let Err(error) = result {
+            if error
+                .as_database_error()
+                .is_some_and(|db| db.is_foreign_key_violation())
+            {
+                return Ok(false);
+            }
+            return Err(failed(error));
+        }
+        sqlx::query(
+            "INSERT INTO sealed_spaces (id, owner_id, kind) VALUES ($1, $1, 'account')
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
     }
 
     /// Compare the device's history inside the write transaction, after body receipt.
@@ -395,17 +603,33 @@ impl PgSealedRepository {
         caller: ObservedAccount,
         space: Uuid,
     ) -> DomainResult<Transaction<'static, Postgres>> {
-        let mut tx = self.pool.begin_write(caller.id).await?;
+        let mut tx = self.begin_membership_write(caller.id).await?;
+        Self::lock_observed(&mut tx, caller, space).await?;
+        Ok(tx)
+    }
+
+    pub async fn begin_membership_write(
+        &self,
+        account: Uuid,
+    ) -> DomainResult<Transaction<'static, Postgres>> {
+        self.pool.begin_write(account).await
+    }
+
+    async fn lock_observed(
+        tx: &mut Transaction<'_, Postgres>,
+        caller: ObservedAccount,
+        space: Uuid,
+    ) -> DomainResult<()> {
         let current: Vec<(Uuid, Uuid)> = sqlx::query_as(SHARING_HISTORIES)
             .bind(caller.id)
             .bind(space)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await
             .map_err(failed)?;
         if !current.contains(&(caller.id, caller.history)) {
             return Err(history_changed());
         }
-        Ok(tx)
+        Ok(())
     }
 
     /// Runs one statement on a space and moves its owner's cursor when it changed something.
@@ -441,24 +665,61 @@ impl PgSealedRepository {
         account: ObservedAccount,
         space: Uuid,
     ) -> DomainResult<bool> {
-        let mut tx = self.begin_observed(account, space).await?;
+        let mut tx = self.begin_membership_write(account.id).await?;
+        let answered = Self::answer_on(&mut tx, statement, account, space).await?;
+        if answered {
+            tx.commit().await.map_err(failed)?;
+        }
+        Ok(answered)
+    }
+
+    async fn answer_on(
+        tx: &mut Transaction<'_, Postgres>,
+        statement: &'static str,
+        account: ObservedAccount,
+        space: Uuid,
+    ) -> DomainResult<bool> {
+        Self::lock_observed(tx, account, space).await?;
         let owner = sqlx::query_scalar::<_, Uuid>(statement)
             .bind(space)
             .bind(account.id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(failed)?;
         let Some(owner) = owner else {
             return Ok(false);
         };
-        notify(&mut tx, owner).await?;
-        tx.commit().await.map_err(failed)?;
+        notify(tx, owner).await?;
         Ok(true)
     }
 }
 
 #[async_trait]
 impl SealedRepository for PgSealedRepository {
+    async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement> {
+        replacement::position(&self.pool, account).await
+    }
+
+    async fn replace_backup(
+        &self,
+        account: Uuid,
+        replacement: &BackupReplacement,
+        changes: &[SealedChange],
+        audit: BackupAudit,
+    ) -> DomainResult<()> {
+        self.replace_snapshot(account, replacement, changes, audit)
+            .await
+    }
+
+    async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(BACKUP_COLLISIONS)
+            .bind(account)
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
     async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>> {
         sqlx::query_scalar(VISIBLE_NAMES)
             .bind(caller)
@@ -468,7 +729,7 @@ impl SealedRepository for PgSealedRepository {
             .map_err(failed)
     }
 
-    async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {
+    async fn is_initialized(&self, account: Uuid) -> DomainResult<bool> {
         sqlx::query_scalar(IS_ENCRYPTED)
             .bind(account)
             .fetch_one(&self.pool)
@@ -488,7 +749,7 @@ impl SealedRepository for PgSealedRepository {
     }
 
     async fn members(&self, spaces: &[Uuid]) -> DomainResult<Vec<SpaceMember>> {
-        sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>, bool)>(MEMBERS)
+        sqlx::query_as::<_, (Uuid, Uuid, String, Option<Vec<u8>>, bool)>(MEMBERS)
             .bind(spaces)
             .fetch_all(&self.pool)
             .await
@@ -499,7 +760,16 @@ impl SealedRepository for PgSealedRepository {
                     space,
                     account,
                     role: role.parse().map_err(|role: String| invalid(role))?,
-                    invited_as,
+                    invited_as: invited_as
+                        .map(|sealed| {
+                            let clear = self
+                                .sealer
+                                .open(&invitation_place(space, account), &sealed)
+                                .map_err(invalid)?;
+                            String::from_utf8(clear)
+                                .map_err(|_| invalid("Invalid invitation handle"))
+                        })
+                        .transpose()?,
                     inherited,
                 })
             })
@@ -551,15 +821,51 @@ impl SealedRepository for PgSealedRepository {
         account: Uuid,
         spaces: &[Space],
         changes: &[SealedChange],
+        transfer: Option<&BackupTransfer>,
+        archive: Option<BackupAudit>,
     ) -> DomainResult<bool> {
         let columns: Columns<'_> = changes.iter().collect();
-        let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
+        let mut ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
+        let shared: Vec<_> = spaces
+            .iter()
+            .filter(|space| space.scope != SpaceScope::Account)
+            .map(|space| space.id)
+            .collect();
         let mut tx = self.pool.begin_session_write().await?;
+        let parents: Vec<(Uuid, Uuid)> = if shared.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(PARENT_SPACES)
+                .bind(&shared)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?
+        };
+        let groups: Vec<GroupId> = shared.iter().copied().map(GroupId::from).collect();
+        self.check_group_keys(&mut tx, account, &groups, &parents, changes)
+            .await?;
+        ids.extend(parents.iter().map(|(_, parent)| *parent));
+        let owners: Vec<Uuid> = spaces.iter().map(|space| space.owner).collect();
+        sqlx::query("SELECT owner_id FROM sealed_accounts WHERE owner_id=ANY($1) ORDER BY owner_id FOR UPDATE")
+            .bind(&owners)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
         sqlx::query(LOCK_SPACES)
             .bind(&ids)
             .execute(&mut *tx)
             .await
             .map_err(failed)?;
+        if !shared.is_empty() {
+            let current_parents: Vec<(Uuid, Uuid)> = sqlx::query_as(PARENT_SPACES)
+                .bind(&shared)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            if current_parents != parents {
+                return Ok(false);
+            }
+        }
         // The checks ran before the lock. Repeat them on what is true now.
         let current = sqlx::query_as::<_, SpaceRow>(SPACES)
             .bind(account)
@@ -581,12 +887,33 @@ impl SealedRepository for PgSealedRepository {
                 && changes.iter().any(|change| {
                     change.space == space.id && change.kind.requires_position(change.removed)
                 });
-            if now.role != space.role || (check_position && now.seq != space.seq) {
+            if now.owner != space.owner
+                || now.scope != space.scope
+                || now.role != space.role
+                || (check_position && now.seq != space.seq)
+            {
                 return Ok(false);
+            }
+        }
+        if let Some(transfer) = transfer {
+            // Hold the foreign reservations through commit. Any destination claimed by
+            // another transaction after this check is stopped by the unique reservation.
+            let reserved: Vec<Uuid> = sqlx::query_scalar(LOCK_BACKUP_IDENTITIES)
+                .bind(account)
+                .bind(&transfer.sources)
+                .bind(&transfer.destinations)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            if reserved != transfer.sources {
+                return Err(backup_conflict());
             }
         }
         if !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await? {
             return Ok(false);
+        }
+        if let Some(archive) = archive {
+            audit::restore(&mut *tx, &self.sealer, account, archive, "succeeded").await?;
         }
         tx.commit().await.map_err(failed)?;
         Ok(true)
@@ -645,11 +972,15 @@ impl SealedRepository for PgSealedRepository {
     ) -> DomainResult<bool> {
         let mut tx = self.begin_observed(owner, space.id).await?;
         reserve_invitation(&mut tx, member.account).await?;
+        let handle = self.sealer.seal(
+            &invitation_place(space.id, member.account),
+            member.invited_as.as_bytes(),
+        );
         let changed = sqlx::query(INVITE)
             .bind(space.id)
             .bind(member.account)
             .bind(member.role.as_str())
-            .bind(&member.invited_as)
+            .bind(handle)
             .bind(title.map(|title| &title.kid))
             .bind(title.map(|title| &title.data))
             .bind(space.owner)
@@ -696,50 +1027,32 @@ impl SealedRepository for PgSealedRepository {
 
     async fn add_file(
         &self,
-        caller: Option<ObservedAccount>,
+        caller: ObservedAccount,
         space: Uuid,
         id: Uuid,
         file: SealedFile,
-        plain: bool,
     ) -> DomainResult<()> {
-        let mut tx = if let Some(caller) = caller {
-            let mut tx = self.begin_observed(caller, space).await?;
-            let allowed: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM sealed_access
-                 WHERE account_id=$1 AND space_id=$2 AND owner_id=$3 AND role IN ('editor','owner'))",
-            )
-            .bind(caller.id)
-            .bind(space)
-            .bind(file.owner)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
-            if !allowed {
-                return Err(DomainError::forbidden(
-                    "You can no longer upload to this space.",
-                ));
-            }
-            tx
-        } else {
-            // The first conversion stages private files before the space exists.
-            let mut tx = self.pool.begin_write(file.owner).await?;
-            if plain
-                || space != file.owner
-                || sqlx::query_scalar::<_, bool>(IS_ENCRYPTED)
-                    .bind(file.owner)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(failed)?
-            {
-                return Err(history_changed());
-            }
-            tx
-        };
+        let mut tx = self.begin_observed(caller, space).await?;
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM sealed_access
+             WHERE account_id=$1 AND space_id=$2 AND owner_id=$3 AND role IN ('editor','owner'))",
+        )
+        .bind(caller.id)
+        .bind(space)
+        .bind(file.owner)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if !allowed {
+            return Err(DomainError::forbidden(
+                "You can no longer upload to this space.",
+            ));
+        }
+        lock_file(&mut tx, id).await?;
         release(&mut tx, file.owner, id).await?;
         if let Some(limit) = self.owner_max_bytes {
             let stored: i64 = sqlx::query_scalar(STORED)
                 .bind(file.owner)
-                .bind(plain)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(failed)?;
@@ -751,7 +1064,6 @@ impl SealedRepository for PgSealedRepository {
             .bind(id)
             .bind(file.owner)
             .bind(file.size)
-            .bind(plain)
             .execute(&mut *tx)
             .await
             .map_err(failed)?;

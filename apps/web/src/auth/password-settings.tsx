@@ -1,7 +1,7 @@
 import { newPasswordSchema } from "@rsauth/contracts";
 import { ApiError } from "@web/api/errors";
 import { AuthError } from "@web/auth/api";
-import { changePassword, type PasswordTransport } from "@web/auth/password";
+import { browserPassword, changePassword, type PasswordTransport } from "@web/auth/password";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, useState } from "react";
 
@@ -48,20 +48,23 @@ export function PasswordSettings({
     const form = event.currentTarget;
     const values = new FormData(form);
     const current = String(values.get("current") ?? "");
-    const chosen = newPasswordSchema.safeParse(values.get("password"));
-    if (!chosen.success) {
-      setError(chosen.error.issues[0]?.message ?? "Enter a new password.");
-      return;
-    }
-    if (chosen.data !== values.get("confirm")) {
+    const password = String(values.get("password") ?? "");
+    if (password !== values.get("confirm")) {
       setError("The new passwords don’t match.");
       return;
     }
-    form.reset();
     setError("");
     setBusy(true);
     try {
-      await changePassword(owner, username, current, chosen.data, transport);
+      const selected = transport ?? browserPassword(owner);
+      const minLength = await selected.passwordMinLength();
+      const chosen = newPasswordSchema(minLength).safeParse(password);
+      if (!chosen.success) {
+        setError(chosen.error.issues[0]?.message ?? "Enter a new password.");
+        return;
+      }
+      form.reset();
+      await changePassword(owner, username, current, chosen.data, selected);
       setChanged(true);
     } catch (failure) {
       setError(explainFailure?.(failure) ?? explain(failure));

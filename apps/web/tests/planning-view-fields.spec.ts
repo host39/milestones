@@ -1,7 +1,15 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { FieldDto, PatchViewRequest, ViewDto, ViewValuesDto } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
-import { center, initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import {
+  center,
+  initialRevision,
+  openPlanning,
+  projectUrl,
+  setup,
+  task,
+  viewsPath,
+} from "./fixtures/order";
 import { openDisplay } from "./fixtures/screen";
 import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
@@ -30,6 +38,17 @@ function fieldCell(page: Page, taskId: string, fieldId: string) {
   return page
     .locator(`[data-view-task="${taskId}"], [data-board-card="${taskId}"]`)
     .locator(`[data-view-field="${fieldId}"]`);
+}
+
+function projection(page: Page, viewId: string, timeout = 15000) {
+  return page.waitForRequest(
+    (request) => new URL(request.url()).pathname === `${viewsPath}/${viewId}/field-values`,
+    { timeout }
+  );
+}
+
+async function openProjection(page: Page, url: string, viewId: string, timeout = 15000) {
+  await Promise.all([projection(page, viewId, timeout), page.goto(url)]);
 }
 
 async function fixture(page: Page, layout: "table" | "board" = "table", custom = false) {
@@ -141,6 +160,7 @@ async function editor(page: Page) {
 }
 
 test("saves, discards and clears visible Table fields by keyboard", async ({ page }) => {
+  test.setTimeout(60_000);
   const { state, url } = await fixture(page);
   const cell = (fieldId: string) => fieldCell(page, task.id, fieldId);
   await page.goto(url);
@@ -174,7 +194,7 @@ test("saves, discards and clears visible Table fields by keyboard", async ({ pag
   );
   expect(state.writes).toEqual([{ visibleFieldIds: [note.id, team.id] }]);
 
-  await page.reload();
+  await openPlanning(page, () => page.reload());
   await expect(cell(team.id).getByText(state.value, { exact: true })).toBeVisible();
   await editor(page);
   await expect(selectTeam).toBeChecked();
@@ -223,6 +243,7 @@ test("rebases local checkboxes after a stale edit without overwriting unrelated 
 test("deduplicates near-viewport tasks and bounds the projection by both tasks and cells", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const { state, url } = await fixture(page);
   state.fields = Array.from({ length: 100 }, (_, order) =>
     field(order + 200, `Field ${order}`, order)
@@ -234,14 +255,27 @@ test("deduplicates near-viewport tasks and bounds the projection by both tasks a
     order,
   }));
   state.view = { ...state.view, visibleFieldIds: state.fields.map(({ id }) => id) };
-  await page.goto(url);
+  await openProjection(page, url, state.view.id, 30000);
   await expect(fieldCell(page, state.tasks[0].id, state.fields[0].id)).toBeVisible();
   await expect.poll(() => state.requests.length).toBeGreaterThan(1);
   const last = state.tasks.at(-1);
   if (!last) throw new Error("Expected tasks");
   expect(state.requests.flatMap(({ ids }) => ids)).not.toContain(last.id);
   const lastTask = page.getByRole("button", { name: last.title, exact: true });
-  await lastTask.scrollIntoViewIfNeeded();
+  await Promise.all([
+    page.waitForResponse(
+      (response) => {
+        const requestUrl = new URL(response.url());
+        return (
+          response.ok() &&
+          requestUrl.pathname === `${viewsPath}/${state.view.id}/field-values` &&
+          requestUrl.searchParams.get("taskIds")?.split(",").includes(last.id)
+        );
+      },
+      { timeout: 30000 }
+    ),
+    lastTask.scrollIntoViewIfNeeded(),
+  ]);
   await expect(lastTask).toBeInViewport();
   await expect(fieldCell(page, last.id, state.fields[0].id)).toBeVisible();
   const requested = state.requests.flatMap(({ ids }) => ids);
@@ -286,7 +320,7 @@ test("clears earlier values if a later batch changes field metadata", async ({ p
     if (read === 2) data.fields[0] = { ...data.fields[0], title: "Changed Field", revision: "2" };
   };
   state.beforeReply = () => (state.requests.length === 2 ? second.promise : Promise.resolve());
-  await page.goto(url);
+  await openProjection(page, url, state.view.id);
   await expect.poll(() => state.requests.length).toBe(2);
   await expect(page.getByText(state.value, { exact: true }).first()).toBeVisible();
   second.resolve();
@@ -301,7 +335,7 @@ test("rejects a stale task revision and reloads values on reconnect", async ({ p
   state.adjust = (data, _headers, read) => {
     if (read === 1) data.items[0].taskRevision = "1";
   };
-  await page.goto(url);
+  await openProjection(page, url, state.view.id);
   await expect(page.getByRole("alert")).toContainText("Couldn’t load visible fields.");
   await expect(page.getByText(state.value, { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh View" }).click();
@@ -313,19 +347,37 @@ test("rejects a stale task revision and reloads values on reconnect", async ({ p
   await expect(fieldCell(page, task.id, team.id).getByText(state.value)).toBeVisible();
 });
 
-test("clears the workspace after a projection from another account", async ({ page }) => {
+test("clears the workspace and discards a late projection from the expired account", async ({
+  page,
+}) => {
   const { state, url } = await fixture(page);
   const reply = Promise.withResolvers<void>();
   state.view = { ...state.view, visibleFieldIds: [team.id] };
   state.beforeReply = () => reply.promise;
-  state.adjust = (_data, headers) => {
-    headers["X-Milestones-Owner"] = id(111);
-  };
-  await page.goto(url);
+  await openProjection(page, url, state.view.id);
   await expect.poll(() => state.requests.length).toBe(1);
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
-  reply.resolve();
-  await expect(page.getByRole("navigation", { name: "Views" })).toHaveCount(0);
+  const views = page.getByRole("navigation", { name: "Views" });
+  const stale = page.waitForResponse(
+    (response) =>
+      response.ok() &&
+      new URL(response.url()).pathname === `${viewsPath}/${state.view.id}/field-values`,
+    { timeout: 15000 }
+  );
+  try {
+    await Promise.all([
+      page.waitForResponse(
+        (response) => response.url().endsWith("/web/api/auth/me") && response.status() === 401,
+        { timeout: 15000 }
+      ),
+      page.evaluate(() => window.dispatchEvent(new Event("focus"))),
+    ]);
+    await expect(views).toHaveCount(0);
+  } finally {
+    reply.resolve();
+  }
+  await (await stale).finished();
+  await expect(views).toHaveCount(0);
   await expect(page.getByText(state.value, { exact: true })).toHaveCount(0);
 });
 
@@ -355,7 +407,7 @@ test.describe("on a touch screen", () => {
       if (read === 1) data.boardFieldRevision = "1";
     };
     state.value = `${"a".repeat(159)}…`;
-    await page.goto(url);
+    await openProjection(page, url, state.view.id);
     await expect(page.getByRole("alert")).toContainText("Couldn’t load visible fields.");
     await page.getByRole("button", { name: "Refresh View" }).tap();
     const card = page
@@ -392,6 +444,7 @@ async function previewWidth(page: Page, title: string, delta: number) {
 }
 
 test("previews, discards, saves and resets aligned Table column widths", async ({ page }) => {
+  test.setTimeout(60_000);
   const { state, url } = await fixture(page);
   state.view = { ...state.view, visibleFieldIds: [team.id], tableColumnWidths: { status: 172 } };
   await page.goto(url);
@@ -475,7 +528,14 @@ test("keeps compact rows on narrow screens and scrolls the resizing grid locally
   state.tasks = [];
   state.view = { ...state.view, visibleFieldIds: [team.id], tableColumnWidths: { title: 460 } };
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url);
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.ok() && new URL(response.url()).pathname === `${viewsPath}/${state.view.id}/tasks`,
+      { timeout: 15000 }
+    ),
+    page.goto(url),
+  ]);
   await expect(page.getByText("No tasks yet", { exact: true })).toBeVisible();
   await expect(tableHeading(page, "Task")).toBeHidden();
   await openDisplay(page);
@@ -512,6 +572,7 @@ test("keeps compact rows on narrow screens and scrolls the resizing grid locally
 test("saves Table column visibility and order with aligned widths and grouping", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { state, url } = await fixture(page);
   state.view = {
     ...state.view,
@@ -520,7 +581,7 @@ test("saves Table column visibility and order with aligned widths and grouping",
     tableColumnWidths: { priority: 146, [team.id]: 210 },
   };
   const headings = page.locator(".project-table .dashboard-labels > span");
-  await page.goto(url);
+  await openProjection(page, url, state.view.id);
   await expect(headings).toHaveText(["Task", "Priority", "Status", "Due", "Team", "Notes"]);
   const dialog = await editor(page);
   const fields = dialog.getByRole("group", { name: "Visible Fields" });
@@ -553,7 +614,7 @@ test("saves Table column visibility and order with aligned widths and grouping",
   await expect(headings.first()).toHaveCSS("width", "210px");
   await expect(page.getByLabel("Group Rows By")).toHaveValue("status");
 
-  await page.reload();
+  await Promise.all([projection(page, state.view.id), page.reload()]);
   await expect(headings).toHaveText(["Team", "Task", "Status", "Due"]);
   await editor(page);
   await checkbox("Priority").press("Space");

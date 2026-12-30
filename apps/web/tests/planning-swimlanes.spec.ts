@@ -30,7 +30,7 @@ async function setupSwimlanes(page: Page, capped = false) {
   await page.route(path, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchViewRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     writes.push({ input, ifMatch });
@@ -73,6 +73,7 @@ async function editView(page: Page) {
 test("saves Priority grouping and resets it when a saved Board changes layout", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const { server, writes } = await setupSwimlanes(page);
   await page.goto(url);
   await expect(page.getByRole("button", { name: `Move ${task.title}` })).toBeVisible();

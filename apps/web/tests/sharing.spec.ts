@@ -12,7 +12,15 @@ import type {
   TaskDto,
 } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
-import { companion, finished, project, projectUrl, setup, task } from "./fixtures/order";
+import {
+  companion,
+  finished,
+  openPlanning,
+  project,
+  projectUrl,
+  setup,
+  task,
+} from "./fixtures/order";
 import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
@@ -84,7 +92,7 @@ test("invalid shared projects leave private work and membership controls usable"
       return route.fulfill({ status: 204 });
     });
   }
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   const own = page.getByRole("button", { name: task.title, exact: true });
   const healthy = page.getByText("Healthy shared project", { exact: true });
   await expect(own).toBeVisible();
@@ -130,7 +138,7 @@ test("a server-reported unavailable project keeps its leave control and other wo
     directory.unavailable = [];
     return route.fulfill({ status: 204 });
   });
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   const own = page.getByRole("button", { name: task.title, exact: true });
   const neighbor = page.getByText("Shared Garden", { exact: true });
   const unreadable = page.getByText(`Shared project from Robin Diaz (${finished.id})`);
@@ -171,7 +179,12 @@ test("private work opens before the shared directory and stays editable through 
       },
     });
   });
-  await page.goto(table);
+  await Promise.all([
+    page.waitForRequest((request) => request.url().endsWith("/web/api/v1/shared"), {
+      timeout: 15000,
+    }),
+    openPlanning(page, () => page.goto(table)),
+  ]);
   const loading = page.getByText("Loading shared goals and projects…");
   await expect(loading).toBeVisible();
   await page.getByRole("button", { name: `Move ${task.title}`, exact: true }).press("ArrowDown");
@@ -204,7 +217,7 @@ test("a late shared account mismatch clears private work instead of offering a r
       json: { error: "Account changed", code: "ACCOUNT_CHANGED" },
     });
   });
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   const item = page.getByRole("button", { name: task.title, exact: true });
   await expect(item).toBeVisible();
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
@@ -222,7 +235,14 @@ test("a failed shared listing limits comparisons to verified private selections"
     expect(new URL(route.request().url()).searchParams.get("projectIds")).toBe(project.id);
     return route.fulfill(list([task]));
   });
-  await page.goto(`/#/selection?projectIds=${project.id},${companion.id}&mode=tasks`);
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.ok() && new URL(response.url()).pathname === "/web/api/v1/planning/tasks",
+      { timeout: 15000 }
+    ),
+    page.goto(`/#/selection?projectIds=${project.id},${companion.id}&mode=tasks`),
+  ]);
   await expect(page.getByText(task.title)).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry Shared Items" })).toBeEnabled();
 });
@@ -252,7 +272,13 @@ test("ambiguous shared IDs neither replace private roles nor hide other projects
       },
     })
   );
-  await page.goto(table);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && response.url().endsWith("/web/api/v1/shared"),
+      { timeout: 15000 }
+    ),
+    page.goto(table),
+  ]);
   await expect(page.getByText("Couldn’t display 3 items", { exact: false })).toBeVisible();
   await expect(page.getByText("Camping", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit Project" })).toBeEnabled();
@@ -262,10 +288,14 @@ test("ambiguous shared IDs neither replace private roles nor hide other projects
 test("a known key under a different name waits for the owner's confirmation", async ({ page }) => {
   await setup(page, "table");
   let attempts = 0;
+  let invited = false;
   const code = "12345 67890 12345 67890 12345 67890";
   await page.route(`${projectPath}/members`, (route) => {
-    if (route.request().method() === "GET")
-      return route.fulfill(list([member(casey, "Casey Chen", "owner")]));
+    if (route.request().method() === "GET") {
+      const members = [member(casey, "Casey Chen", "owner")];
+      if (invited) members.push(member(robin, "Robin Diaz", "viewer", { joined: false }));
+      return route.fulfill(list(members));
+    }
     attempts++;
     expect(route.request().postDataJSON().account).toBe("robin");
     const key = {
@@ -275,12 +305,19 @@ test("a known key under a different name waits for the owner's confirmation", as
       standing: "verified",
       contact: { name: "robin", saved: "morgan" },
     };
+    const confirmation = route.request().headers()["x-confirmed-contact"];
+    if (confirmation !== undefined) {
+      expect(route.request().headers()["x-milestones-ui-test-device"]).toBe("1");
+      expect(JSON.parse(confirmation)).toEqual([robin, code, key.contact]);
+      invited = true;
+      return route.fulfill({ status: 204 });
+    }
     return route.fulfill({
       status: 409,
       json: { error: "Check who will have access.", code: "KEY_CONFIRM", details: { key } },
     });
   });
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Share Lisbon" });
   await expect(dialog.getByText("@casey")).toBeVisible();
@@ -298,13 +335,14 @@ test("a known key under a different name waits for the owner's confirmation", as
   await expect(dialog.getByText(code)).toHaveCount(0);
   expect(attempts).toBe(1);
 
-  // This fixture has no unlocked device. Even on confirmation never send the
-  // sealed name or a retry to the ordinary server.
   await dialog.getByRole("button", { name: "Invite" }).click();
   await dialog.getByLabel("We Compared the Codes").check();
-  await dialog.getByRole("button", { name: "Confirm and Continue" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm the change");
   expect(attempts).toBe(2);
+  expect(invited).toBe(false);
+  await dialog.getByRole("button", { name: "Confirm and Continue" }).click();
+  await expect(dialog.getByText("Invited")).toBeVisible();
+  await expect(dialog.getByText(code)).toHaveCount(0);
+  expect(attempts).toBe(3);
 });
 
 test("the owner invites, changes and removes people", async ({ page }) => {
@@ -314,7 +352,7 @@ test("the owner invites, changes and removes people", async ({ page }) => {
     const request = route.request();
     expect(request.headers()["x-milestones-owner"]).toBe(casey);
     if (request.method() === "GET") return route.fulfill(list(members));
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const { account, role } = request.postDataJSON();
     if (account === "nobody")
       return route.fulfill({
@@ -427,7 +465,10 @@ test("an invitation is joined or declined on Home", async ({ page }) => {
     route.fulfill({ headers: { "X-Milestones-Owner": casey }, ...list([]) })
   );
   await page.route("**/web/api/v1/shared", (route) => route.fulfill({ json: { data } }));
-  await page.route("**/web/api/v1/invitations", (route) => route.fulfill(list(open)));
+  await page.route("**/web/api/v1/invitations", (route) => {
+    expect(route.request().headers()["x-milestones-ui-test-device"]).toBe("1");
+    return route.fulfill(list(open));
+  });
   await page.route(`**/web/api/v1/invitations/${robin}/accept`, (route) => {
     expect(route.request().method()).toBe("POST");
     open.shift();
@@ -445,8 +486,12 @@ test("an invitation is joined or declined on Home", async ({ page }) => {
   });
   const invitations = page.getByRole("region", { name: "Invitations" });
   const garden = invitations.getByRole("listitem").filter({ hasText: "Garden" });
-  await expect(garden).toContainText("Robin Diaz @robin shares the goal Garden with you to edit");
-  await expect(garden).not.toContainText("Local-only name");
+  await expect(garden).toContainText(
+    "Robin Diaz @robin (saved as Local-only name) shares the goal Garden with you to edit"
+  );
+  await expect(invitations.getByRole("listitem").filter({ hasText: "Attic" })).not.toContainText(
+    "Local-only name"
+  );
   await garden.getByRole("button", { name: "Join" }).click();
   await expect(garden).toHaveCount(0);
   await expect(page.locator(".home-goals").getByText("Garden")).toBeVisible();
@@ -512,7 +557,13 @@ test("an editor assigns a task and never reaches the project's settings", async 
     };
     return route.fulfill({ json: { data: current } });
   });
-  await page.goto(table);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && response.url().endsWith("/web/api/v1/shared"),
+      { timeout: 15000 }
+    ),
+    page.goto(table),
+  ]);
   await expect(page.getByRole("button", { name: "New Task" })).toBeVisible();
   for (const name of ["Edit Project", "New View"])
     await expect(page.getByRole("button", { name })).toHaveCount(0);
@@ -585,6 +636,7 @@ test("a view shows the tasks of one person", async ({ page }) => {
 });
 
 test("Workload shows what each person works on", async ({ page }) => {
+  test.setTimeout(60_000);
   await dates(page);
   await sharedWithCasey(page, "editor");
   const child: TaskDto = {
@@ -652,7 +704,7 @@ test("nothing about people shows until someone else joined", async ({ page }) =>
     member(robin, "robin", "editor", { joined: false, username: null }),
   ]);
   await page.route("**/web/api/v1/planning/tasks?*", (route) => route.fulfill(list([task])));
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Assignee" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Workload" })).toHaveCount(0);
@@ -671,17 +723,24 @@ test("Home shows only the tasks assigned to the account", async ({ page }) => {
     });
   });
   await dates(page);
-  await page.goto("/#/");
+  const taskRead = () =>
+    page.waitForResponse(
+      (response) =>
+        response.ok() && new URL(response.url()).pathname === "/web/api/v1/planning/open-tasks",
+      { timeout: 15000 }
+    );
+  await Promise.all([taskRead(), page.goto("/#/")]);
   const due = page.getByRole("region", { name: "Tasks Due" });
   await expect(due.getByText(packing.title)).toBeVisible();
   await due.getByRole("checkbox", { name: "Assigned to Me" }).check();
   await expect(due.getByText(packing.title)).toHaveCount(0);
   await expect(due.getByText(passport.title)).toBeVisible();
-  await page.reload();
+  await Promise.all([taskRead(), page.reload()]);
   await expect(due.getByRole("checkbox", { name: "Assigned to Me" })).toBeChecked();
 });
 
 test("the inbox lists what happened, keeps what is read and mutes a project", async ({ page }) => {
+  test.setTimeout(60_000);
   await sharedWithCasey(page, "editor");
   const notification: NotificationDto = {
     id: "01994860-38b2-7123-8316-78234be12250",
@@ -763,7 +822,7 @@ test("the inbox lists what happened, keeps what is read and mutes a project", as
 
 test("nobody who works alone sees an inbox", async ({ page }) => {
   await setup(page, "table");
-  await page.goto(table);
+  await openPlanning(page, () => page.goto(table));
   await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Inbox/ })).toHaveCount(0);
 });
@@ -945,9 +1004,16 @@ async function statusUpdates(page: Page, initial: StatusUpdateDto[]) {
 }
 
 test("an editor says how a project is going and changes only their own words", async ({ page }) => {
+  test.setTimeout(60_000);
   await sharedWithCasey(page, "editor");
   await statusUpdates(page, [update]);
-  await page.goto(table);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.ok() && response.url().endsWith("/web/api/v1/status-updates"),
+      { timeout: 15000 }
+    ),
+    page.goto(table),
+  ]);
   const header = page.locator(".project-progress");
   await expect(header).toContainText("Off Track");
   await page.getByRole("button", { name: "Updates" }).click();

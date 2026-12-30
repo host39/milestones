@@ -27,8 +27,8 @@ classify() (
         rust=true image=true
         [[ ! "$path" =~ ^packages/(contracts|wasm)/ ]] || web=true ;;
       apps/web/*) web=true ;;
-      apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
-      packages/planning/*|packages/backup/*|packages/device/*|packages/client/*|scripts/test-device.sh)
+      apps/api/*|apps/mcp/*|apps/copilot/*|scripts/copilot-plugin.*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
+      packages/planning/*|packages/backup/*|packages/device/*|packages/client/*)
         rust=true ;;
       rustfmt.toml|deploy/compose.yml|packages/tools/src/*|packages/tools/tests/*) rust=true ;;
       packages/contracts/*|packages/wasm/*) rust=true web=true ;;

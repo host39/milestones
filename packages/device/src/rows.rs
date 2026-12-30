@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use milestones_core::{
-    ActivitySource, AppLinks, Attachment, DomainError, DomainResult, Edit, FieldOption, FieldValue,
+    ActivitySource, Attachment, DomainError, DomainResult, Edit, FieldOption, FieldValue,
     Iteration, IterationSchedule, ProjectField, ProjectHeader, ProjectStatus, ProjectView, Record,
-    Shared, WipLimit, WorkHeader, WorkParent,
+    WipLimit, WorkHeader, WorkParent,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -41,10 +41,10 @@ pub struct ProgressRow {
 
 /// A task or subtask.
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkRow {
     pub parent: WorkParent,
     pub item: WorkHeader,
-    pub links: AppLinks,
     /// By field.
     pub values: BTreeMap<Uuid, FieldValue>,
     /// The manual position in each view.
@@ -119,23 +119,6 @@ pub struct Choice {
     pub muted: Vec<Uuid>,
 }
 
-/// The owner's decision about direct access to one group. An old project seat alone does not
-/// distinguish a direct invitation from access through its goal.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum DirectGrant {
-    Invited,
-    Removed,
-    Confirm,
-}
-
-/// What the owner made a group for. The server also says so, and could name something private.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Share {
-    pub target: Shared,
-    /// Nothing is sealed for the group anymore, even when the server brings it back.
-    pub ended: bool,
-}
-
 /// The only one has the ID of the account. The notifications are not in it: a device finds them in
 /// the records it reads, so the server does not see when somebody is told something.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -144,12 +127,6 @@ pub struct Inbox {
     /// RSAuth fingerprints include both the account and its public key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contacts: BTreeMap<String, String>,
-    /// By group. A group that is missing here is not one that the owner made.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub shares: BTreeMap<Uuid, Share>,
-    /// Group, then account. Only the owner's devices can read or change these decisions.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub grants: BTreeMap<Uuid, BTreeMap<Uuid, DirectGrant>>,
     /// Oldest first.
     pub choices: Vec<Choice>,
     pub read: BTreeSet<Uuid>,
@@ -203,7 +180,6 @@ impl WorkRow {
         Self {
             parent,
             item,
-            links: AppLinks::default(),
             values: BTreeMap::new(),
             ranks: BTreeMap::new(),
         }

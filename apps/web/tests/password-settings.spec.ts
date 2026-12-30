@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
-import { setup } from "./fixtures/order";
+import { openPlanning, setup } from "./fixtures/order";
 import { bound } from "./fixtures/server";
 import { test } from "./fixtures/test";
 
@@ -25,7 +25,21 @@ test("requires a recent factor and changes the password without sending it from 
   let stepUp = true;
   let loginState: string;
   let records = 0;
+  const minimum = 26;
   await setup(page);
+  await page.route("**/web/api/auth/setup", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          needsSetup: false,
+          methods: ["password"],
+          registration: "off",
+          passwordMinLength: minimum,
+          passwordRecovery: false,
+        },
+      },
+    })
+  );
   await page.addInitScript(() =>
     localStorage.setItem(`milestones.device:${location.origin}:casey`, "known-device")
   );
@@ -80,22 +94,35 @@ test("requires a recent factor and changes the password without sending it from 
     return route.fulfill({ json: { data: { passkeysEnded: 0 } } });
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await openPlanning(page, () => page.goto("/"));
   await page.getByRole("button", { name: "Casey Chen menu" }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Change Password", exact: true }).click();
   const form = page.getByRole("dialog", { name: "Change Password" });
-  const change = async () => {
+  const change = async (value = replacement) => {
     await form.getByLabel("Current Password").fill(current);
-    await form.getByLabel("New Password", { exact: true }).fill(replacement);
-    await form.getByLabel("Confirm New Password").fill(replacement);
+    await form.getByLabel("New Password", { exact: true }).fill(value);
+    await form.getByLabel("Confirm New Password").fill(value);
     await form.getByRole("button", { name: "Change Password", exact: true }).click();
   };
+  await change("a short replacement");
+  await expect(form.getByRole("alert")).toContainText(`at least ${minimum} characters`);
+  expect(stepUp).toBe(true);
+  const challenged = page.waitForResponse(
+    (response) => response.url().endsWith(`${endpoint}/start`) && response.status() === 401,
+    { timeout: 15000 }
+  );
   await change();
+  await challenged;
   await expect(form.getByRole("alert")).toContainText("sign in again with your second factor");
   expect(records).toBe(0);
   await expect(form.getByLabel("Current Password")).toHaveValue("");
+  const changed = page.waitForResponse(
+    (response) => response.url().endsWith(`${endpoint}/finish`) && response.ok(),
+    { timeout: 15000 }
+  );
   await change();
+  await changed;
   await expect(form.getByRole("status")).toContainText("Password changed.");
   expect(records).toBe(1);
 });

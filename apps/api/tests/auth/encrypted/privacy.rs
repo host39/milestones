@@ -36,7 +36,7 @@ fn visible(keys: &Keys, space: &str, records: &[Value]) -> String {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn new_viewer_receives_only_live_project_content(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let id = create(&owner, PROJECTS, json!({"title":"Garden"})).await;
     let project = format!("{PROJECTS}/{id}");

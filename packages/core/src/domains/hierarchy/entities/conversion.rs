@@ -103,7 +103,7 @@ impl CapturedTasks {
             })?;
             let option = distinct
                 .entry((task.is_deleted(), text))
-                .or_insert_with(Uuid::now_v7);
+                .or_insert_with(crate::clock::identifier);
             assignments.push((task.id(), *option));
         }
         let options = choices(distinct)?;
@@ -159,7 +159,7 @@ mod tests {
         choices(
             items
                 .iter()
-                .map(|text| ((false, (*text).to_owned()), Uuid::now_v7()))
+                .map(|text| ((false, (*text).to_owned()), crate::clock::identifier()))
                 .collect(),
         )
     }
@@ -182,12 +182,12 @@ mod tests {
     fn conversion_bounds_and_duplicate_captures() {
         let labels = |n: i32| {
             (0..n)
-                .map(|i| ((false, i.to_string()), Uuid::now_v7()))
+                .map(|i| ((false, i.to_string()), crate::clock::identifier()))
                 .collect()
         };
         assert!(choices(labels(32)).is_ok());
         assert!(choices(labels(33)).is_err());
-        let id = Uuid::now_v7();
+        let id = crate::clock::identifier();
         assert!(CapturedTasks::new(vec![(id, 1), (id, 2)]).is_err());
         assert!(CapturedTasks::new(vec![(id, 0)]).is_err());
         assert!(CapturedTasks::new(vec![(id, 1); MAX_CONVERSION_VALUES + 1]).is_err());

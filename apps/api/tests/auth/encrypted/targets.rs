@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::*;
-use crate::encrypted::lies::{friends, has_key, project, reply, sealed_in, share, space_of};
+use crate::encrypted::lies::{
+    friends, has_key, private_friends, project, reply, sealed_in, share, space_of,
+};
 
 const SPACES: &str = "/api/v1/sealed/spaces";
 
@@ -20,7 +22,7 @@ async fn closed(engine: &Engine<Line>) -> Vec<Option<Uuid>> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_new_space_cannot_get_another_target(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (_friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (beds, tasks) = project(&owner, "Beds", "Dig").await;
@@ -45,14 +47,9 @@ async fn a_new_space_cannot_get_another_target(pool: DbPool) {
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None);
     drop(fresh.await.expect("an honest answer"));
     let lying = Engine::open(lines[0].clone(), me(&user), keys, None).await;
-    for device in [&owner, &lying.expect("another device")] {
-        // The device stops, or it goes on without the space.
-        if device.sync().await.is_ok() {
-            assert_eq!(closed(device).await, [Some(beds)]);
-            assert_eq!(titles(device, &secrets).await, ["Secret"]);
-        }
-        assert!(!sealed_in(&pool, space).await.contains(&diary));
-    }
+    assert_eq!(code(lying), "ENCRYPTION_MIXED_UP");
+    assert_eq!(code(owner.sync().await), "ENCRYPTION_MIXED_UP");
+    assert!(!sealed_in(&pool, space).await.contains(&diary));
 
     lines[0].lie.replace(None);
     owner.sync().await.expect("sync");
@@ -63,8 +60,8 @@ async fn a_new_space_cannot_get_another_target(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn an_ended_space_does_not_come_back(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+async fn an_old_copy_of_a_space_cannot_reinstate_a_removed_member(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (beds, tasks) = project(&owner, "Beds", "Dig").await;
@@ -100,7 +97,7 @@ async fn an_ended_space_does_not_come_back(pool: DbPool) {
     owner.sync().await.expect("sync");
     assert_eq!(owner.problems().await, []);
 
-    // Later it offers the space again, with or without what was in it.
+    // The owner retains the space. The server offers the old copy alongside it.
     for is_empty in [false, true] {
         let device = line(&router, &user, false);
         let mut old = old.clone();
@@ -128,17 +125,11 @@ async fn an_ended_space_does_not_come_back(pool: DbPool) {
         })));
         let fresh = Engine::open(device.clone(), me(&user), keys.clone(), None).await;
         let again = Engine::open(device, me(&user), keys.clone(), Some(owner.seen().await)).await;
-        for engine in [fresh, again].into_iter().flatten() {
-            drop(engine.sync().await);
-            let current = get(&engine, &format!("{PROJECTS}/{beds}")).await;
-            let revision = data(&current, "revision");
-            let secret = json!({"title":"After the removal"});
-            try_ask(&engine, "POST", &tasks, revision, secret).await;
-            drop(engine.sync().await);
-            assert_eq!(closed(&engine).await, [Some(beds)]);
+        for engine in [fresh, again] {
+            assert_eq!(code(engine), "ENCRYPTION_MIXED_UP");
         }
+        assert!(!has_key(&pool, space, me(&root).id).await);
         let sent = sent.borrow();
-        assert!(!sent.is_empty());
         let space = space.to_string();
         let to_space =
             |call: &&String| call.starts_with("/api/v1/sealed/") && call.contains(&space);
@@ -151,7 +142,7 @@ async fn an_ended_space_does_not_come_back(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_shared_space_cannot_change_hands(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (beds, _) = project(&owner, "Beds", "Dig").await;
@@ -177,61 +168,95 @@ async fn a_shared_space_cannot_change_hands(pool: DbPool) {
     assert_eq!(sealed_in(&pool, space).await, before);
 }
 
-/// The first device stops after every single request, and another one goes on.
+/// A second private device can recover an interrupted invitation, with its own confirmation.
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn another_device_finishes_an_invitation(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
-    let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
-    let second = line(&router, &user, false);
-    let second = Engine::open(second, me(&user), keys, None).await;
-    let second = second.expect("another device opens");
+    let [(owner, keys), (friend, _)] =
+        private_friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("another device opens the private vault");
     let them = me(&root).id;
-
-    // Every lookup of a person counts, so confirm the key only once.
-    let (first, _) = project(&owner, "Pond", "Fish").await;
+    let (first, original) = project(&owner, "Pond", "Fish").await;
     share(&owner, first, "root", &friend).await;
-    let (next, _) = project(&owner, "Hedge", "Trim").await;
-    let mut call = Call {
-        method: "POST".to_owned(),
-        path: format!("{PROJECTS}/{next}/members"),
-        headers: Vec::new(),
-        payload: Payload::Json(json!({"account":"root","role":"viewer"}).to_string()),
-    };
-    let reply = owner.request(call.clone()).await;
-    let body: Value = serde_json::from_slice(&reply.body).expect("key prompt");
-    crate::device::confirm_contact(&mut call, &body["details"]["key"]);
-    // The first device has nothing left to write after nine requests.
-    for limit in 0..=9 {
-        owner.sync().await.expect("sync");
-        let (beds, tasks) = project(&owner, "Beds", "Dig").await;
-        call.path = format!("{PROJECTS}/{beds}/members");
-        lines[0].left.set(Some(limit));
-        let reply = owner.request(call.clone()).await;
-        assert_eq!(reply.is_success(), limit == 9, "{limit}");
-        lines[0].left.set(None);
+    let invitation = json!({"account":"root","role":"viewer"});
 
-        second.sync().await.expect("sync");
-        // Only the first device knew whom the person meant, so this one asks.
-        for problem in second.problems().await {
-            assert_eq!((problem.code, problem.account), ("MEMBER_NEW", Some(them)));
-            let key = second.key_of(them).await.expect("key").expect("key");
-            let admitted = second.admit(beds, them, &key.code, true).await;
-            admitted.expect("the owner lets them in");
+    for interruption in [
+        InvitationInterruption::Request,
+        InvitationInterruption::Answer,
+    ] {
+        let (beds, tasks) = project(&owner, "Beds", "Dig").await;
+        let members = format!("{PROJECTS}/{beds}/members");
+        let confirmed = confirm_private_invitation(&owner, &members, &invitation).await;
+        interrupt_membership_invite(&owner, &lines[0], confirmed, them, interruption).await;
+        let interrupted_space: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE record_id=$1")
+                .bind(beds)
+                .fetch_optional(&pool)
+                .await
+                .expect("read the result of the interrupted request");
+
+        second
+            .sync()
+            .await
+            .expect("read the interrupted invitation");
+        friend
+            .sync()
+            .await
+            .expect("check access before confirmation");
+        assert_eq!(titles(&friend, &original).await, ["Fish"]);
+        assert_eq!(
+            try_ask(&friend, "GET", &tasks, "", Value::Null)
+                .await
+                .status,
+            404
+        );
+        match interruption {
+            InvitationInterruption::Request => {
+                assert_eq!(interrupted_space, None);
+                assert!(!has_key(&pool, beds, them).await);
+                assert!(second.problems().await.is_empty());
+                assert_eq!(get(&friend, "/api/v1/invitations").await["total"], 0);
+                let confirmed = confirm_private_invitation(&second, &members, &invitation).await;
+                let reply = second.request(confirmed).await;
+                assert!(reply.is_success(), "{:?}", reply.code());
+            }
+            InvitationInterruption::Answer => {
+                assert_eq!(interrupted_space, Some(beds));
+                assert!(has_key(&pool, beds, them).await);
+                assert!(second.problems().await.is_empty());
+            }
         }
-        friend.sync().await.expect("sync");
-        let mut open = get(&friend, "/api/v1/invitations").await;
-        if open["total"] == 0 {
-            let reply = second.request(call.clone()).await;
-            assert!(reply.is_success(), "{limit} {:?}", reply.code());
-            friend.sync().await.expect("sync");
-            open = get(&friend, "/api/v1/invitations").await;
-        }
-        let id = open["items"][0]["id"].as_str().expect("invitation");
-        let accept = format!("/api/v1/invitations/{id}/accept");
+        friend.sync().await.expect("find the confirmed invitation");
+        let open = get(&friend, "/api/v1/invitations").await;
+        assert_eq!(open["total"], 1);
+        let pending = &open["items"][0];
+        assert_eq!(pending["title"], "Beds");
+        assert_eq!(pending["kind"], "project");
+        assert_eq!(pending["role"], "viewer");
+        let invitation_id = pending["id"].as_str().expect("invitation ID");
+        let space = space_of(&pool, beds).await;
+        assert_eq!(space, beds);
+        assert_eq!(invitation_id, space.to_string());
+        let accept = format!("/api/v1/invitations/{invitation_id}/accept");
         ask(&friend, "POST", &accept, "", Value::Null).await;
+        // Joining the project and taking its RSAuth seat are separate operations.
+        second
+            .sync()
+            .await
+            .expect("finish provisioning the accepted invitation");
+        friend
+            .sync()
+            .await
+            .expect("take the provisioned group seat");
+        assert!(has_key(&pool, space, them).await);
+        let copied = get(&friend, &format!("{PROJECTS}/{beds}")).await;
+        assert_eq!(data(&copied, "title"), "Beds");
         assert_eq!(titles(&friend, &tasks).await, ["Dig"]);
+        assert_eq!(titles(&friend, &original).await, ["Fish"]);
         for engine in [&owner, &second] {
             engine.sync().await.expect("sync");
             assert_eq!(engine.problems().await, []);

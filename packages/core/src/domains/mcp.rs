@@ -133,7 +133,6 @@ pub trait McpRepository: Send + Sync {
     async fn disconnect(&self, owner: Uuid, token: Option<Uuid>) -> DomainResult<Vec<Uuid>>;
     async fn forget_connection(&self, owner: Uuid, token: Uuid) -> DomainResult<()>;
     /// Every live project, for a change by the account itself.
-    async fn own_projects(&self, owner: Uuid) -> DomainResult<Vec<Uuid>>;
     async fn start_action(&self, owner: Uuid, action: &McpAction) -> DomainResult<()>;
     /// Keeps `undo` only for an account that is not encrypted, because it has content of records.
     async fn finish_action(
@@ -219,15 +218,6 @@ impl McpService {
     }
 
     /// What the account itself may do.
-    pub async fn own_grant(&self, owner: Uuid) -> DomainResult<McpGrant> {
-        Ok(McpGrant {
-            projects: self.repository.own_projects(owner).await?,
-            every_project: true,
-            allow_destructive: true,
-        })
-    }
-
-    /// Record a change before it runs, so none can happen without a trace.
     pub async fn start_action(
         &self,
         owner: Uuid,
@@ -236,12 +226,12 @@ impl McpService {
         record_id: Option<Uuid>,
     ) -> DomainResult<Uuid> {
         let action = McpAction {
-            id: Uuid::now_v7(),
+            id: crate::clock::identifier(),
             token_id,
             record_id,
             tool: tool.to_owned(),
             outcome: McpOutcome::Started,
-            occurred_at: Timestamp::now(),
+            occurred_at: crate::clock::now(),
             can_undo: false,
             undone_at: None,
         };
@@ -291,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_selection_names_distinct_projects_and_never_means_all() {
-        let id = Uuid::now_v7();
+        let id = crate::clock::identifier();
         for ids in [vec![], vec![id, id], vec![Uuid::nil()], vec![id; 101]] {
             assert!(McpSettings::new(true, false, Some(ids)).is_err());
         }

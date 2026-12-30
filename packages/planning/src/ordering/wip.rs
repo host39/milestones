@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::{StatusCode, header::ETAG};
 use axum::response::IntoResponse;
-use jiff::{Timestamp, tz::Offset};
+use jiff::tz::Offset;
 use milestones_contracts::{
     ErrorResponse, ListResponse, ReplaceWipLimitsRequest, TaskStatusDto, WipLaneDto, WipStatusDto,
 };
@@ -85,7 +85,9 @@ async fn get(
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(query) =
         query.map_err(|_| DomainError::validation("Use a valid filter parameter."))?;
-    let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+    let today = Offset::UTC
+        .to_datetime(milestones_core::clock::now())
+        .date();
     let filter = ViewFilter::parse(query.filter.as_deref(), today, access.actor)?;
     let (revision, rows) = state
         .views

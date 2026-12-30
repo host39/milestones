@@ -9,12 +9,11 @@ use milestones_core::{Invitation, Shared};
 use milestones_device::Store;
 use milestones_middleware::Person;
 use milestones_planning::sharing::{SavedNames, role};
-use rsauth::vault::{Envelope, Group};
+use rsauth::vault::{Envelope, HeldGroup};
 use uuid::Uuid;
 
 use crate::fault::Fault;
 use crate::keys::open;
-use crate::problem::Problem;
 use crate::server::{Api, Server};
 use crate::state::State;
 use crate::sync::{INVITATION, PAGE, SEALED, shared, space_order};
@@ -82,7 +81,7 @@ impl State {
     fn add_names(
         &self,
         store: &Store,
-        group: &Group,
+        group: &HeldGroup,
         owner: Uuid,
         target: Shared,
         names: &mut HashMap<(Shared, Uuid), String>,
@@ -90,11 +89,18 @@ impl State {
         if self.inbox_unreadable() {
             return;
         }
-        let header = group.header();
-        let changed = self.circle.trust.changed(header);
+        let Some(header) = group.header() else {
+            return;
+        };
         for member in &header.members {
-            if changed.contains(&member.account.as_str())
-                || !group.members().contains(&member.account)
+            if self.circle.trust.held(&member.account)
+                || !group.members().iter().any(|person| {
+                    person.account == member.account && person.signing == member.signing
+                })
+                || self
+                    .people
+                    .get(&member.account)
+                    .is_some_and(|key| key.as_ref().is_none_or(|key| key.signing != member.signing))
             {
                 continue;
             }
@@ -116,13 +122,25 @@ impl State {
     pub(crate) fn saved_names(&self, store: &Store, requested: Option<Uuid>) -> SavedNames {
         let mut names = HashMap::new();
         for held in self.spaces.values() {
-            let (Some(target), Some(group)) = (held.info.target, &held.group) else {
+            let (Some(target), Some(group)) = (
+                held.info.target,
+                self.groups.group(&held.info.id.to_string()),
+            ) else {
                 continue;
             };
             if requested.is_some_and(|id| id != target.id) || self.ending.contains(&held.info.id) {
                 continue;
             }
             self.add_names(store, group, held.info.owner.id, shared(target), &mut names);
+            if let Some(parent) = group.parent().and_then(|id| self.groups.group(id)) {
+                self.add_names(
+                    store,
+                    parent,
+                    held.info.owner.id,
+                    shared(target),
+                    &mut names,
+                );
+            }
         }
         names.into()
     }
@@ -136,6 +154,15 @@ impl State {
     ) -> Result<SavedNames, Fault> {
         let invitations: Vec<SpaceInvitationDto> =
             api.list(format!("{SEALED}/invitations")).await?;
+        if invitations.iter().any(|invitation| {
+            invitation.title.is_some()
+                && self
+                    .groups
+                    .group(&invitation.space_id.to_string())
+                    .is_none()
+        }) {
+            self.read_groups(api).await?;
+        }
         let mut shown = Vec::new();
         let mut names = HashMap::new();
         self.invitation_problems.clear();
@@ -143,7 +170,7 @@ impl State {
         for invitation in invitations {
             let title = match &invitation.title {
                 Some(title) if title.sealed.len() <= MAX_INVITATION_TITLE => {
-                    self.title(api, store, &invitation, title, &mut names).await
+                    self.title(store, &invitation, title, &mut names)
                 }
                 _ => None,
             };
@@ -170,33 +197,31 @@ impl State {
     }
 
     /// Readable once the person accepted the key of the owner.
-    async fn title<S: Server>(
+    fn title(
         &mut self,
-        api: &Api<'_, S>,
         store: &Store,
         invitation: &SpaceInvitationDto,
         title: &EnvelopeDto,
         names: &mut HashMap<(Shared, Uuid), String>,
     ) -> Option<String> {
-        let group = self
-            .circle
-            .preview_group(api, invitation.space_id, invitation.owner.id)
-            .await;
-        let group = match group {
-            Ok(group) => group,
-            Err(Fault::Vault(error)) => {
-                self.invitation_problems.push(Problem::closed(
+        if invitation.space_id != invitation.target.id {
+            return None;
+        }
+        let Some(group) = self.verified_group(invitation.space_id, invitation.owner.id) else {
+            if self.shut.contains_key(&invitation.space_id)
+                || self.circle.trust.held(&invitation.owner.id.to_string())
+            {
+                self.invitation_problems.push(self.group_problem(
                     Some(invitation.target),
                     &invitation.owner,
-                    &error,
+                    invitation.space_id,
                 ));
-                return None;
             }
-            Err(_) => return None,
+            return None;
         };
         self.add_names(
             store,
-            &group,
+            group,
             invitation.owner.id,
             shared(invitation.target),
             names,

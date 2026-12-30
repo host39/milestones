@@ -38,16 +38,29 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
+use crate::keys::Seen;
+
 /// The signed-in server and this device's copy of what it has.
 ///
 /// Futures stay on one thread, because a browser has only one for them.
 #[async_trait(?Send)]
 pub trait Server {
+    /// Hosted jobs only work on their account's records. Device sharing upkeep stays disabled.
+    fn hosted(&self) -> bool {
+        false
+    }
+
     /// `None` when there was no answer.
     async fn send(&self, call: Call) -> Option<Reply>;
 
+    /// Save this account's non-secret memory before any encrypted writes. Persistent devices
+    /// must store it outside session and account-cache storage. Ephemeral callers have no store.
+    async fn remember(&self, _seen: &Seen) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// Once per engine, before the first read. The identity is not a secret. It survives key
-    /// replacement but changes when encryption is turned off and on again.
+    /// replacement and changes when the account starts over.
     fn bind_cache(&self, _identity: &str) {}
 
     /// The sealed records of a space that this device kept, in the order of their positions.
@@ -55,8 +68,10 @@ pub trait Server {
         Vec::new()
     }
 
-    /// Keeps sealed records for the next start. Losing them only costs a download.
-    async fn keep(&self, _space: Uuid, _records: &[SealedRecordDto]) {}
+    /// Returns true when the durable copy at `after` was extended. Zero starts a new copy.
+    async fn keep(&self, _space: Uuid, _after: i64, _records: &[SealedRecordDto]) -> bool {
+        false
+    }
 
     /// Forgets a space.
     async fn drop_kept(&self, _space: Uuid) {}

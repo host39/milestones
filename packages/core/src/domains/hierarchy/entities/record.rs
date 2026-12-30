@@ -41,7 +41,7 @@ impl Record {
     pub fn new(owner: Uuid, client_id: Option<Uuid>, at: Timestamp) -> DomainResult<Self> {
         Self::restore(
             owner,
-            client_id.unwrap_or_else(Uuid::now_v7),
+            client_id.unwrap_or_else(crate::clock::identifier),
             at,
             at,
             1,
@@ -136,6 +136,11 @@ impl Record {
         *self = self.checked(edit, *field != next)?;
         *field = next;
         Ok(())
+    }
+
+    /// A related private record changed, and its owning record needs a new revision.
+    pub fn advance_revision(self, edit: Edit) -> DomainResult<Self> {
+        self.checked(edit, true)
     }
 
     pub(crate) fn checked(self, edit: Edit, changed: bool) -> DomainResult<Self> {
@@ -277,7 +282,7 @@ mod tests {
 
     #[test]
     fn preserves_client_ids_and_rejects_invalid_records() -> DomainResult<()> {
-        let id = Uuid::now_v7();
+        let id = crate::clock::identifier();
         let owner = Uuid::from_u128(7);
         let created = Timestamp::UNIX_EPOCH;
         let later = Timestamp::from_second(1).expect("valid second");

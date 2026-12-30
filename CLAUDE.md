@@ -36,7 +36,7 @@ Select checks using [verification guidance](.claude/skills/run-checks/SKILL.md) 
 | Rust | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `bash scripts/lint-rust-imports.sh`, `cargo test --workspace`, `pnpm boundaries`, `pnpm check:egress` |
 | Web | `make wasm`, `pnpm check:all`, `pnpm type-check`, `pnpm test`, `pnpm --filter @milestones/web build`, `pnpm --filter @milestones/web exec playwright test`, `pnpm check:egress` |
 | Contracts | `make contracts` regenerates `packages/contracts/ts/generated/`. Review new files, update the Zod validators and check API and web consumers. |
-| Database or API behavior | `bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored` runs PostgreSQL tests. `bash scripts/with-env.sh apps/api/.env.local bash scripts/test-device.sh` runs the planning tests with encrypted accounts (`packages/client` and `packages/device`). `bash scripts/test-bruno.sh` runs API tests and can start the server. Verify that both use isolated fixtures first. |
+| Database or API behavior | `bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored` runs PostgreSQL tests. Planning fixtures run through the encrypted device engine in the same suite. `bash scripts/test-bruno.sh` runs API tests and can start the server. Verify that both use isolated fixtures first. |
 | Tauri apps | `make native-check` (needs WebKitGTK); `make desktop`, `make dmg`, `make exe` and `make apk` build the packages |
 | Integrated workspace or dependency changes | `make check` formats files, runs lint, type checks, tests and boundaries. CI regenerates TypeScript bindings to check for drift. After a dependency change, `make audit` checks advisories, licenses and sources against [`deny.toml`](deny.toml); the Security workflow runs it too. |
 
@@ -46,7 +46,7 @@ After a Biome upgrade, run `pnpm biome migrate --write` if fields are deprecated
 
 ## Local Safeguards
 
-- [Claude permissions](.claude/settings.json) govern local commands. `make setup`, `make dev` and `make dev-api` start infrastructure. Setup also migrates and seeds. Starting the server can apply migrations. Keep configured database changes and resets under developer control. `make clean` deletes the database volume.
+- [Claude permissions](.claude/settings.json) govern local commands. `make setup`, `make dev` and `make dev-api` start infrastructure. Setup also runs migrations. Starting the server can apply migrations. Keep configured database changes and resets under developer control. `make clean` deletes the database volume.
 - Husky runs [staged checks](.husky/pre-commit) and the [push guard](.husky/pre-push). Refresh the cached default after a branch change with `git remote set-head origin --auto`. The [local deletion helper](scripts/delete-merged-branch) requires verified ancestry. Follow [shipping](.claude/skills/ship-change/SKILL.md) for rebased changes.
 
 ## Project Rules

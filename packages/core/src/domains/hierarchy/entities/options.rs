@@ -22,7 +22,7 @@ pub struct OptionInput {
 impl OptionInput {
     fn resolve(self, existing: &HashSet<Uuid>) -> DomainResult<FieldOption> {
         let id = match self.id {
-            None => Uuid::now_v7(),
+            None => crate::clock::identifier(),
             Some(id) if existing.contains(&id) => id,
             Some(_) => {
                 return Err(
@@ -141,7 +141,7 @@ mod tests {
         let record = Record::sample();
         let field = ProjectField::restore(
             record,
-            Uuid::now_v7(),
+            crate::clock::identifier(),
             "Team",
             FieldType::SingleSelect,
             None,

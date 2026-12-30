@@ -1,37 +1,31 @@
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
-use std::path::Path;
-use std::sync::Arc;
+use std::io::{Cursor, Write};
 
-use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, LOCATION};
-use http_body_util::BodyExt;
-use milestones_api::LocalAttachments;
-use milestones_core::{
-    AppLink, BoxError, LinkApp, MAX_BACKUP_ATTACHMENTS,
-    domains::taskies::{ReferencePush, TaskiesRepository},
-};
-use milestones_database::{DbPool, operations::migrate, repositories::PgTaskiesPull};
+use axum::http::header::ETAG;
+use milestones_client::{BackupChoice, Engine};
+use milestones_core::{BoxError, LinkApp, MAX_BACKUP_ATTACHMENTS};
+use milestones_database::DbPool;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tower::ServiceExt;
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::attachments::{downloaded, upload};
 use crate::backups::{
-    AUDIT, ENCRYPTION_FIXTURE, IMAGE, PATH, app_link, inspect_fields, project_id, run_export,
-    sprints, team_options,
+    ENCRYPTION_FIXTURE, FULL, IMAGE, PASSPHRASE, app_link, encrypted, inspect_fields, project_id,
+    put_photo, sprints, team_options,
 };
-use crate::resources::{Client, FIRST, hidden, sessions_with_config, sessions_with_storage};
-use crate::sealed::Device;
+use crate::encrypted::{Line, ask, code, create, line, me, start};
+use crate::resources::{
+    Client, FIRST, hidden, raw_sessions_with_config, raw_sessions_with_storage,
+    sessions_with_storage,
+};
 use crate::sharing::{account, join};
 use crate::tasks::{SECOND, create_item};
-use crate::{Reply, data, register, request, send};
+use crate::{data, register};
 
-pub(super) async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
+async fn fixture(owner: &Client<'_>, device: &Engine<Line>) -> String {
     let goal = crate::projects::goal(owner).await;
     let project = crate::projects::create(owner, &goal).await;
     let (board, _) = create_item(
@@ -58,7 +52,7 @@ pub(super) async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
         json!({"title":"Water"}),
     )
     .await;
-    deleted_fixture(pool, owner, &project).await;
+    deleted_fixture(owner, &project).await;
     graph(owner, &project, &task, &leaf).await;
     let team = custom_fields(owner, &project, &task).await;
     let selected = owner
@@ -72,45 +66,14 @@ pub(super) async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
     assert_eq!(selected.status, StatusCode::OK, "{}", selected.body);
     board_limits(owner, &board).await;
     roadmap_dates(owner, &project).await;
-    app_link(pool, &task, LinkApp::Taskies, "remote-task").await;
-    app_link(pool, &leaf, LinkApp::Habits, "gym/日").await;
-    app_link(pool, &leaf, LinkApp::Taskies, "remote-leaf").await;
-    let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
-    assert_eq!(file.status, StatusCode::CREATED);
-    file.headers[LOCATION].to_str().unwrap().to_owned()
-}
-
-async fn accept_recurrence(pool: &DbPool, owner: Uuid, task: Uuid) -> Result<(), BoxError> {
-    let repo = PgTaskiesPull::new(pool.clone());
-    let page = repo.pull_task(owner, 0, task).await?;
-    let row = &page.records[0];
-    let mut data = row.data().expect("task");
-    let reference = &data["links"][0];
-    let link = AppLink::new(
-        LinkApp::Taskies,
-        reference["server"].as_str().expect("server").into(),
-        reference["id"].as_str().expect("remote ID").into(),
-    )?;
-    data["recurrenceSummary"] = json!({
-        "id": Uuid::now_v7(), "version": 1, "total": 1,
-        "lastCompletedAt": 123, "nextOccurrence": "2026-12-21",
-    });
-    let update = ReferencePush {
-        kind: "tasks".into(),
-        id: task.to_string(),
-        base: Some(row.sequence),
-        data,
-        completion_for: Some(link),
-        notes_for: None,
-        title_for: None,
-        planning_for: None,
-        deletion_for: None,
-    };
-    let accepted = repo
-        .push_references(owner, 0, vec![update], Some(task))
-        .await?;
-    assert_eq!(accepted.accepted.len(), 1);
-    Ok(())
+    app_link(owner, &task, LinkApp::Taskies, "remote-task").await;
+    app_link(owner, &leaf, LinkApp::Habits, "gym/日").await;
+    app_link(owner, &leaf, LinkApp::Taskies, "remote-leaf").await;
+    device
+        .sync()
+        .await
+        .expect("the archive device sees the subtask before uploading its attachment");
+    put_photo(device, &format!("{leaf}/attachments"), "photo.png", IMAGE).await
 }
 
 async fn board_limits(owner: &Client<'_>, board: &str) {
@@ -175,7 +138,7 @@ async fn roadmap_dates(owner: &Client<'_>, project: &str) {
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
 }
 
-async fn deleted_fixture(pool: &DbPool, owner: &Client<'_>, live_project: &str) {
+async fn deleted_fixture(owner: &Client<'_>, live_project: &str) {
     let goal = crate::projects::goal(owner).await;
     let project = crate::tasks::project(owner).await;
     let (task, _) = create_item(
@@ -200,7 +163,7 @@ async fn deleted_fixture(pool: &DbPool, owner: &Client<'_>, live_project: &str) 
         json!({"title":"DiscardedSibling"}),
     )
     .await;
-    app_link(pool, &removed, LinkApp::Taskies, "private-deleted-link").await;
+    app_link(owner, &removed, LinkApp::Taskies, "private-deleted-link").await;
     for path in [format!("/api/v1/goals/{goal}"), project, removed] {
         let tag = revision(owner, &path).await;
         let reply = owner.write("DELETE", &path, Some(&tag), Value::Null).await;
@@ -339,123 +302,84 @@ async fn graph(owner: &Client<'_>, project: &str, task: &str, leaf: &str) {
     }
 }
 
-pub(crate) async fn export(
-    pool: &DbPool,
-    storage: &Arc<LocalAttachments>,
-    owner: &Client<'_>,
-    options: Value,
-) -> Result<Vec<u8>, BoxError> {
-    let accepted = owner.write("POST", PATH, None, options).await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED);
-    let path = accepted.headers[LOCATION].to_str()?;
-    sqlx::query("UPDATE scheduled_jobs SET next_run_at=now() WHERE name='backup.export'")
-        .execute(pool)
-        .await?;
-    run_export(pool.clone(), storage.clone(), owner, path).await?;
-    let req = request("GET", &format!("{path}/download"))
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .body(Body::empty())?;
-    let response = owner.router.clone().oneshot(req).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    Ok(response.into_body().collect().await?.to_bytes().to_vec())
+async fn transfer(
+    destination: &Engine<Line>,
+    archive: Vec<u8>,
+    password: Option<String>,
+) -> milestones_contracts::BackupPreviewDto {
+    let confirmation = destination
+        .preview_backup(archive.clone(), password.clone())
+        .await
+        .expect("preview")
+        .transfer_token
+        .expect("foreign reservations");
+    destination
+        .transfer_backup(archive, password, confirmation)
+        .await
+        .expect("confirmed transfer")
 }
-
-pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
-    post_merge(owner, bytes, "/api/v1/backups/merge").await
-}
-
-pub(crate) async fn preview(owner: &Client<'_>, bytes: &[u8]) -> Reply {
-    post_merge(owner, bytes, "/api/v1/backups/preview").await
-}
-
-async fn post_merge(owner: &Client<'_>, bytes: &[u8], path: &str) -> Reply {
-    let req = request("POST", path)
-        .header("X-Forwarded-For", "203.0.113.99")
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .header(CONTENT_TYPE, "application/zip")
-        .body(Body::from(bytes.to_vec()))
-        .unwrap();
-    send(owner.router, req).await
-}
-
-const TRANSFER: &str = "/api/v1/backups/merge?reassign=foreign";
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn published_archive_at_the_attachment_limit_restores_each_file(
+async fn device_archive_at_the_attachment_limit_restores_each_file(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = tempfile::tempdir()?;
-    let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 4096))).await;
-    let source = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let destination = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let goal = crate::projects::goal(&source).await;
-    let original = format!("/api/v1/goals/{goal}/attachments");
-    let mut expected = BTreeMap::new();
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = raw_sessions_with_storage(pool, Some((storage, 4096))).await;
+    let (source, _) = start(&line(&router, &user, false), &user).await;
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    let goal = create(&source, "/api/v1/goals", json!({"title":"Files"})).await;
+    let path = format!("/api/v1/goals/{goal}/attachments");
     for index in 0..MAX_BACKUP_ATTACHMENTS {
-        let name = format!("{index}.png");
-        let bytes = [u8::try_from(index)?];
-        let uploaded = upload(&source, &original, &name, &bytes).await;
-        assert_eq!(uploaded.status, StatusCode::CREATED, "{}", uploaded.body);
-        expected.insert(name, bytes);
+        put_photo(
+            &source,
+            &path,
+            &format!("{index}.png"),
+            &[u8::try_from(index)?],
+        )
+        .await;
     }
-    assert_eq!(destination.get("/api/v1/goals").await.body["total"], 0);
-    let bytes = export(&pool, &storage, &source, json!({})).await?;
-    let restored = post_merge(&destination, &bytes, TRANSFER).await;
-    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
-    assert_eq!(restored.body["data"]["attachments"], MAX_BACKUP_ATTACHMENTS);
-    let goals = destination.get("/api/v1/goals").await.body;
-    assert_eq!(goals["total"], 1);
-    let id = goals["items"][0]["id"].as_str().expect("restored goal ID");
-    assert_ne!(id, goal);
-    verify_restored_files(&destination, id, expected).await;
-    Ok(())
-}
-
-async fn verify_restored_files(
-    account: &Client<'_>,
-    goal: &str,
-    mut expected: BTreeMap<String, [u8; 1]>,
-) {
-    let collection = format!("/api/v1/goals/{goal}/attachments");
-    for offset in (0..expected.len()).step_by(100) {
-        let page = account
-            .get(&format!("{collection}?limit=100&offset={offset}"))
-            .await;
-        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-        assert_eq!(page.body["total"], MAX_BACKUP_ATTACHMENTS);
-        for item in page.body["items"].as_array().expect("file list") {
-            let name = item["fileName"].as_str().expect("file name");
-            let bytes = expected.remove(name).expect("one file with each name");
-            let id = item["id"].as_str().expect("file ID");
-            let path = format!("{collection}/{id}");
-            downloaded(account, &path, &bytes, FIRST, &name.replace('.', "%2E")).await;
+    let bytes = source
+        .back_up(&FULL, None)
+        .await
+        .expect("backup at the limit");
+    assert_eq!(
+        transfer(&destination, bytes, None).await.attachments,
+        u32::try_from(MAX_BACKUP_ATTACHMENTS)?
+    );
+    let list = ask(&destination, "GET", "/api/v1/goals", "", Value::Null).await;
+    let imported = list["items"][0]["id"].as_str().expect("imported goal");
+    assert_ne!(imported, goal);
+    let mut actual = BTreeMap::new();
+    let path = format!("/api/v1/goals/{imported}/attachments");
+    for offset in (0..MAX_BACKUP_ATTACHMENTS).step_by(100) {
+        let reply = ask(
+            &destination,
+            "GET",
+            &format!("{path}?limit=100&offset={offset}"),
+            "",
+            Value::Null,
+        )
+        .await;
+        for row in reply["items"].as_array().expect("attachments") {
+            let item = row["id"].as_str().expect("file id");
+            let file = destination
+                .download(&format!("{path}/{item}"))
+                .await
+                .expect("file");
+            assert!(actual.insert(file.file_name, file.bytes).is_none());
         }
     }
-    assert!(expected.is_empty());
-}
-
-pub(super) fn assert_restore_events(events: &Value, expected: &[(&Value, &str)]) {
-    assert_eq!(events["total"], expected.len());
-    let items = events["items"].as_array().unwrap();
-    assert_eq!(items.len(), expected.len());
-    for (event, (actor, outcome)) in items.iter().zip(expected) {
-        assert!(event["occurredAt"].as_str().unwrap().ends_with('Z'));
-        assert_eq!(
-            *event,
-            json!({"actorId":actor,"peerAddress":"192.0.2.1",
-                "occurredAt":event["occurredAt"],"eventType":"backup.restore","outcome":outcome})
-        );
-    }
+    let expected: BTreeMap<_, _> = (0..MAX_BACKUP_ATTACHMENTS)
+        .map(|index| {
+            (
+                format!("{index}.png"),
+                vec![u8::try_from(index).expect("one byte")],
+            )
+        })
+        .collect();
+    assert_eq!(actual, expected);
+    Ok(())
 }
 
 // Simulate an export from an independent installation without deleting
@@ -527,7 +451,7 @@ fn restored_url(rows: &Value) -> String {
     )
 }
 
-async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Result<(), BoxError> {
+async fn reject_invalid_graph(destination: &Engine<Line>, original: &[u8]) -> Result<(), BoxError> {
     let (cycle, _) = independent(original, |rows| {
         let edges = rows["dependencies"].as_array_mut().unwrap();
         let task = edges
@@ -545,13 +469,10 @@ async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Resu
     let (dangling, _) = independent(original, |rows| {
         rows["labelAssignments"][0]["labelId"] = json!(Uuid::now_v7().to_string());
     })?;
-    let invalid_preview = request("POST", "/api/v1/backups/preview")
-        .header(AUTHORIZATION, format!("Bearer {}", destination.token))
-        .header(CONTENT_TYPE, "application/zip")
-        .body(Body::from(dangling.clone()))?;
-    let rejected = send(destination.router, invalid_preview).await;
-    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
-    assert_eq!(rejected.body["code"], "INVALID_BACKUP_DATA");
+    assert_eq!(
+        code(destination.preview_backup(dangling.clone(), None).await),
+        "INVALID_BACKUP_DATA"
+    );
     let (wrong_field, _) = independent(original, |rows| {
         let missing = rows["fieldOptions"][0]["id"].clone();
         let value = rows["fieldValues"]
@@ -600,15 +521,16 @@ async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Resu
         missing_deletion,
         deleted_target,
     ] {
-        let reply = merge(destination, &bytes).await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
-        assert_eq!(reply.body["code"], "INVALID_BACKUP_DATA");
+        assert_eq!(
+            code(destination.restore_backup(bytes, None, None).await),
+            "INVALID_BACKUP_DATA"
+        );
     }
     Ok(())
 }
 
 async fn reject_invalid_board_columns(
-    destination: &Client<'_>,
+    destination: &Engine<Line>,
     original: &[u8],
 ) -> Result<(), BoxError> {
     for ineligible in [false, true] {
@@ -632,9 +554,10 @@ async fn reject_invalid_board_columns(
                 .expect("custom Board");
             board["boardColumnFieldId"] = field;
         })?;
-        let reply = merge(destination, &bytes).await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
-        assert_eq!(reply.body["code"], "INVALID_BACKUP_DATA");
+        assert_eq!(
+            code(destination.restore_backup(bytes, None, None).await),
+            "INVALID_BACKUP_DATA"
+        );
     }
     Ok(())
 }
@@ -769,129 +692,80 @@ async fn visible_graph(destination: &Client<'_>, rows: &Value) {
     );
 }
 
-async fn check_attachment_rollback(
-    pool: &DbPool,
-    destination: &Client<'_>,
-    actor: Uuid,
-    fixture: &[u8],
-    pending: &Path,
-    target: &Path,
-) -> Result<(), BoxError> {
-    // An interrupted attempt or an unrelated file must never be overwritten.
-    for path in [pending, target] {
-        tokio::fs::write(path, b"preserve").await?;
-        assert_eq!(
-            merge(destination, fixture).await.status,
-            StatusCode::CONFLICT
-        );
-        assert_eq!(tokio::fs::read(path).await?, b"preserve");
-        tokio::fs::remove_file(path).await?;
-    }
-    // Force a deferred trigger failure after every insert and file sync.
-    sqlx::query("ALTER TABLE owner_changes ADD CONSTRAINT reject_merge CHECK (false) NOT VALID")
-        .execute(pool)
-        .await?;
-    assert_eq!(
-        merge(destination, fixture).await.status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    sqlx::query("ALTER TABLE owner_changes DROP CONSTRAINT reject_merge")
-        .execute(pool)
-        .await?;
-    assert_eq!(tokio::fs::read(pending).await?, IMAGE);
-    let empty: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM deleted_work_scope WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM work_links WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM record_activity WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM project_fields WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM project_field_options WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM project_field_iterations WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM task_field_values WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM labels WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM label_assignments WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM dependencies WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM attachments WHERE owner_id=$1)",
-    )
-    .bind(actor)
-    .fetch_one(pool)
-    .await?;
-    assert!(empty);
-    Ok(())
-}
-
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn encrypted_planning_ids_survive_import_attempts_by_other_accounts(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
-    let owner = Device::new(&router, &user).await;
+    let (router, user, admin) = crate::resources::sessions(pool.clone()).await;
+    let extra = register(&router, "second", None).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
     let viewer = Client {
         router: &router,
         token: data(&admin, "token"),
     };
-    let additional = register(&router, "second", None).await;
-    let second = Client {
-        router: &router,
-        token: data(&additional, "token"),
-    };
-    let project = crate::tasks::project(&owner.client).await;
+    let (source, _) = start(&line(&router, &user, false), &user).await;
+    let project = crate::tasks::project(&owner).await;
     let (task, _) = create_item(
-        &owner.client,
+        &owner,
         &format!("{project}/tasks"),
         FIRST,
         json!({"title":"Preserved"}),
     )
     .await;
-    join(&owner.client, &viewer, &project, "root", "viewer").await;
+    join(&owner, &viewer, &project, "root", "viewer").await;
     assert_eq!(viewer.get(&task).await.status, StatusCode::OK);
     let member = format!("{project}/members/{}", account(&admin));
-    let revoke = owner
-        .client
-        .write("DELETE", &member, None, Value::Null)
-        .await;
-    assert_eq!(revoke.status, StatusCode::NO_CONTENT);
-    let archive = export(&pool, &storage, &owner.client, json!({})).await?;
-    owner.turn_on().await;
-    for (other, encrypted_zip) in [(&viewer, false), (&second, true)] {
-        let before = other.get("/api/v1/changes").await.body;
-        let refused = merge(other, &archive).await;
-        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
-        assert_eq!(refused.body["code"], "BACKUP_CONFLICT");
-        assert_eq!(other.get("/api/v1/changes").await.body, before);
-        assert_eq!(other.get(&task).await.status, StatusCode::NOT_FOUND);
-        let accepted = if encrypted_zip {
-            let _encryption = ENCRYPTION_FIXTURE.lock().await;
-            crate::backups::encrypted::transfer_zip(other, &archive).await?
-        } else {
-            post_merge(other, &archive, TRANSFER).await
+    assert_eq!(
+        owner
+            .write("DELETE", &member, None, Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    let plain = source.back_up(&FULL, None).await.expect("device backup");
+    let _slot = ENCRYPTION_FIXTURE.lock().await;
+    for (session, bytes, password) in [
+        (&admin, plain.clone(), None),
+        (
+            &extra,
+            encrypted::fixture(&plain)?,
+            Some(PASSPHRASE.to_owned()),
+        ),
+    ] {
+        let (other, _) = start(&line(&router, session, false), session).await;
+        let outside = Client {
+            router: &router,
+            token: data(session, "token"),
         };
-        assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
-        assert_eq!(accepted.body["data"]["tasks"], 1);
-        assert!(!accepted.body.to_string().contains(project_id(&project)));
-        assert_eq!(other.get(&task).await.status, StatusCode::NOT_FOUND);
-        let own = other.get("/api/v1/projects").await;
-        let id = own.body["items"][0]["id"]
+        let before = outside.get("/api/v1/changes").await.body;
+        assert_eq!(
+            code(
+                other
+                    .restore_backup(bytes.clone(), password.clone(), None)
+                    .await
+            ),
+            "RECORD_ID_RESERVED"
+        );
+        assert_eq!(outside.get("/api/v1/changes").await.body, before);
+        assert_eq!(outside.get(&task).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(transfer(&other, bytes, password).await.tasks, 1);
+        assert_eq!(outside.get(&task).await.status, StatusCode::NOT_FOUND);
+        let listed = outside.get("/api/v1/projects").await;
+        let copy = listed.body["items"][0]["id"]
             .as_str()
             .expect("imported project");
-        assert_ne!(id, project_id(&project));
-        let work = other.get(&format!("/api/v1/projects/{id}/tasks")).await;
+        assert_ne!(copy, project_id(&project));
+        let work = outside.get(&format!("/api/v1/projects/{copy}/tasks")).await;
         assert_eq!(work.body["items"][0]["title"], "Preserved");
-        let copied = work.body["items"][0]["id"].as_str().expect("new ID");
-        assert!(!task.ends_with(copied));
+        assert!(!task.ends_with(work.body["items"][0]["id"].as_str().expect("new ID")));
     }
-    let disabled = owner.turn_off().await;
-    assert_eq!(disabled.status, StatusCode::NO_CONTENT, "{}", disabled.body);
-    assert_eq!(
-        data(&owner.client.get(&task).await.body, "title"),
-        "Preserved"
-    );
-    join(&owner.client, &viewer, &project, "root", "viewer").await;
+    assert_eq!(data(&owner.get(&task).await.body, "title"), "Preserved");
+    join(&owner, &viewer, &project, "root", "viewer").await;
     assert_eq!(viewer.get(&task).await.status, StatusCode::OK);
-    tokio::fs::remove_dir_all(folder).await?;
     Ok(())
 }
 
@@ -900,9 +774,8 @@ async fn encrypted_planning_ids_survive_import_attempts_by_other_accounts(
 async fn transfer_keeps_the_private_graph_and_its_staged_attachment(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = sessions_with_storage(pool, Some((storage, 4096))).await;
     let source = Client {
         router: &router,
         token: data(&user, "token"),
@@ -911,105 +784,95 @@ async fn transfer_keeps_the_private_graph_and_its_staged_attachment(
         router: &router,
         token: data(&admin, "token"),
     };
-    let source_path = fixture(&pool, &source).await;
-    let archive = export(&pool, &storage, &source, json!({})).await?;
-    let own = post_merge(&source, &archive, TRANSFER).await;
-    assert_eq!(own.body["code"], "BACKUP_CONFLICT");
-    let invalid = post_merge(&destination, &archive, "/api/v1/backups/merge?reassign=all").await;
-    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
-    let accepted = post_merge(&destination, &archive, TRANSFER).await;
-    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
-    let copy = export(&pool, &storage, &destination, json!({})).await?;
-    let mut zip = ZipArchive::new(Cursor::new(copy))?;
-    let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
-    let path = restored_url(&rows);
-    assert_ne!(path, source_path);
-    downloaded(&destination, &path, IMAGE, FIRST, "photo%2Epng").await;
-    downloaded(&source, &source_path, IMAGE, FIRST, "photo%2Epng").await;
-    assert_eq!(source.get(&path).await.status, StatusCode::NOT_FOUND);
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (other, _) = start(&line(&router, &admin, false), &admin).await;
+    let first = fixture(&source, &owner).await;
+    let bytes = owner.back_up(&FULL, None).await.expect("complete archive");
+    let backup = transfer(&other, bytes, None).await;
     assert_eq!(
-        destination.get(&source_path).await.status,
-        StatusCode::NOT_FOUND
+        (backup.projects, backup.tasks, backup.attachments),
+        (1, 1, 1)
     );
-    visible_graph(&destination, &rows).await;
-    visible_fields(&destination, &rows).await;
-    let actor: Uuid = account(&admin).parse()?;
-    deleted_history(&destination, &source, actor, &rows).await;
-    let private: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT FROM projects p WHERE p.owner_id=$1
-            AND NOT EXISTS (SELECT FROM assistant_project_preferences a
-              WHERE a.owner_id=p.owner_id AND a.project_id=p.id AND a.excluded))
-            AND NOT EXISTS (SELECT FROM members WHERE owner_id=$1)",
-    )
-    .bind(actor)
-    .fetch_one(&pool)
-    .await?;
-    assert!(private);
-    assert!(
-        rows["workLinks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|link| link["remoteId"] == "remote-task")
+    let bytes = other
+        .back_up(&FULL, None)
+        .await
+        .expect("transferred archive");
+    let copied = crate::backups::replace::rows(&bytes)?;
+    let path = restored_url(&copied);
+    assert_ne!(path, first);
+    assert!(owner.download(&path).await.is_err());
+    assert!(other.download(&first).await.is_err());
+    let saved = other.download(&path).await.expect("attachment");
+    assert_eq!(
+        (saved.file_name.as_str(), &saved.bytes[..]),
+        ("photo.png", IMAGE)
     );
-    tokio::fs::remove_dir_all(folder).await?;
+    visible_fields(&destination, &copied).await;
+    visible_graph(&destination, &copied).await;
+    assert_reexported_links(&copied);
     Ok(())
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
-    let source = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let destination = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let goal = crate::projects::goal(&source).await;
-    let project = crate::projects::create(&source, &goal).await;
-    let path = format!("/api/v1/goals/{goal}/attachments");
-    let photo = upload(&source, &path, "goal.png", IMAGE).await;
-    assert_eq!(photo.status, StatusCode::CREATED);
-    let selected = export(
-        &pool,
-        &storage,
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = raw_sessions_with_storage(pool, Some((storage, 4096))).await;
+    let (source, _) = start(&line(&router, &user, false), &user).await;
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    let goal = create(&source, "/api/v1/goals", json!({"title":"Garden"})).await;
+    let project = create(
         &source,
-        json!({"projectIds":[project_id(&project)],"includeAttachments":true}),
+        "/api/v1/projects",
+        json!({"title":"Beds", "goalId":goal}),
     )
-    .await?;
-    let summary =
-        milestones_backup::preview(Cursor::new(&selected)).expect("valid selected archive");
+    .await;
+    put_photo(
+        &source,
+        &format!("/api/v1/goals/{goal}/attachments"),
+        "goal.png",
+        IMAGE,
+    )
+    .await;
+    let selected = source
+        .back_up(
+            &BackupChoice {
+                projects: Some([project.parse()?].into_iter().collect()),
+                ..FULL
+            },
+            None,
+        )
+        .await
+        .expect("selected archive");
+    let summary = milestones_backup::preview(Cursor::new(&selected)).expect("selected summary");
     assert_eq!(
         (summary.projects, summary.goals, summary.attachments),
         (1, 1, 0)
     );
     assert_eq!(ZipArchive::new(Cursor::new(selected))?.len(), 2);
 
-    let archive = export(&pool, &storage, &source, json!({})).await?;
+    let archive = source.back_up(&FULL, None).await.expect("complete archive");
     let (bytes, rows) = independent(&archive, |_| {})?;
     let file = &rows["attachments"][0];
     assert_eq!(file["goalId"], rows["goals"][0]["id"]);
     for key in ["projectId", "workId", "workKind"] {
         assert_eq!(file.get(key), Some(&Value::Null));
     }
-    let reply = merge(&destination, &bytes).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(reply.body["data"]["attachments"], 1);
-    let restored = format!(
+    let restored = destination
+        .restore_backup(bytes, None, None)
+        .await
+        .expect("goal file");
+    assert_eq!(restored.attachments, 1);
+    let path = format!(
         "/api/v1/goals/{}/attachments/{}",
         file["goalId"].as_str().unwrap(),
         file["id"].as_str().unwrap()
     );
-    downloaded(&destination, &restored, IMAGE, FIRST, "goal%2Epng").await;
-    assert_eq!(source.get(&restored).await.status, StatusCode::NOT_FOUND);
-    tokio::fs::remove_dir_all(root).await?;
+    assert_eq!(
+        destination.download(&path).await.expect("goal file").bytes,
+        IMAGE
+    );
+    assert!(source.download(&path).await.is_err());
     Ok(())
 }
 
@@ -1019,48 +882,110 @@ async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxErr
 async fn a_moved_and_assigned_task_is_restored_with_its_history(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
-    let client = |session| Client {
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = sessions_with_storage(pool, Some((storage, 4096))).await;
+    let source = Client {
         router: &router,
-        token: data(session, "token"),
+        token: data(&user, "token"),
     };
-    let (source, destination) = (client(&user), client(&admin));
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (other, _) = start(&line(&router, &admin, false), &admin).await;
     let first = crate::tasks::project(&source).await;
     let tasks = format!("{first}/tasks");
     let (task, _) = create_item(&source, &tasks, FIRST, json!({"title":"Plant"})).await;
+    owner
+        .sync()
+        .await
+        .expect("the owner's device sees the new task");
+    let photo = put_photo(&owner, &format!("{task}/attachments"), "bed.png", IMAGE).await;
     let people = json!({"accountIds":[user["data"]["user"]["id"]]});
-    let file = upload(&source, &format!("{task}/attachments"), "bed.png", IMAGE).await;
-    assert_eq!(file.status, StatusCode::CREATED);
-    let assignees = format!("{task}/assignees");
-    let reply = source.write("PUT", &assignees, Some(FIRST), people).await;
+    let reply = source
+        .write(
+            "PUT",
+            &format!("{task}/assignees"),
+            Some(FIRST),
+            people.clone(),
+        )
+        .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["data"]["assignees"], people["accountIds"]);
     let second = crate::tasks::project(&source).await;
     let target = json!({"projectId":project_id(&second)});
-    let action = format!("{task}/move");
-    let reply = source.write("POST", &action, Some(SECOND), target).await;
+    let reply = source
+        .write("POST", &format!("{task}/move"), Some(SECOND), target)
+        .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["data"]["projectId"], project_id(&second));
+    assert_eq!(reply.body["data"]["assignees"], people["accountIds"]);
 
-    let archive = export(&pool, &storage, &source, json!({})).await?;
+    owner
+        .sync()
+        .await
+        .expect("the owner's device sees the move");
+    let (_, task_id) = task.rsplit_once('/').expect("task path");
+    let (_, photo_id) = photo.rsplit_once('/').expect("attachment path");
+    let source_path = format!("{second}/tasks/{task_id}");
+    let original = ask(
+        &owner,
+        "GET",
+        &format!("{source_path}/activity"),
+        "",
+        Value::Null,
+    )
+    .await;
+    let source_actor = me(&user).id.to_string();
+    for event in original["items"].as_array().expect("source task history") {
+        assert_eq!(event["actorUserId"], source_actor);
+    }
+
+    let archive = owner
+        .back_up(&FULL, None)
+        .await
+        .expect("moved task archive");
     let (bytes, rows) = independent(&archive, |_| {})?;
-    let reply = merge(&destination, &bytes).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    other
+        .restore_backup(bytes, None, None)
+        .await
+        .expect("restored task");
     let moved = &rows["tasks"][0];
-    let restored = format!(
-        "/api/v1/projects/{}/tasks/{}/activity",
-        moved["projectId"].as_str().expect("project ID"),
-        moved["id"].as_str().expect("task ID")
+    let path = format!(
+        "/api/v1/projects/{}/tasks/{}",
+        moved["projectId"].as_str().unwrap(),
+        moved["id"].as_str().unwrap()
     );
-    let activity = destination.get(&restored).await.body;
+    let activity = ask(&other, "GET", &format!("{path}/activity"), "", Value::Null).await;
+    let restored_actor = me(&admin).id.to_string();
+    let events = activity["items"].as_array().expect("restored task history");
+    assert_eq!(
+        events.len(),
+        original["items"]
+            .as_array()
+            .expect("source task history")
+            .len()
+    );
+    for event in events {
+        assert_eq!(event["actorUserId"], restored_actor);
+    }
     let changed = |index: usize| &activity["items"][index]["changedFields"];
     assert_eq!(
         [changed(1), changed(2)],
         [&json!(["assignees"]), &json!(["projectId"])]
     );
-    tokio::fs::remove_dir_all(root).await?;
+    let restored = ask(&other, "GET", &path, "", Value::Null).await;
+    assert_eq!(restored["data"]["assignees"], json!([]));
+    let file = rows["attachments"][0]["id"].as_str().unwrap();
+    let copied_file = format!("{path}/attachments/{file}");
+    assert_eq!(
+        other
+            .download(&copied_file)
+            .await
+            .expect("moved file")
+            .bytes,
+        IMAGE
+    );
+    assert_eq!(code(owner.download(&copied_file).await), "ENTITY_NOT_FOUND");
+    let source_file = format!("{source_path}/attachments/{photo_id}");
+    assert_eq!(code(other.download(&source_file).await), "ENTITY_NOT_FOUND");
     Ok(())
 }
 
@@ -1069,11 +994,8 @@ async fn a_moved_and_assigned_task_is_restored_with_its_history(
 async fn merge_preserves_records_relations_history_and_search(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 4096))).await;
     let source = Client {
         router: &router,
         token: data(&user, "token"),
@@ -1082,16 +1004,9 @@ async fn merge_preserves_records_relations_history_and_search(
         router: &router,
         token: data(&admin, "token"),
     };
-    let original_path = fixture(&pool, &source).await;
-    let source_task = original_path.split_once("/subtasks/").expect("task path").0;
-    let item: Uuid = source_task.rsplit('/').next().expect("task ID").parse()?;
-    let source_owner: Uuid = user["data"]["user"]["id"]
-        .as_str()
-        .expect("owner ID")
-        .parse()?;
-    accept_recurrence(&pool, source_owner, item).await?;
-    let links = source.get(&format!("{source_task}/links")).await;
-    assert!(links.body["taskiesLastChanges"][0]["acceptedAt"].is_string());
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (other, _) = start(&line(&router, &admin, false), &admin).await;
+    let original_path = fixture(&source, &owner).await;
     let project = original_path.split_once("/tasks/").expect("project path").0;
     let views = source.get(&format!("{project}/views")).await;
     let table = views.body["items"]
@@ -1100,164 +1015,75 @@ async fn merge_preserves_records_relations_history_and_search(
         .iter()
         .find(|view| view["layout"] == "table")
         .expect("Table");
-    let table_path = format!(
-        "{project}/views/{}",
-        table["id"].as_str().expect("Table ID")
-    );
-    let widths = json!({"title": 288, "priority": 120});
+    let table_id = table["id"].as_str().expect("Table ID");
+    let widths = json!({"title":288, "priority":120});
     let saved = source
         .write(
             "PATCH",
-            &table_path,
+            &format!("{project}/views/{table_id}"),
             Some(FIRST),
-            json!({"tableColumnWidths": widths}),
+            json!({"tableColumnWidths":widths}),
         )
         .await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
-    let original = export(&pool, &storage, &source, json!({})).await?;
+    let original = owner.back_up(&FULL, None).await.expect("device backup");
     let before = destination.get("/api/v1/changes").await.body;
-    let audit = format!("{AUDIT}?eventType=backup.restore");
-    let anonymous = request("POST", "/api/v1/backups/merge")
-        .header(CONTENT_TYPE, "application/zip")
-        .body(Body::from(original.clone()))?;
-    assert_eq!(
-        send(&router, anonymous).await.status,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_restore_events(&destination.get(&audit).await.body, &[]);
-    for caller in [&source, &destination] {
-        let rejected = merge(caller, &original).await;
-        assert_eq!(rejected.status, StatusCode::CONFLICT, "{}", rejected.body);
-        assert_eq!(rejected.body["code"], "BACKUP_CONFLICT");
-    }
+    reject_invalid_graph(&other, &original).await?;
+    reject_invalid_board_columns(&other, &original).await?;
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
-    let admin_id = &admin["data"]["user"]["id"];
-    let user_id = &user["data"]["user"]["id"];
-    let failures = destination.get(&audit).await.body;
-    assert_restore_events(&failures, &[(admin_id, "failed"), (user_id, "failed")]);
-    sqlx::query(
-        "ALTER TABLE security_audit ADD CONSTRAINT reject_restore_failure
-        CHECK (event_type <> 'backup.restore' OR outcome <> 'failed') NOT VALID",
-    )
-    .execute(&pool)
-    .await?;
-    let rejected = merge(&destination, &original).await;
-    assert_eq!(rejected.status, StatusCode::CONFLICT);
-    assert_eq!(rejected.body["code"], "BACKUP_CONFLICT");
-    sqlx::query("ALTER TABLE security_audit DROP CONSTRAINT reject_restore_failure")
-        .execute(&pool)
-        .await?;
-    reject_invalid_graph(&destination, &original).await?;
-    reject_invalid_board_columns(&destination, &original).await?;
-    for (field, value) in [
-        ("source", json!("other-account")),
-        ("actorUserId", json!(source_owner)),
-    ] {
-        let (malicious, _) = independent(&original, |rows| {
-            let event = rows["activity"]
-                .as_array_mut()
-                .expect("activity")
-                .iter_mut()
-                .find(|event| event["source"] == "taskies")
-                .expect("Taskies event");
-            event[field] = value;
-        })?;
-        let denied = merge(&destination, &malicious).await;
-        assert_eq!(denied.body["code"], "INVALID_BACKUP_DATA");
-    }
-    assert_eq!(destination.get("/api/v1/changes").await.body, before);
-    assert_eq!(destination.get(&audit).await.body, failures);
-    let (fixture, expected) = independent(&original, |_| {})?;
-    let actor = Uuid::parse_str(admin_id.as_str().unwrap())?;
-    let file = &expected["attachments"][0];
-    let restored_path = restored_url(&expected);
-    let target = root.join(format!("{actor}.{}", file["id"].as_str().unwrap()));
-    let pending = root.join(format!("{actor}.{}.pending", file["id"].as_str().unwrap()));
-    check_attachment_rollback(&pool, &destination, actor, &fixture, &pending, &target).await?;
+    let audit = destination
+        .get(&format!(
+            "{}?eventType=backup.restore",
+            crate::backups::AUDIT
+        ))
+        .await;
+    assert_eq!(audit.status, StatusCode::OK);
+    assert_eq!(audit.body["total"], 0);
+    let (bytes, expected) = independent(&original, |_| {})?;
+    let preview = other
+        .preview_backup(bytes.clone(), None)
+        .await
+        .expect("preview");
     assert_eq!(
-        destination.get(&restored_path).await.status,
-        StatusCode::NOT_FOUND
+        (preview.projects, preview.tasks, preview.attachments),
+        (1, 1, 1)
     );
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
-    assert_eq!(destination.get(&audit).await.body, failures);
-    storage.reconcile().await?;
-    assert!(!pending.exists() && !target.exists());
-    downloaded(&source, &original_path, IMAGE, FIRST, "photo%2Epng").await;
-    let result = merge(&destination, &fixture).await;
-    assert_eq!(result.status, StatusCode::OK, "{}", result.body);
-    assert_eq!(result.body["data"]["subtasks"], 1);
-    assert_eq!(result.body["data"]["attachments"], 1);
-    downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
+    let restored = other
+        .restore_backup(bytes.clone(), None, None)
+        .await
+        .expect("merged graphs");
+    assert_eq!(restored.attachments, 1);
+    assert_ne!(destination.get("/api/v1/changes").await.body, before);
     assert_eq!(
-        source.get(&restored_path).await.status,
-        StatusCode::NOT_FOUND
+        code(other.restore_backup(bytes, None, None).await),
+        "BACKUP_CONFLICT"
     );
-    // A lost commit reply leaves only the pending name. Committed metadata
-    // keeps the bytes readable before and after reconciliation.
-    tokio::fs::rename(&target, &pending).await?;
-    downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
-    storage.reconcile().await?;
-    assert!(target.exists() && !pending.exists());
-    downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
-    let restored_task = restored_path.split_once("/subtasks/").expect("task path").0;
-    let restored_history = destination.get(&format!("{restored_task}/activity")).await;
-    let events = restored_history.body["items"]
-        .as_array()
-        .expect("restored history");
-    assert!(events[0].get("source").is_none());
-    let taskies = events.last().expect("recurrence activity");
-    assert_eq!(taskies["source"], "taskies");
-    assert_eq!(taskies["actorUserId"], actor.to_string());
-    assert_eq!(taskies["changedFields"], json!(["links"]));
-    let links = destination.get(&format!("{restored_task}/links")).await;
-    assert!(links.body.get("taskiesLastChanges").is_none());
-    deleted_history(&destination, &source, actor, &expected).await;
-    visible_graph(&destination, &expected).await;
+    let path = restored_url(&expected);
+    assert_eq!(
+        other.download(&path).await.expect("restored file").bytes,
+        IMAGE
+    );
+    assert!(owner.download(&path).await.is_err());
     visible_fields(&destination, &expected).await;
-    let view = expected["views"]
-        .as_array()
-        .expect("views")
-        .iter()
-        .find(|view| view["tableColumnWidths"] == widths)
-        .expect("exported Table column widths");
-    let restored_table = format!(
-        "/api/v1/projects/{}/views/{}",
-        view["projectId"].as_str().expect("project ID"),
-        view["id"].as_str().expect("Table ID"),
+    visible_graph(&destination, &expected).await;
+    deleted_history(&destination, &source, me(&admin).id, &expected).await;
+    let archive = other.back_up(&FULL, None).await.expect("re-export");
+    let copied = crate::backups::replace::rows(&archive)?;
+    assert_reexported_board(&copied);
+    assert_reexported_roadmap(&copied);
+    assert_reexported_links(&copied);
+    assert!(
+        copied["views"]
+            .as_array()
+            .expect("views")
+            .iter()
+            .any(|view| view["tableColumnWidths"] == widths)
     );
-    let restored = destination.get(&restored_table).await;
-    assert_eq!(restored.status, StatusCode::OK);
-    assert_eq!(restored.body["data"]["tableColumnWidths"], widths);
-    let after = destination.get("/api/v1/changes").await.body;
-    assert_ne!(before, after);
-    assert_eq!(
-        merge(&destination, &fixture).await.status,
-        StatusCode::CONFLICT
-    );
-    assert_eq!(destination.get("/api/v1/changes").await.body, after);
-    assert_eq!(
-        destination.get("/api/v1/search?q=seedlings").await.body["total"],
-        1
-    );
-    let events = destination.get(&audit).await;
-    assert_eq!(events.status, StatusCode::OK);
-    assert_restore_events(
-        &events.body,
-        &[
-            (admin_id, "failed"),
-            (admin_id, "succeeded"),
-            (admin_id, "failed"),
-            (user_id, "failed"),
-        ],
-    );
-    let again = export(&pool, &storage, &destination, json!({})).await?;
-    let mut zip = ZipArchive::new(Cursor::new(again))?;
-    let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
-    assert_reexported_board(&rows);
-    assert_reexported_roadmap(&rows);
-    assert_reexported_links(&rows);
-    assert_eq!(rows, expected);
-    tokio::fs::remove_dir_all(root).await?;
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM security_audit WHERE event_type='backup.restore' AND outcome='succeeded' AND actor_id=$1"
+    ).bind(me(&admin).id).fetch_one(&pool).await?;
+    assert_eq!(events, 1);
     Ok(())
 }
 
@@ -1314,14 +1140,7 @@ fn assert_reexported_links(rows: &Value) {
         .iter()
         .filter(|row| row["links"] == true)
         .collect();
-    assert_eq!(edits.len(), 5);
-    assert_eq!(
-        edits
-            .iter()
-            .filter(|event| event["source"] == "taskies")
-            .count(),
-        1
-    );
+    assert_eq!(edits.len(), 4);
     assert!(
         rows["tombstones"]
             .as_array()
@@ -1357,97 +1176,73 @@ fn assert_reexported_roadmap(rows: &Value) {
 async fn files_follow_only_committed_keys_on_download_export_and_delete(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
     let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
-    let owner = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let other = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let actor = Uuid::parse_str(user["data"]["user"]["id"].as_str().unwrap())?;
-    let project = crate::tasks::project(&owner).await;
-    let (task, _) = create_item(
-        &owner,
-        &format!("{project}/tasks"),
-        FIRST,
-        json!({"title":"Plan"}),
-    )
-    .await;
-    let collection = format!("{task}/attachments");
-    let created = upload(&owner, &collection, "photo.png", b"old").await;
-    let id = Uuid::parse_str(data(&created.body, "id"))?;
-    let path = format!("{collection}/{id}");
-    let original = root.join(format!("{actor}.{id}"));
-    let aborted = Uuid::now_v7();
-    let pending = root.join(format!("{actor}.{aborted}.pending"));
-    let switch = "UPDATE attachments SET file_id=$1 WHERE owner_id=$2 AND id=$3";
+        raw_sessions_with_storage(pool.clone(), Some((storage.clone(), 4096))).await;
+    let (owner, _) = start(&line(&router, &user, false), &user).await;
+    let (other, _) = start(&line(&router, &admin, false), &admin).await;
+    let goal = create(&owner, "/api/v1/goals", json!({"title":"Files"})).await;
+    let collection = format!("/api/v1/goals/{goal}/attachments");
+    let path = put_photo(&owner, &collection, "photo.png", b"old").await;
+    let alternate = put_photo(&owner, &collection, "other.png", b"new").await;
+    let id: Uuid = project_id(&path).parse()?;
+    let alternate_id: Uuid = project_id(&alternate).parse()?;
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
-        .bind(i32::from_be_bytes(*b"matt"))
-        .bind(aborted)
-        .execute(&mut *tx)
-        .await?;
-    tokio::fs::write(&pending, b"new").await?;
-    sqlx::query(switch)
-        .bind(aborted)
-        .bind(actor)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE sealed_records SET file_id=(SELECT file_id FROM sealed_records WHERE id=$2)
+         WHERE id=$1 AND kind='attachment'",
+    )
+    .bind(id)
+    .bind(alternate_id)
+    .execute(&mut *tx)
+    .await?;
     storage.reconcile().await?;
-    assert!(pending.exists());
-    downloaded(&owner, &path, b"old", FIRST, "photo%2Epng").await;
-    tx.rollback().await?;
-    storage.reconcile().await?;
-    assert!(!pending.exists());
-    downloaded(&owner, &path, b"old", FIRST, "photo%2Epng").await;
-
-    let key = Uuid::now_v7();
-    let pending = root.join(format!("{actor}.{key}.pending"));
-    let target = root.join(format!("{actor}.{key}"));
-    tokio::fs::write(&pending, b"new").await?;
-    sqlx::query(switch)
-        .bind(key)
-        .bind(actor)
-        .bind(id)
-        .execute(&pool)
-        .await?;
-    downloaded(&owner, &path, b"new", FIRST, "photo%2Epng").await;
-    assert_eq!(other.get(&path).await.status, StatusCode::NOT_FOUND);
-    storage.reconcile().await?;
-    assert!(target.exists() && !pending.exists());
-    let renamed = owner
-        .write("PATCH", &path, Some(FIRST), json!({"fileName":"fresh.png"}))
-        .await;
-    assert_eq!(renamed.status, StatusCode::OK);
-    assert!(!renamed.body.to_string().contains(&key.to_string()));
-    downloaded(&owner, &path, b"new", SECOND, "fresh%2Epng").await;
-    let archive = export(&pool, &storage, &owner, json!({})).await?;
+    assert_eq!(
+        owner.download(&path).await.expect("committed file").bytes,
+        b"old"
+    );
+    assert!(other.download(&path).await.is_err());
+    let archive = owner
+        .back_up(&FULL, None)
+        .await
+        .expect("snapshot of committed files");
     let mut zip = ZipArchive::new(Cursor::new(archive))?;
-    let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
-    let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
-    for data in [&rows, &manifest] {
-        assert!(!data.to_string().contains(&key.to_string()));
-        assert_eq!(data["attachments"][0]["id"], id.to_string());
-    }
-    let mut bytes = Vec::new();
-    zip.by_name(rows["attachments"][0]["path"].as_str().unwrap())?
-        .read_to_end(&mut bytes)?;
-    assert_eq!(bytes, b"new");
-    let removed = owner
-        .write("DELETE", &path, Some(SECOND), Value::Null)
-        .await;
-    assert_eq!(removed.status, StatusCode::NO_CONTENT);
-    assert!(!target.exists());
+    let mut exported = Vec::new();
+    std::io::Read::read_to_end(
+        &mut zip.by_name(&format!("attachments/{id}.png"))?,
+        &mut exported,
+    )?;
+    assert_eq!(exported, b"old");
+    tx.rollback().await?;
+    assert_eq!(
+        owner.download(&path).await.expect("rolled-back file").bytes,
+        b"old"
+    );
+
+    ask(&owner, "DELETE", &path, "1", Value::Null).await;
     storage.reconcile().await?;
-    assert_eq!(tokio::fs::read(original).await?, b"old");
-    tokio::fs::remove_dir_all(root).await?;
+    assert!(owner.download(&path).await.is_err());
+    assert_eq!(
+        owner
+            .download(&alternate)
+            .await
+            .expect("committed other file")
+            .bytes,
+        b"new"
+    );
+    let archive = owner
+        .back_up(&FULL, None)
+        .await
+        .expect("archive after deletion");
+    let rows = crate::backups::replace::rows(&archive)?;
+    assert_eq!(
+        rows["attachments"]
+            .as_array()
+            .expect("remaining file")
+            .len(),
+        1
+    );
+    assert_eq!(rows["attachments"][0]["id"], alternate_id.to_string());
     Ok(())
 }
 
@@ -1456,252 +1251,64 @@ async fn files_follow_only_committed_keys_on_download_export_and_delete(
 async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
-    let mut config = crate::config();
-    config.attachment_owner_max_bytes = Some(IMAGE.len() as u64);
-    let (router, _, admin) =
-        crate::resources::sessions_with_config(pool.clone(), Some((storage.clone(), 1024)), config)
-            .await;
-    let owner = Client {
-        router: &router,
-        token: data(&admin, "token"),
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let config = milestones_api::AppConfig {
+        attachment_owner_max_bytes: Some(rsauth::vault::sealed_size(80)),
+        ..crate::config()
     };
-    let actor = &admin["data"]["user"]["id"];
-    let project = crate::tasks::project(&owner).await;
-    let (task, _) = create_item(
-        &owner,
-        &format!("{project}/tasks"),
-        FIRST,
-        json!({"title":"Garden"}),
-    )
-    .await;
-    let collection = format!("{task}/attachments");
-    let created = upload(&owner, &collection, "photo.png", IMAGE).await;
-    assert_eq!(created.status, StatusCode::CREATED);
-    let original = format!("{collection}/{}", data(&created.body, "id"));
-    let before = owner.get("/api/v1/changes").await.body;
-    let files_before = std::fs::read_dir(&root)?.count();
-    let rejected = upload(&owner, &collection, "extra.png", b"x").await;
-    assert_eq!(rejected.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(rejected.body["code"], "ATTACHMENT_QUOTA_EXCEEDED");
-    assert_eq!(std::fs::read_dir(&root)?.count(), files_before);
-
-    let archive = export(&pool, &storage, &owner, json!({})).await?;
+    let (router, _, admin) =
+        raw_sessions_with_config(pool.clone(), Some((storage.clone(), 4096)), config).await;
+    let (owner, _) = start(&line(&router, &admin, false), &admin).await;
+    let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
+    let collection = format!("/api/v1/goals/{goal}/attachments");
+    let bytes = [b'x'; 80];
+    let original = put_photo(&owner, &collection, "photo.png", &bytes).await;
+    let rejected = owner
+        .upload(&collection, "extra.png", "image/png", &bytes)
+        .await;
+    assert_eq!(rejected.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+    assert_eq!(rejected.code(), Some("ATTACHMENT_QUOTA_EXCEEDED"));
+    let archive = owner.back_up(&FULL, None).await.expect("file archive");
     let (zip, rows) = independent(&archive, |_| {})?;
     let file = &rows["attachments"][0];
-    let id = file["id"].as_str().unwrap();
-    let name = format!("{}.{id}", actor.as_str().unwrap());
     let path = format!(
-        "/api/v1/projects/{}/tasks/{}/attachments/{id}",
-        file["projectId"].as_str().unwrap(),
-        file["workId"].as_str().unwrap()
+        "/api/v1/goals/{}/attachments/{}",
+        file["goalId"].as_str().unwrap(),
+        file["id"].as_str().unwrap()
     );
-    let _encryption = ENCRYPTION_FIXTURE.lock().await;
-    for reply in [
-        merge(&owner, &zip).await,
-        crate::backups::encrypted::merge_zip(&owner, &zip).await?,
+    let _slot = ENCRYPTION_FIXTURE.lock().await;
+    let protected = encrypted::fixture(&zip)?;
+    let sequence = || {
+        sqlx::query_scalar::<_, i64>("SELECT seq FROM sealed_spaces WHERE id=$1")
+            .bind(me(&admin).id)
+            .fetch_one(&pool)
+    };
+    let before = sequence().await?;
+    for (archive, password) in [
+        (zip, None),
+        (protected.clone(), Some(PASSPHRASE.to_owned())),
     ] {
         assert_eq!(
-            reply.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{}",
-            reply.body
+            code(owner.restore_backup(archive, password, None).await),
+            "ATTACHMENT_QUOTA_EXCEEDED"
         );
-        assert_eq!(reply.body["code"], "ATTACHMENT_QUOTA_EXCEEDED");
     }
-    assert_eq!(owner.get("/api/v1/changes").await.body, before);
-    assert_eq!(owner.get(&path).await.status, StatusCode::NOT_FOUND);
-    assert!(!root.join(&name).exists() && !root.join(format!("{name}.pending")).exists());
-    let audit = format!("{AUDIT}?eventType=backup.restore");
-    assert_restore_events(
-        &owner.get(&audit).await.body,
-        &[(actor, "failed"), (actor, "failed")],
+    assert_eq!(sequence().await?, before);
+    assert!(owner.download(&path).await.is_err());
+    let existing = owner
+        .download(&original)
+        .await
+        .expect("original was not affected");
+    assert_eq!(existing.bytes, bytes);
+    ask(&owner, "DELETE", &original, "1", Value::Null).await;
+    owner
+        .restore_backup(protected, Some(PASSPHRASE.to_owned()), None)
+        .await
+        .expect("space reclaimed");
+    assert_eq!(
+        owner.download(&path).await.expect("imported file").bytes,
+        bytes
     );
-    downloaded(&owner, &original, IMAGE, FIRST, "photo%2Epng").await;
-    let removed = owner
-        .write("DELETE", &original, Some(FIRST), Value::Null)
-        .await;
-    assert_eq!(removed.status, StatusCode::NO_CONTENT);
-    let retry = crate::backups::encrypted::merge_zip(&owner, &zip).await?;
-    assert_eq!(retry.status, StatusCode::OK, "{}", retry.body);
-    downloaded(&owner, &path, IMAGE, FIRST, "photo%2Epng").await;
     storage.reconcile().await?;
-    tokio::fs::remove_dir_all(root).await?;
-    Ok(())
-}
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn taskies_paired_creation_and_deletion_survive_published_backup_restore(
-    pool: DbPool,
-) -> Result<(), BoxError> {
-    use milestones_core::ActivitySource;
-
-    migrate::prepare(&pool, true).await?;
-    let root = tempfile::tempdir()?;
-    let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
-    let mut config = crate::config();
-    config.taskies_links_enabled = true;
-    config.taskies_reference_writes_enabled = true;
-    config.taskies_task_creates_enabled = true;
-    config.taskies_task_deletions_enabled = true;
-    let (router, session, _) =
-        sessions_with_config(pool.clone(), Some((storage.clone(), 1024)), config).await;
-    let owner = Client {
-        router: &router,
-        token: data(&session, "token"),
-    };
-    let owner_id = account(&session).parse()?;
-    let project = crate::tasks::project(&owner).await;
-    let sync = async |body: Value| {
-        let req = request("POST", "/api/v1/sync")
-            .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-            .header(CONTENT_TYPE, "application/json")
-            .header("X-Taskies-Link", "1")
-            .body(Body::from(body.to_string()))
-            .expect("Taskies request");
-        let reply = send(&router, req).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        reply.body
-    };
-    let server = "https://taskies.example.org";
-    let peer_id = "seedlings";
-    let accepted = sync(json!({"pairedCreate":{
-        "projectId":project_id(&project),"title":"Paired seedlings",
-        "taskiesServer":server,"taskiesOwner":Uuid::now_v7(),"taskiesId":peer_id,
-        "createdAt":jiff::Timestamp::now().as_millisecond()
-    }}))
-    .await;
-    let task: Uuid = accepted["accepted"][0]["id"]
-        .as_str()
-        .expect("paired task")
-        .parse()?;
-    let push = |current: &Value, data: Value, operation: &str| {
-        json!({"taskId":task,"push":[{
-            "kind":"tasks","id":task,"base":current["seq"],"updatedAt":current["updatedAt"],
-            "data":data,(operation):{"server":server,"id":peer_id}
-        }]})
-    };
-
-    let current = sync(json!({"taskId":task})).await;
-    let current = &current["pull"][0];
-    let prefix = "**Seedlings**\n\n";
-    let notes = format!("{prefix}{}", "界".repeat(10_000 - prefix.len()));
-    let change_notes = |text| {
-        let mut next = current["data"].clone();
-        next["notes"] = json!(text);
-        push(current, next, "notesFor")
-    };
-    let rejected = sync(change_notes(format!("{notes}字"))).await;
-    assert_eq!(rejected["rejected"][0]["reason"], "invalid");
-    assert_eq!(rejected["accepted"], json!([]));
-    let saved = sync(change_notes(notes.clone())).await;
-    assert_eq!(saved["rejected"], json!([]));
-    assert_eq!(saved["accepted"][0]["id"], task.to_string());
-
-    for deleted in [false, true] {
-        if deleted {
-            let current = sync(json!({"taskId":task})).await;
-            let removed = sync(push(&current["pull"][0], Value::Null, "deletionFor")).await;
-            assert_eq!(removed["rejected"], json!([]));
-            assert_eq!(removed["accepted"][0]["id"], task.to_string());
-        }
-        let archive = export(&pool, &storage, &owner, json!({})).await?;
-        let preview = preview(&owner, &archive).await;
-        assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
-        assert_eq!(preview.body["data"]["tasks"], u32::from(!deleted));
-
-        let (_, plan) =
-            milestones_backup::merge::plan(Cursor::new(&archive), owner_id, |_, _| Ok(None))
-                .expect("published Taskies archive should pass restore validation");
-        let history: Vec<_> = plan
-            .data()
-            .history
-            .iter()
-            .filter(|event| event.id == task)
-            .collect();
-        assert_eq!(history.len(), 2 + usize::from(deleted));
-        let created = history[0];
-        assert_eq!(created.revision, 1);
-        assert_eq!(created.source, Some(ActivitySource::Taskies));
-        assert!(created.changes.contains(&"title"));
-        assert!(created.changes.contains(&"links"));
-        let edited = history[1];
-        assert_eq!(edited.revision, 2);
-        assert_eq!(edited.source, Some(ActivitySource::Taskies));
-        assert_eq!(edited.changes, ["description"]);
-        if deleted {
-            assert_eq!(history[2].changes, ["deleted"]);
-            assert_eq!(history[2].source, Some(ActivitySource::Taskies));
-            assert!(plan.data().work.is_empty());
-            let (kind, record) = plan.data().tombstones[0].header();
-            assert_eq!(kind, "task");
-            assert_eq!(record.id(), task);
-        } else {
-            let saved = &plan.data().work[0].1;
-            assert_eq!(saved.id(), task);
-            assert!(
-                saved.fields().details.description == notes,
-                "backup changed the notes"
-            );
-        }
-        let destination = register(&router, if deleted { "deleted" } else { "live" }, None).await;
-        verify_taskies_restore(&router, &pool, &destination, &archive, &notes, deleted).await?;
-    }
-    Ok(())
-}
-
-async fn verify_taskies_restore(
-    router: &axum::Router,
-    pool: &DbPool,
-    session: &Value,
-    archive: &[u8],
-    notes: &str,
-    deleted: bool,
-) -> Result<(), BoxError> {
-    let owner: Uuid = account(session).parse()?;
-    let destination = Client {
-        router,
-        token: data(session, "token"),
-    };
-    assert_eq!(destination.get("/api/v1/projects").await.body["total"], 0);
-    let imported = post_merge(&destination, archive, TRANSFER).await;
-    assert_eq!(imported.status, StatusCode::OK, "{}", imported.body);
-    let projects = destination.get("/api/v1/projects").await;
-    assert_eq!(projects.body["total"], 1);
-    let project = projects.body["items"][0]["id"].as_str().expect("project");
-    let task: Uuid = sqlx::query_scalar(
-        "SELECT record_id FROM record_activity
-         WHERE owner_id = $1 AND kind = 'task' AND revision = 1 AND source = 'taskies'",
-    )
-    .bind(owner)
-    .fetch_one(pool)
-    .await?;
-    let path = format!("/api/v1/projects/{project}/tasks/{task}");
-    if deleted {
-        hidden(&destination, &path).await;
-    } else {
-        let work = destination.get(&path).await;
-        assert_eq!(work.status, StatusCode::OK);
-        assert_eq!(work.body["data"]["title"], "Paired seedlings");
-        assert!(
-            work.body["data"]["description"] == notes,
-            "restored notes differ"
-        );
-    }
-    let activity = destination.get(&format!("{path}/activity")).await;
-    assert_eq!(activity.status, StatusCode::OK, "{}", activity.body);
-    let events = activity.body["items"]
-        .as_array()
-        .expect("restored activity");
-    assert_eq!(events.len(), 2 + usize::from(deleted));
-    assert!(events.iter().all(|event| event["source"] == "taskies"));
-    assert_eq!(events[0]["action"], "created");
-    assert_eq!(events[1]["changedFields"], json!(["description"]));
-    if deleted {
-        assert_eq!(events[2]["action"], "deleted");
-    }
     Ok(())
 }

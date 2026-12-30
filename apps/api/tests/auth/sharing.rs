@@ -1,4 +1,3 @@
-use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use milestones_database::DbPool;
@@ -7,7 +6,6 @@ use uuid::Uuid;
 
 use crate::projects::COLLECTION;
 use crate::resources::{Client, FIRST, failure, sessions};
-use crate::sealed::Device;
 use crate::{Reply, data, read, register, unauthorized};
 
 const GOALS: &str = "/api/v1/goals";
@@ -80,12 +78,17 @@ async fn tag(client: &Client<'_>, path: &str) -> String {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn deleting_shared_records_ends_access_and_allows_encryption(pool: DbPool) {
+async fn deleting_shared_records_ends_encrypted_access(pool: DbPool) {
     let (router, user, root) = sessions(pool.clone()).await;
     register(&router, "observer", None).await;
-    let owner = Device::new(&router, &user).await;
-    let member = Device::new(&router, &root).await;
-    let (writer, reader) = (&owner.client, &member.client);
+    let writer = &Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let reader = &Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
     let goal_id = crate::projects::goal(writer).await;
     let goal = format!("{GOALS}/{goal_id}");
     let direct = crate::projects::create(writer, &goal_id).await;
@@ -102,7 +105,7 @@ async fn deleting_shared_records_ends_access_and_allows_encryption(pool: DbPool)
                 .await,
         );
         missing(&reader.get(path).await);
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM members WHERE record_id=$1")
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_members m JOIN sealed_spaces s ON s.id=m.space_id WHERE s.record_id=$1")
             .bind(Uuid::parse_str(path.rsplit('/').next().unwrap()).unwrap())
             .fetch_one(&pool)
             .await
@@ -117,8 +120,8 @@ async fn deleting_shared_records_ends_access_and_allows_encryption(pool: DbPool)
     let before = reader.get("/api/v1/changes").await.body;
     crate::tasks::project(writer).await;
     assert_eq!(reader.get("/api/v1/changes").await.body, before);
-    member.turn_on().await;
-    owner.turn_on().await;
+    let spaces = reader.get("/api/v1/sealed/spaces").await;
+    assert_eq!(spaces.body["data"]["spaces"].as_array().unwrap().len(), 1);
 }
 
 #[sqlx::test(migrations = false)]
@@ -143,7 +146,7 @@ async fn an_owner_cannot_try_out_many_accounts(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn accepting_an_invitation_waits_for_the_recipients_conversion(pool: DbPool) {
+async fn accepting_an_invitation_refuses_a_replaced_account_history(pool: DbPool) {
     let (router, user, root) = sessions(pool.clone()).await;
     let owner = Client {
         router: &router,
@@ -155,62 +158,59 @@ async fn accepting_an_invitation_waits_for_the_recipients_conversion(pool: DbPoo
     };
     let (_, project) = create(&owner, COLLECTION, None, json!({"title":"Launch"})).await;
     done(&invite(&owner, &project, "root", "viewer").await);
-    let pending = invitation(&member).await;
-    // Prepare the vault for conversion while the invitation is still pending.
-    Device::new(&router, &root).await;
-    let account = Uuid::parse_str(account(&root)).unwrap();
-    let mut conversion = pool.begin().await.unwrap();
-    let lock = i32::from_be_bytes(*b"mown");
-    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
-        .bind(lock)
+    let account: Uuid = account(&root).parse().unwrap();
+    let pending = member.get("/api/v1/sealed/invitations").await;
+    let space = pending.body["items"][0]["spaceId"]
+        .as_str()
+        .expect("pending space");
+    let history: Uuid = sqlx::query_scalar("SELECT history FROM sealed_spaces WHERE id=$1")
         .bind(account)
-        .execute(&mut *conversion)
+        .fetch_one(&pool)
         .await
         .unwrap();
+    let mut before_restore = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM sealed_spaces WHERE id=$1 FOR UPDATE")
+        .bind(account)
+        .execute(&mut *before_restore)
+        .await
+        .unwrap();
+
     let acceptance = async {
-        missing(&accept(&member, &pending).await);
+        let path = format!("/api/v1/sealed/spaces/{space}/invitation?accountHistory={history}");
+        let denied = member.write("POST", &path, None, Value::Null).await;
+        failure(&denied, StatusCode::CONFLICT, "SEALED_HISTORY_CHANGED");
     };
-    let commit = async {
+    let restore = async {
         loop {
             let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype = 'advisory'
-                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                 AND classid::integer = $1 AND objid::integer = hashtext($2::uuid::text)
-                 AND NOT granted)",
-            )
-            .bind(lock)
-            .bind(account)
-            .fetch_one(&mut *conversion)
-            .await
-            .unwrap();
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                 AND wait_event_type='Lock' AND query LIKE 'SELECT s.id, s.history FROM sealed_spaces s%')",
+            ).fetch_one(&pool).await.unwrap();
             if waiting {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        // Reproduce the final part of conversion while the recipient lock is held.
-        sqlx::query("DELETE FROM members WHERE account_id = $1 AND accepted_at IS NULL")
+        sqlx::query("UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq WHERE id=$1")
+            .bind(account).execute(&mut *before_restore).await.unwrap();
+        sqlx::query("DELETE FROM sealed_members WHERE account_id=$1 AND accepted_at IS NULL")
             .bind(account)
-            .execute(&mut *conversion)
+            .execute(&mut *before_restore)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO sealed_accounts (owner_id) VALUES ($1)")
-            .bind(account)
-            .execute(&mut *conversion)
-            .await
-            .unwrap();
-        conversion.commit().await.unwrap();
+        before_restore.commit().await.unwrap();
     };
     tokio::time::timeout(std::time::Duration::from_secs(8), async {
-        tokio::join!(acceptance, commit);
+        tokio::join!(acceptance, restore);
     })
     .await
-    .expect("acceptance waits for the recipient lock");
-    let memberships: i64 = sqlx::query_scalar("SELECT count(*) FROM members WHERE account_id=$1")
-        .bind(account)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    .expect("acceptance observes the committed history");
+    let memberships: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sealed_members WHERE account_id=$1")
+            .bind(account)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(memberships, 0);
 }
 
@@ -226,6 +226,11 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     let (owner, member, outsider) = (client(&user), client(&root), client(&other));
     let (id, project) = create(&owner, COLLECTION, None, json!({"title":"Launch"})).await;
     let members = format!("{project}/members");
+    let rejoin = || async {
+        join(&owner, &member, &project, "root", "viewer").await;
+        // The recipient authorizes a return. An owner device then grants the current key.
+        assert_eq!(owner.get(&project).await.status, StatusCode::OK);
+    };
     for path in [members.as_str(), INVITATIONS, SHARED] {
         unauthorized(&read(&router, path, None).await);
     }
@@ -278,7 +283,7 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     missing(&accept(&member, &invitation).await);
 
     let before = member.get("/api/v1/changes").await.body;
-    join(&owner, &member, &project, "root", "viewer").await;
+    rejoin().await;
     assert_ne!(member.get("/api/v1/changes").await.body, before);
     let shared = member.get(SHARED).await.body;
     assert_eq!(shared["data"]["projects"][0]["project"]["id"], id.as_str());
@@ -312,7 +317,7 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     // Leaving, and being removed.
     done(&member.write("DELETE", &of(&root), None, Value::Null).await);
     missing(&member.get(&project).await);
-    join(&owner, &member, &project, "root", "viewer").await;
+    rejoin().await;
     done(&owner.write("DELETE", &of(&root), None, Value::Null).await);
     missing(&member.get(&project).await);
     missing(&owner.write("DELETE", &of(&root), None, Value::Null).await);
@@ -369,7 +374,13 @@ async fn a_goal_shares_all_its_projects_with_the_higher_role(pool: DbPool) {
             .write("POST", &tasks, Some(FIRST), task.clone())
             .await,
     );
-    join(&owner, &member, &inside, "root", "editor").await;
+    done(&invite(&owner, &inside, "root", "editor").await);
+    // A pending direct grant must leave the accepted inherited role in effect.
+    let pending = member.get(&format!("{inside}/members")).await.body;
+    assert_eq!(pending["items"][1]["role"], "viewer");
+    assert_eq!(pending["items"][1]["inherited"], true);
+    let id = invitation(&member).await;
+    done(&accept(&member, &id).await);
     create(&member, &tasks, Some(FIRST), task).await;
     let people = member.get(&format!("{inside}/members")).await.body;
     assert_eq!(people["total"], 2);
@@ -460,17 +471,14 @@ fn fill(template: &str, ids: &[(&str, &str)]) -> String {
 }
 
 /// Every documented route under a goal or project, so a new one cannot miss its check.
-async fn routes(router: &Router) -> Vec<(String, String)> {
-    let openapi = read(router, "/doc", None).await.body;
+fn routes() -> Vec<(String, String)> {
+    let openapi = crate::device::openapi();
     let paths = openapi["paths"].as_object().expect("paths");
     paths
         .iter()
         .filter(|(path, _)| path.contains("{projectId}") || path.contains("{goalId}"))
         // The server's assistant and files are closed to an encrypted account.
-        .filter(|(path, _)| {
-            let is_closed = path.starts_with("/api/v1/ai/") || path.contains("/attachments");
-            !crate::device::is_selected() || !is_closed
-        })
+        .filter(|(path, _)| !path.starts_with("/api/v1/ai/") && !path.contains("/attachments"))
         .flat_map(|(path, methods)| {
             let methods = methods.as_object().expect("methods").keys();
             methods.map(move |method| (method.to_uppercase(), path.clone()))
@@ -528,7 +536,7 @@ async fn every_route_of_a_project_checks_the_role(pool: DbPool) {
         ("commentId", MISSING),
     ];
     let cursor = owner.get("/api/v1/changes").await.body;
-    let routes = routes(&router).await;
+    let routes = routes();
     assert!(routes.len() > 60, "found {}", routes.len());
     for (method, template) in &routes {
         let path = fill(template, &ids);
@@ -946,8 +954,7 @@ async fn viewers_only_list_labels_used_in_the_project(pool: DbPool) {
     join(&owner, &viewer, &project, "observer", "viewer").await;
     let labels = format!("{project}/available-labels?limit=1");
     assert_eq!(owner.get(&labels).await.body["total"], 2);
-    let editor_total = if crate::device::is_selected() { 1 } else { 2 };
-    assert_eq!(editor.get(&labels).await.body["total"], editor_total);
+    assert_eq!(editor.get(&labels).await.body["total"], 1);
     assert_eq!(
         viewer.get(&labels).await.body,
         json!({"total":1,"items":[used]})

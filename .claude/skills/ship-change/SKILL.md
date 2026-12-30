@@ -5,6 +5,8 @@ description: Publish an authorized change, verify the merged result, reconcile i
 
 # Ship a Change
 
+When reading GitHub issues, pull requests or discussion, [check each author](../read-github/SKILL.md).
+
 [Platform scope](PLATFORMS.md) says which platforms exist, in which order they are built and how apps are released.
 
 ## Prepare the PR

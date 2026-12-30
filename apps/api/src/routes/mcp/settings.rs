@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
+use axum::http::HeaderMap;
 use axum::middleware::from_fn;
 use jiff::Timestamp;
 use milestones_contracts::{
@@ -9,17 +10,19 @@ use milestones_contracts::{
     McpUndoDto,
 };
 use milestones_core::DomainError;
-use milestones_core::domains::mcp::{McpAction, McpOutcome, McpSettings};
+use milestones_core::domains::mcp::{McpAction, McpGrant, McpOutcome, McpSettings};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use milestones_tools::rpc::explain;
-use milestones_tools::{CallError, Toolbox};
+use milestones_tools::{CallError, ChangeLog, Services, Toolbox};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::hosted::hosted_fault;
 use crate::routes::mcp;
 use milestones_planning::check_expected_owner;
 use milestones_planning::input::{Page, record_id};
+use std::sync::Arc;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -162,31 +165,58 @@ async fn undo(
     State(state): State<AppState>,
     caller: Caller,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<DetailsResponse<McpUndoDto>>, HttpError> {
     let id = record_id("id", &id)?;
-    let mcp = &state.mcp;
-    let grant = mcp.access.own_grant(caller.user_id).await?;
-    let account = mcp::Caller {
-        mcp,
-        owner: caller.user_id,
-        token: None,
-        writable: true,
-    };
-    let toolbox = Toolbox {
-        services: &mcp.services,
-        owner: caller.user_id,
-        grant: &grant,
-        writable: true,
-        now: Timestamp::now(),
-        log: &account,
-    };
-    let undone = toolbox.undo(id).await.map_err(|error| match error {
-        CallError::Domain(error) => error,
-        error => DomainError::business_rule(explain(&error), "CANNOT_UNDO"),
-    })?;
-    Ok(Json(DetailsResponse {
-        data: McpUndoDto {
-            skipped: undone.skipped,
-        },
-    }))
+    let owner = caller.user_id;
+    let mcp = Arc::clone(&state.mcp);
+    let hosted = Arc::clone(&state.hosted);
+    let write = hosted.owner_write(caller, headers)?;
+    hosted
+        .run(
+            state,
+            owner,
+            "milestones.mcp.undo",
+            write,
+            async move |engine| {
+                let account = mcp::Caller::new(&mcp, owner, None);
+                let grant = McpGrant {
+                    projects: engine.owned_projects(),
+                    every_project: true,
+                    allow_destructive: true,
+                };
+                let services = Services::from_planning(engine.services(), None);
+                let toolbox = Toolbox {
+                    services: &services,
+                    owner,
+                    grant: &grant,
+                    writable: true,
+                    now: Timestamp::now(),
+                    log: &account,
+                };
+                let undone = match engine
+                    .change(async || {
+                        let undone = toolbox.undo(id).await;
+                        let keep = undone.is_ok();
+                        (undone, keep)
+                    })
+                    .await
+                {
+                    Ok(undone) => undone.map_err(|error| match error {
+                        CallError::Domain(error) => error,
+                        error => DomainError::business_rule(explain(&error), "CANNOT_UNDO"),
+                    })?,
+                    Err(fault) => {
+                        account.release(id).await?;
+                        return Err(hosted_fault(fault).await);
+                    }
+                };
+                Ok(Json(DetailsResponse {
+                    data: McpUndoDto {
+                        skipped: undone.skipped,
+                    },
+                }))
+            },
+        )
+        .await
 }

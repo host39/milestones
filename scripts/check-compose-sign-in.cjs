@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { readFileSync, writeFileSync } = require("node:fs");
 const { client, ready } = require("@serenity-kit/opaque");
+const { openDevice } = require("./check-compose-device.cjs");
 
 const baseUrl = new URL(process.argv[2]);
 assert.equal(baseUrl.hostname, "127.0.0.1", "Use a disposable local stack");
@@ -15,6 +16,11 @@ const password = "disposable compose smoke password";
 const administrator = "192.0.2.2";
 const visitor = "192.0.2.1";
 const attachment = "Backup and restore fixture.\n";
+const laterName = "added-after-backup.txt";
+const goals = "/api/v1/goals";
+const [action, fixture, directory] = process.argv.slice(3);
+if (action)
+  assert.ok(fixture && directory, "Supply a fixture path and the prebuilt device directory");
 
 async function submit(path, address, body, expected) {
   const response = await fetch(new URL(`/api/auth/opaque/${path}`, baseUrl), {
@@ -88,7 +94,8 @@ async function signIn() {
     200
   );
   assert.equal(data.user.role, "administrator");
-  return data.token;
+  const { id, displayName: name } = data.user;
+  return { token: data.token, account: { id, name, username } };
 }
 
 async function api(path, token, options, expected) {
@@ -104,44 +111,119 @@ async function api(path, token, options, expected) {
   return response;
 }
 
-async function saveFixture(path, token) {
-  const goal = await api(
-    "/api/v1/goals",
-    token,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "Recovery fixture" }),
-    },
+function device(session, state) {
+  return openDevice({ directory, baseUrl, ...session, state });
+}
+
+function deviceReply([status, headers, body], expected) {
+  assert.equal(status, expected, "Device planning response");
+  return new Response(body, { status, headers: JSON.parse(headers) });
+}
+
+async function addGoal(engine, title) {
+  const response = deviceReply(
+    await engine.request("POST", goals, "[]", JSON.stringify({ title })),
     201
   );
-  const goalPath = goal.headers.get("location");
-  assert.ok(goalPath?.startsWith("/api/v1/goals/"));
-  const form = new FormData();
-  form.append("file", new Blob([attachment], { type: "text/plain" }), "recovery.txt");
-  const file = await api(`${goalPath}/attachments`, token, { method: "POST", body: form }, 201);
-  const download = file.headers.get("location");
-  assert.ok(download?.startsWith(`${goalPath}/attachments/`));
-  writeFileSync(path, JSON.stringify({ token, goalPath, download }), { flag: "wx", mode: 0o600 });
+  const path = response.headers.get("location");
+  assert.ok(path?.startsWith(`${goals}/`));
+  return path;
+}
+
+async function upload(engine, goal, name, contents) {
+  const path = `${goal}/attachments`;
+  const response = deviceReply(
+    await engine.upload(path, name, "text/plain", new TextEncoder().encode(contents)),
+    201
+  );
+  const {
+    data: { id },
+  } = await response.json();
+  return id;
+}
+
+function writeFixture(path, state, flag) {
+  writeFileSync(path, JSON.stringify(state), { flag, mode: 0o600 });
+}
+
+function fileRecord(state, id) {
+  return Object.values(state.copies)
+    .flatMap((spaces) => Object.values(spaces))
+    .flat()
+    .find((record) => record.kind === "attachment" && record.id === id);
+}
+
+async function saveFixture(path, session) {
+  await api(goals, session.token, {}, 404);
+  const state = { copies: {} };
+  const engine = await device(session, state);
+  const goal = await addGoal(engine, "Recovery fixture");
+  const file = await upload(engine, goal, "recovery.txt", attachment);
+  await engine.sync();
+  writeFixture(path, { session, goal, file, state }, "wx");
+}
+
+async function addAfterBackup(path) {
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  const engine = await device(saved.session, saved.state);
+  saved.later = await upload(
+    engine,
+    saved.goal,
+    laterName,
+    "This file was added after the snapshot.\n"
+  );
+  await engine.sync();
+  assert.ok(
+    fileRecord(saved.state, saved.later),
+    "the later attachment metadata is kept on the device"
+  );
+  writeFixture(path, saved, "w");
 }
 
 async function checkRecovery(path) {
   await ready;
-  const fixture = JSON.parse(readFileSync(path, "utf8"));
-  await api(fixture.goalPath, fixture.token, {}, 401);
-  const token = await signIn();
-  const goal = await api(fixture.goalPath, token, {}, 200);
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  const laterRecord = fileRecord(saved.state, saved.later);
+  assert.ok(laterRecord, "the returning device has the later attachment metadata");
+  await api("/api/auth/me", saved.session.token, {}, 401);
+  const session = await signIn();
+  assert.equal(session.account.id, saved.session.account.id);
+  const returning = await device(session, saved.state);
+  await returning.sync();
+  const goal = deviceReply(await returning.request("GET", saved.goal, "[]"), 200);
   assert.equal((await goal.json()).data.title, "Recovery fixture");
-  const response = await api(fixture.download, token, {}, 200);
-  assert.equal(await response.text(), attachment);
+  const [name, , bytes] = await returning.download(`${saved.goal}/attachments/${saved.file}`);
+  assert.equal(name, "recovery.txt");
+  assert.deepEqual(bytes, new TextEncoder().encode(attachment));
+  const notices = JSON.parse(await returning.problems());
+  assert.ok(
+    notices.some((notice) => notice.code === "FILE_MISSING" && notice.title === laterName),
+    "the restored device names the missing attachment"
+  );
+  assert.deepEqual(fileRecord(saved.state, saved.later), laterRecord);
+
+  const newGoal = await addGoal(returning, "Work after recovery");
+  const fresh = await device(session, { copies: {} });
+  const current = deviceReply(await fresh.request("GET", newGoal, "[]"), 200);
+  assert.equal((await current.json()).data.title, "Work after recovery");
 }
 
-const [action, fixture] = process.argv.slice(3);
-const check =
-  action === "restore"
-    ? checkRecovery(fixture)
-    : checkSignIn().then((token) => action === "backup" && saveFixture(fixture, token));
-check.catch((error) => {
+async function check() {
+  switch (action) {
+    case "backup":
+      return saveFixture(fixture, await checkSignIn());
+    case "after-backup":
+      return addAfterBackup(fixture);
+    case "restore":
+      return checkRecovery(fixture);
+    case undefined:
+      return checkSignIn();
+    default:
+      throw new Error("Unknown Compose sign-in check action");
+  }
+}
+
+check().catch((error) => {
   process.stderr.write(`${error.message}\n`);
   process.exitCode = 1;
 });

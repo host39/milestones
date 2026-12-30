@@ -55,14 +55,8 @@ fi
 compose up --detach --wait postgres
 compose exec -T postgres pg_restore -U milestones --dbname=milestones \
   --single-transaction --no-owner --no-privileges < "$directory/database.dump"
-compose exec -T postgres psql -X -U milestones -d milestones -v ON_ERROR_STOP=1 <<'SQL'
-BEGIN;
-DELETE FROM auth.sessions;
-DELETE FROM auth.access_tokens;
-UPDATE sealed_spaces SET previous_history = history, history = gen_random_uuid(), restore_seq = seq;
-COMMIT;
-SQL
 compose create --no-build --pull never api
+compose run --rm --no-deps --pull never -T api finish-restore
 api=$(compose ps --all -q api)
 docker cp -a - "$api:/attachments/" < "$directory/attachments.tar"
 compose up --detach --no-build --pull never api

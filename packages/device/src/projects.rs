@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::filter::{clauses_match, date_matches, name_matches};
 use crate::rows::{ProjectRow, ViewRow, WorkRow};
+use crate::spaces::Move;
 use crate::store::{Data, Store, changed, is_live, page, require_current, today};
 
 fn not_found(id: Uuid) -> DomainError {
@@ -30,6 +31,11 @@ impl Data {
         let owner = project.record().owner();
         self.require_goal(owner, project.goal_id())?;
         self.require_new_id(project.id())?;
+        self.moves.push(Move {
+            project: project.id(),
+            task: false,
+            confirmed: false,
+        });
         self.projects.set(
             project.id(),
             ProjectRow {
@@ -389,6 +395,13 @@ impl ProjectRepository for Store {
                     (old.schedule.end() != new.schedule.end(), "end"),
                 ]),
             );
+            if current.goal_id() != project.goal_id() {
+                data.moves.push(Move {
+                    project: edit.id,
+                    task: false,
+                    confirmed: confirm_sharing,
+                });
+            }
             Ok(())
         })
     }

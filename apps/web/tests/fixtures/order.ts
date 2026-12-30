@@ -13,6 +13,7 @@ const record = {
   createdAt: "2026-03-25T00:00:00Z",
   updatedAt: "2026-03-25T00:00:00Z",
 };
+export const signedInOwner = "01994860-38b2-7123-8316-78234be12230";
 export const project: ProjectDto = {
   ...record,
   id: "01994860-38b2-7123-8316-78234be12232",
@@ -60,6 +61,29 @@ const projectPath = `/web/api/v1/projects/${project.id}`;
 export const viewsPath = `${projectPath}/views`;
 export const initialRevision = "9007199254740993";
 
+/** Wait for the unlocked device's directory before asserting on the rendered workspace. */
+export async function openPlanning(page: Page, open: () => Promise<unknown>) {
+  const reads = [
+    { path: "/web/api/v1/goals", archived: false },
+    { path: "/web/api/v1/projects", archived: false },
+    { path: "/web/api/v1/projects", archived: true },
+  ].map(({ path, archived }) =>
+    page.waitForResponse(
+      (response) => {
+        const url = new URL(response.url());
+        return (
+          response.ok() &&
+          response.request().headers()["x-milestones-ui-test-device"] === "1" &&
+          url.pathname === path &&
+          (url.searchParams.get("archived") === "true") === archived
+        );
+      },
+      { timeout: 15000 }
+    )
+  );
+  await Promise.all([...reads, open()]);
+}
+
 export async function setup(page: Page, layout: "board" | "table" = "board") {
   const viewId = viewIds[layout];
   const path = `${viewsPath}/${viewId}`;
@@ -82,7 +106,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
       json: {
         data: {
           ...record,
-          id: "01994860-38b2-7123-8316-78234be12230",
+          id: signedInOwner,
           username: "casey",
           displayName: "Casey Chen",
           role: "administrator",
@@ -140,7 +164,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
   await page.route(`${projectPath}/tasks/${task.id}`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     server.statusWrites.push({ ifMatch, input });
@@ -156,7 +180,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
   await page.route(`${path}/tasks/${task.id}/move`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: MoveTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     server.writes.push({ ifMatch, input });

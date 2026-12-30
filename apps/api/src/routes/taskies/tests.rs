@@ -48,6 +48,33 @@ async fn capability_advertises_only_enabled_pull() {
 }
 
 #[tokio::test]
+async fn capabilities_respect_separate_write_permissions() {
+    for references in [false, true] {
+        let router = app_with(crate::AppConfig {
+            taskies_links_enabled: true,
+            taskies_reference_writes_enabled: references,
+            taskies_task_creates_enabled: true,
+            taskies_task_deletions_enabled: false,
+            ..config()
+        })
+        .await;
+        let reply = get(router, "/api/v1/links/taskies").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        for feature in [
+            "referenceWrites",
+            "timeWrites",
+            "labelLinks",
+            "pairedTaskCreates",
+            "recurrenceWrites",
+            "titleWrites",
+        ] {
+            assert_eq!(reply.body[feature], references, "{feature}");
+        }
+        assert_eq!(reply.body["deletionWrites"], false);
+    }
+}
+
+#[tokio::test]
 async fn marked_requests_still_require_a_session() {
     let app = app_with(crate::AppConfig {
         taskies_links_enabled: true,

@@ -1,11 +1,13 @@
-/** Sealed records and, when requested, the means to unlock them in this browser. */
+/** Sealed records and the nonsecret vault history this browser checked. */
+
+import { forgetKept } from "@rsauth/vault/kept";
 
 const records = "records";
-const keys = "keys";
+const memory = "memory";
+const verifiedSession = "verified-session";
 
 type Row = { seq: number; record: string };
 type Marker = { lease: string; complete?: { identity: string; count: number; seq: number } };
-type KeptKeys = { key: CryptoKey; iv: Uint8Array<ArrayBuffer>; sealed: ArrayBuffer };
 
 let opening: Promise<IDBDatabase> | undefined;
 
@@ -18,7 +20,7 @@ function result<T>(request: IDBRequest<T>) {
 
 function database() {
   opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const open = indexedDB.open("milestones-encryption", 1);
+    const open = indexedDB.open("milestones-sealed", 1);
     let expired = false;
     const timer = setTimeout(() => {
       expired = true;
@@ -26,7 +28,7 @@ function database() {
     }, 3000);
     open.onupgradeneeded = () => {
       open.result.createObjectStore(records);
-      open.result.createObjectStore(keys);
+      open.result.createObjectStore(memory);
     };
     open.onsuccess = () => {
       clearTimeout(timer);
@@ -45,7 +47,7 @@ function database() {
 }
 
 async function write(store: string, change: (store: IDBObjectStore) => void) {
-  const transaction = (await database()).transaction(store, "readwrite");
+  const transaction = (await database()).transaction(store, "readwrite", { durability: "strict" });
   return new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error);
@@ -76,7 +78,7 @@ export function recordCache(account: string) {
     space: string,
     change: (store: IDBObjectStore, rows: IDBKeyRange, marker?: Marker) => void
   ) {
-    const key = [account, space];
+    const key = [account, identity, space];
     const rows = IDBKeyRange.bound(key, [...key, []], true);
     return locked(account, (store) => {
       const current: IDBRequest<Marker | undefined> = store.get(key);
@@ -86,6 +88,7 @@ export function recordCache(account: string) {
 
   return {
     bindCache(fingerprint: string) {
+      if (identity !== fingerprint) leases.clear();
       identity = fingerprint;
     },
     async kept(space: string) {
@@ -95,9 +98,9 @@ export function recordCache(account: string) {
       let list = "[]";
       await access(space, (store, rows, marker) => {
         // Keep the previous copy until a fresh download can replace it.
-        store.put({ ...marker, lease: session.lease }, [account, space]);
+        store.put({ ...marker, lease: session.lease }, [account, identity, space]);
         const complete = marker?.complete;
-        if (complete?.identity !== identity) return;
+        if (complete?.identity !== identity || !Number.isSafeInteger(complete.seq)) return;
         const all: IDBRequest<Row[]> = store.getAll(rows);
         all.onsuccess = () => {
           const copy = all.result.sort((a, b) => a.seq - b.seq);
@@ -109,41 +112,52 @@ export function recordCache(account: string) {
       leases.set(space, session);
       return list;
     },
-    async keep(space: string, list: string) {
+    async keep(space: string, after: string, list: string): Promise<boolean> {
       const session = leases.get(space);
-      if (!session) return;
+      if (!session) return false;
+      const cacheIdentity = identity;
+      let saved = false;
       try {
         const page: { kind: string; id: string; seq: number }[] = JSON.parse(list);
         const last = page.at(-1);
-        if (!last) return;
+        if (!last || !page.every(({ seq }) => Number.isSafeInteger(seq))) return false;
+        const startsCopy = after === "0";
         const append = (store: IDBObjectStore, rows: IDBKeyRange) => {
-          if (session.replace) store.delete(rows);
+          if (startsCopy) store.delete(rows);
           for (const row of page) {
-            const key = [account, space, row.kind, row.id];
+            const key = [account, cacheIdentity, space, row.kind, row.id];
             store.put({ seq: row.seq, record: JSON.stringify(row) } satisfies Row, key);
           }
           // A complete prefix through seq, including tombstones. Updates may skip positions.
           const count = store.count(rows);
           count.onsuccess = () => {
-            const complete = { identity, count: count.result, seq: last.seq };
+            const complete = { identity: cacheIdentity, count: count.result, seq: last.seq };
             const next: Marker = { lease: session.lease, complete };
-            store.put(next, [account, space]);
+            const put = store.put(next, [account, cacheIdentity, space]);
+            put.onsuccess = () => {
+              saved = true;
+            };
           };
         };
         await access(space, (store, rows, marker) => {
           if (marker?.lease !== session.lease) return;
-          if (session.replace) return append(store, rows);
+          if (startsCopy) return append(store, rows);
+          if (session.replace || String(marker.complete?.seq) !== after) return;
           const count = store.count(rows);
           count.onsuccess = () => {
             if (marker.complete?.count === count.result) append(store, rows);
-            else leases.delete(space);
           };
         });
-        session.replace = false;
+        if (saved && identity === cacheIdentity && leases.get(space) === session) {
+          session.replace = false;
+          return true;
+        }
       } catch {
-        // Never append beyond a failed page. The last committed prefix still works.
-        leases.delete(space);
+        // The transaction may abort even after its last request succeeded.
       }
+      // Never append beyond a failed page. The last committed prefix still works.
+      if (leases.get(space) === session) leases.delete(space);
+      return false;
     },
     async forgetReviewed(space: string, expected: string) {
       const session = leases.get(space);
@@ -156,7 +170,7 @@ export function recordCache(account: string) {
           const current = request.result.sort((a, b) => a.seq - b.seq);
           if (!current.length || `[${current.map((row) => row.record).join(",")}]` !== expected)
             return;
-          store.delete(under(account, space));
+          store.delete(under(account, identity, space));
           removed = true;
         };
       });
@@ -168,7 +182,7 @@ export function recordCache(account: string) {
       leases.delete(space);
       if (!session) return;
       await access(space, (store, _, marker) => {
-        if (marker?.lease === session.lease) store.delete(under(account, space));
+        if (marker?.lease === session.lease) store.delete(under(account, identity, space));
       });
     },
   };
@@ -180,33 +194,49 @@ export function dropKept(account: string) {
   });
 }
 
-/** The wrapping key is non-exportable. Same-origin scripts can still use it to unlock the data. */
-export async function keepKeys(account: string, secret: string) {
-  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
-    "encrypt",
-    "decrypt",
-  ]);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const bytes = new TextEncoder().encode(secret);
-  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes);
-  await write(keys, (store) => store.put({ key, iv, sealed } satisfies KeptKeys, account));
+export const vaultServer = location.origin;
+
+export async function readMemory(place: string): Promise<string | undefined> {
+  return result((await read(memory)).get(place));
 }
 
-export async function keptKeys(account: string) {
-  const row: KeptKeys | undefined = await result((await read(keys)).get(account));
-  if (!row) return;
-  const bytes = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv }, row.key, row.sealed);
-  return new TextDecoder().decode(bytes);
+/** Avoid letting an older tab overwrite a different vault observation. */
+export async function remember(place: string, before: string | undefined, after: string) {
+  let saved = false;
+  await write(memory, (store) => {
+    const row: IDBRequest<string | undefined> = store.get(place);
+    row.onsuccess = () => {
+      if (row.result !== before && row.result !== after) return;
+      if (row.result !== after) store.put(after, place);
+      saved = true;
+    };
+  });
+  return saved;
 }
 
-export function dropKeys(account: string) {
-  return write(keys, (store) => store.delete(account));
+export function forgetMemory(place: string) {
+  return write(memory, (store) => store.delete(place));
 }
 
-/** A denied session may be the first request after a reload, before any account is known. */
-export async function endSession(account?: string) {
-  if (account) await dropKeys(account);
-  else await write(keys, (store) => store.clear());
+/** Persist the owner of the verified browser cookie for cleanup after a reload. */
+export function rememberVerifiedSession(account: string) {
+  return write(memory, (store) => store.put(account, verifiedSession));
+}
+
+export function verifiedSessionOwner() {
+  return readMemory(verifiedSession);
+}
+
+export async function endSession(owner: string | undefined) {
+  if (owner) {
+    await forgetKept(vaultServer, owner);
+    await write(memory, (store) => {
+      const current: IDBRequest<string | undefined> = store.get(verifiedSession);
+      current.onsuccess = () => {
+        if (current.result === owner) store.delete(verifiedSession);
+      };
+    });
+  }
   return (await result((await read(records)).count())) > 0;
 }
 

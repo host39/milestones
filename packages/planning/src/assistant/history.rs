@@ -2,7 +2,6 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, RawQuery, State, rejection::BytesRejection};
 use axum::http::{HeaderMap, StatusCode};
-use jiff::Timestamp;
 use milestones_contracts::{AssistantReplyDto, DetailsResponse, SaveAssistantReply};
 use milestones_core::{AssistantReply, DomainError};
 use milestones_middleware::{Caller, HttpError};
@@ -72,7 +71,7 @@ async fn save(
             caller.user_id,
             AssistantReply {
                 id,
-                created_at: Timestamp::now(),
+                created_at: milestones_core::clock::now(),
                 prompt: input.prompt,
                 reply: input.reply,
             },

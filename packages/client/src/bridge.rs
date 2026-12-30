@@ -1,6 +1,6 @@
 //! An account for an app whose other parts cannot hold an [`Engine`]. Everything crosses as JSON.
 
-use rsauth::vault::{Header, Keys};
+use rsauth::vault::{Header, Keys, Memory, RecoveryKey, Secret};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -9,7 +9,11 @@ use crate::engine::{Engine, Me};
 use crate::fault::Fault;
 use crate::keys::Seen;
 use crate::server::{Call, Payload, Reply, Server};
-use crate::ways::Unlock;
+use crate::vault::locked;
+use crate::ways::{Unlock, Way};
+
+#[cfg(target_os = "android")]
+mod archive;
 
 /// What the app asks for, as `{ "name": …, "args": … }`.
 #[derive(Deserialize)]
@@ -20,13 +24,29 @@ use crate::ways::Unlock;
     rename_all_fields = "camelCase"
 )]
 enum Ask {
-    /// Unlocks an account in place of the one before. Answers `keys` and `seen`, both for the next
-    /// time, or `ACCOUNT_NOT_ENCRYPTED`.
+    /// Opens an account silently or with an explicit unlock slot. Returns keys and memory.
     Open {
         account: Me,
-        vault: Box<Header>,
-        secret: Unlock,
-        seen: Option<Seen>,
+        vault: Option<Box<Header>>,
+        secret: Option<Unlock>,
+        seen: Option<Box<Seen>>,
+        #[serde(default)]
+        review_restore: bool,
+    },
+    MemoryPlace {
+        server: String,
+        username: String,
+    },
+    RecoveryKey,
+    VaultSettings,
+    OpenToServer,
+    OnlyMyDevices {
+        recovery_key: String,
+        passphrase: String,
+    },
+    RestoreServerKey,
+    UpdatePasswordSlot {
+        export_key: String,
     },
     /// Forgets the keys and everything that was read.
     Close,
@@ -43,6 +63,27 @@ enum Ask {
     Chat {
         path: String,
         body: String,
+    },
+    #[cfg(target_os = "android")]
+    WriteBackup {
+        owner: Uuid,
+        file: i32,
+        selection: milestones_contracts::ExportRequest,
+        password: Option<String>,
+    },
+    #[cfg(target_os = "android")]
+    PreviewBackup {
+        owner: Uuid,
+        file: i32,
+        password: Option<String>,
+    },
+    #[cfg(target_os = "android")]
+    RestoreBackup {
+        owner: Uuid,
+        file: i32,
+        password: Option<String>,
+        replacement: Option<String>,
+        transfer: Option<String>,
     },
     Problems,
     KeyOf {
@@ -61,10 +102,6 @@ enum Ask {
 pub struct Bridge<S> {
     connect: Box<dyn Fn(&Me) -> S>,
     engine: Option<Engine<S>>,
-}
-
-fn locked() -> Fault {
-    Fault::rule("Your data is locked.", "ENCRYPTION_LOCKED")
 }
 
 fn write(reply: &Reply) -> Value {
@@ -110,10 +147,89 @@ impl<S: Server> Bridge<S> {
                 vault,
                 secret,
                 seen,
+                review_restore,
             } => {
                 self.engine = None;
-                let keys = secret.open(&vault, seen.as_ref().map(|seen| seen.epoch))?;
-                self.open(account, keys, seen).await
+                let keys = match secret {
+                    Some(Unlock::Kept { keys }) => Some(Keys::import(&keys)?),
+                    Some(secret) => {
+                        let vault = vault.as_ref().ok_or_else(locked)?;
+                        let epoch = if review_restore {
+                            None
+                        } else {
+                            seen.as_ref().and_then(|seen| seen.memory.seen())
+                        };
+                        Some(secret.open(vault, epoch)?)
+                    }
+                    None => None,
+                };
+                let server = (self.connect)(&account);
+                let engine = if review_restore {
+                    let (Some(keys), Some(seen), Some(reviewed)) = (keys, seen, vault) else {
+                        return Err(locked());
+                    };
+                    Engine::review_private_restore(server, account, keys, *seen, &reviewed).await?
+                } else {
+                    Engine::connect(server, account, keys, seen.map(|seen| *seen)).await?
+                };
+                let exported = engine.keys().await.export();
+                let seen = engine.seen().await;
+                self.engine = Some(engine);
+                Ok(json!({ "keys": exported, "seen": seen }))
+            }
+            Ask::MemoryPlace { server, username } => Ok(json!(Memory::place(&server, &username))),
+            Ask::RecoveryKey => Ok(json!(RecoveryKey::generate(&mut crate::random).format())),
+            Ask::VaultSettings => {
+                let engine = self.engine()?;
+                let header = engine.vault().await?;
+                Ok(
+                    json!({ "access": header.access(), "renewing": engine.key_renewal_pending().await }),
+                )
+            }
+            Ask::OpenToServer => {
+                self.engine()?.open_to_server().await?;
+                Ok(Value::Null)
+            }
+            Ask::OnlyMyDevices {
+                recovery_key,
+                passphrase,
+            } => {
+                let engine = self.engine()?;
+                let keys = Keys::generate(&mut crate::random);
+                let recovery = RecoveryKey::parse(&recovery_key)?;
+                let slot = keys.recovery(
+                    &mut crate::random,
+                    &rsauth::vault::new_id(&mut crate::random),
+                    "Recovery key",
+                    &recovery,
+                )?;
+                keys.confirm(&slot, &Secret::RecoveryKey(&recovery))?;
+                let passphrase = Way::Passphrase {
+                    label: String::new(),
+                    passphrase,
+                }
+                .slot(&keys, None)?;
+                engine.only_my_devices(keys, vec![slot, passphrase]).await?;
+                Ok(json!(engine.keys().await.export()))
+            }
+            Ask::RestoreServerKey => {
+                self.engine()?.restore_server_key().await?;
+                Ok(Value::Null)
+            }
+            Ask::UpdatePasswordSlot { export_key } => {
+                let engine = self.engine()?;
+                if let Some(slot) = engine.vault().await?.password() {
+                    let way = Way::Password {
+                        export_key,
+                        label: slot.label.clone(),
+                    };
+                    engine
+                        .change_vault(|change, keys| {
+                            Ok(change.replace(way.slot(keys, Some(slot.id.clone()))?))
+                        })
+                        .await?;
+                }
+                Ok(Value::Null)
             }
             Ask::Close => {
                 self.engine = None;
@@ -151,6 +267,53 @@ impl<S: Server> Bridge<S> {
                 };
                 Ok(json!({ "path": call.path, "body": body }))
             }
+            #[cfg(target_os = "android")]
+            Ask::WriteBackup {
+                owner,
+                file,
+                selection,
+                password,
+            } => {
+                let engine = self.backup_engine(owner)?;
+                let output = archive::output(file)?;
+                let archive = engine
+                    .back_up(&archive::choice(selection)?, password)
+                    .await?;
+                archive::write(output, &archive)?;
+                Ok(Value::Null)
+            }
+            #[cfg(target_os = "android")]
+            Ask::PreviewBackup {
+                owner,
+                file,
+                password,
+            } => {
+                let engine = self.backup_engine(owner)?;
+                Ok(json!(
+                    engine
+                        .preview_backup(archive::read(file)?, password)
+                        .await?
+                ))
+            }
+            #[cfg(target_os = "android")]
+            Ask::RestoreBackup {
+                owner,
+                file,
+                password,
+                replacement,
+                transfer,
+            } => {
+                let engine = self.backup_engine(owner)?;
+                let archive = archive::read(file)?;
+                let preview = if let Some(token) = transfer {
+                    engine.transfer_backup(archive, password, token).await?
+                } else {
+                    engine
+                        .restore_backup(archive, password, replacement)
+                        .await?
+                };
+                Ok(json!(preview))
+            }
             Ask::Problems => Ok(json!(self.engine()?.problems().await)),
             Ask::KeyOf { account } => Ok(json!(self.engine()?.key_of(account).await?)),
             Ask::AcceptKey {
@@ -169,19 +332,12 @@ impl<S: Server> Bridge<S> {
         }
     }
 
-    async fn open(&mut self, account: Me, keys: Keys, seen: Option<Seen>) -> Result<Value, Fault> {
-        let exported = keys.export().to_string();
-        let server = (self.connect)(&account);
-        let engine = Engine::open(server, account, keys, seen).await?;
-        // Without records in the server's sealed form, nothing may be written yet.
-        if !engine.is_encrypted().await? {
-            return Err(Fault::rule(
-                "This account is not encrypted.",
-                "ACCOUNT_NOT_ENCRYPTED",
-            ));
+    #[cfg(target_os = "android")]
+    fn backup_engine(&self, owner: Uuid) -> Result<&Engine<S>, Fault> {
+        let engine = self.engine()?;
+        if engine.account() != owner {
+            return Err(locked());
         }
-        let seen = engine.seen().await;
-        self.engine = Some(engine);
-        Ok(json!({ "keys": exported, "seen": seen }))
+        Ok(engine)
     }
 }

@@ -4,7 +4,7 @@
 use uuid::Uuid;
 
 use super::*;
-use crate::encrypted::lies::{friends, has_key, project, reply, run, share, space_of};
+use crate::encrypted::lies::{friends, has_key, project, run, share, space_of};
 
 async fn add(engine: &Engine<Line>, project: Uuid, title: &str) {
     let path = format!("{PROJECTS}/{project}");
@@ -23,7 +23,7 @@ async fn codes(engine: &Engine<Line>) -> Vec<&'static str> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_server_that_keeps_a_member_does_not_keep_their_key(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let (beds, tasks) = project(&owner, "Beds", "Dig").await;
@@ -33,15 +33,16 @@ async fn a_server_that_keeps_a_member_does_not_keep_their_key(pool: DbPool) {
 
     let them = me(&root).id;
     let member = format!("{PROJECTS}/{beds}/members/{them}");
-    lines[0].impostor.replace(Some(Rc::new(|call: &Call| {
-        let is_removal = call.method == "DELETE" && call.path.contains("/members/");
-        is_removal.then(|| reply(204, &Value::Null))
-    })));
     ask(&owner, "DELETE", &member, "", Value::Null).await;
+    let added = format!(
+        "INSERT INTO sealed_members (accepted_at, space_id, account_id, role)
+         VALUES (now(), '{space}', '{them}', 'editor')"
+    );
+    run(&pool, &added).await;
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None).await;
     for engine in [&owner, &fresh.expect("another device")] {
         engine.sync().await.expect("sync");
-        assert_eq!(codes(engine).await, ["UNFINISHED"]);
+        assert_eq!(codes(engine).await, ["MEMBER_NEW"]);
         assert!(!has_key(&pool, space, them).await);
     }
     add(&owner, beds, "After the removal").await;
@@ -52,8 +53,12 @@ async fn a_server_that_keeps_a_member_does_not_keep_their_key(pool: DbPool) {
     assert!(!String::from_utf8_lossy(&seen.body).contains("After"));
 
     // An honest server finishes it, and a new invitation works.
-    lines[0].impostor.replace(None);
-    ask(&owner, "DELETE", &member, "", Value::Null).await;
+    run(
+        &pool,
+        &format!("DELETE FROM sealed_members WHERE space_id = '{space}' AND account_id = '{them}'"),
+    )
+    .await;
+    owner.sync().await.expect("read the corrected roster");
     assert_eq!(owner.problems().await, []);
     friend.sync().await.expect("sync");
     share(&owner, beds, "root", &friend).await;
@@ -64,7 +69,7 @@ async fn a_server_that_keeps_a_member_does_not_keep_their_key(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn leaving_a_goal_is_not_undone_by_an_invented_project_invitation(pool: DbPool) {
-    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, keys), (friend, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
     let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
@@ -90,8 +95,8 @@ async fn leaving_a_goal_is_not_undone_by_an_invented_project_invitation(pool: Db
     let before = sealed_under(&pool, &space.to_string()).await;
     let them = me(&root).id;
     let added = format!(
-        "INSERT INTO sealed_members (accepted_at, space_id, account_id, role, invited_as)
-         VALUES (now(), '{space}', '{them}', 'viewer', 'root')"
+        "INSERT INTO sealed_members (accepted_at, space_id, account_id, role)
+         VALUES (now(), '{space}', '{them}', 'viewer')"
     );
     run(&pool, &added).await;
     ask(
@@ -129,7 +134,7 @@ async fn leaving_a_goal_is_not_undone_by_an_invented_project_invitation(pool: Db
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_server_cannot_remove_a_private_record(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
     let (owner, keys) = start(&line, &user).await;
     let (_, tasks) = project(&owner, "Diary", "Secret").await;

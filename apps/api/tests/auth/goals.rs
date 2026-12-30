@@ -124,7 +124,7 @@ pub async fn invalid(router: &Router, token: &str) {
             "POST",
             COLLECTION,
             None,
-            json!({"title":"Goal","description":"x".repeat(65536)}),
+            json!({"title":"Goal","description":"x".repeat(2 * 1024 * 1024)}),
         )
         .await;
     failure(&reply, StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE");

@@ -1,27 +1,27 @@
 //! Reading the changes of other devices, and sending those of this one.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use milestones_contracts::sealed::{SealedRecordDto, SpaceDto, SpaceTargetDto, SpacesDto};
 use milestones_contracts::{RoleDto, SharedKindDto};
 use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{Member, Shared};
 use milestones_device::Store;
-use milestones_device::rows::{Inbox, Share};
 use milestones_device::spaces::Space;
 use milestones_planning::sharing::role;
-use rsauth::vault::{Group, Keys, VaultError};
+use rsauth::vault::{Keys, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
 use crate::problem::Problem;
 use crate::server::{Api, Server};
-use crate::share::target_dto;
 use crate::state::State;
 
 mod apply;
+mod groups;
 mod names;
 mod read;
+mod replacement;
 mod restore;
 mod send;
 
@@ -50,15 +50,9 @@ pub(crate) type RecordKey = (&'static str, Uuid);
 
 pub(crate) struct Held {
     pub info: SpaceDto,
-    /// `None` for the account's own space.
-    pub group: Option<Group>,
-    /// A removal or a temporary contact lookup failure still needs a group check.
-    pub sharing_pending: bool,
+    cache_position: Option<i64>,
     seq: i64,
     records: HashMap<RecordKey, Kept>,
-    /// The key of the group that every later record has to have, because the group had it before
-    /// everything until then was read.
-    settled: Option<String>,
     /// Reads all of it again, because the server went back. Has what was found so far.
     again: Option<HashSet<RecordKey>>,
     copy: Copy,
@@ -105,14 +99,12 @@ pub(crate) fn shared(target: SpaceTargetDto) -> Shared {
 }
 
 impl Held {
-    pub fn new(info: SpaceDto, group: Option<Group>) -> Self {
+    pub fn new(info: SpaceDto) -> Self {
         Self {
             info,
-            group,
-            sharing_pending: false,
+            cache_position: None,
             seq: 0,
             records: HashMap::new(),
-            settled: None,
             again: None,
             copy: Copy::Whole,
             earlier_files: EarlierFiles::default(),
@@ -136,12 +128,6 @@ impl Held {
             _ => return true,
         };
         target.is_none_or(|target| target == expected)
-    }
-
-    /// Whether somebody else has the key.
-    fn is_open_to_others(&self) -> bool {
-        let group = self.group.as_ref();
-        group.is_some_and(|group| group.header().members.len() > 1)
     }
 
     /// Projects may move between goals, but a group never changes owner or target.
@@ -192,7 +178,7 @@ impl Held {
 
     fn start_again(&mut self) {
         self.seq = 0;
-        self.settled = None;
+        self.cache_position = None;
         self.again = Some(HashSet::new());
         // A second restore can rewind the current view while the original fork
         // is still on disk. Acknowledging this replay must not erase that fork.
@@ -225,19 +211,15 @@ impl Held {
     }
 
     fn key(&self, state: &State, kid: &str) -> Result<Keys, VaultError> {
-        match &self.group {
-            None => state.ring.key(kid).cloned(),
-            Some(group) => group.key(kid),
+        if self.is_shared() {
+            state
+                .groups
+                .group(&self.info.id.to_string())
+                .ok_or(VaultError::OtherKey)?
+                .key(kid)
+        } else {
+            state.ring.key(kid).cloned()
         }
-    }
-
-    fn current<'a>(&'a self, state: &'a State) -> &'a Keys {
-        self.group.as_ref().map_or(&state.ring.current, Group::keys)
-    }
-
-    fn has_former_key(&self, state: &State, kid: &str) -> bool {
-        let current = self.current(state).kid().to_string();
-        kid != current && self.settled.as_ref() == Some(&current)
     }
 
     fn live(&self, key: &RecordKey) -> Option<&Kept> {
@@ -265,9 +247,26 @@ impl State {
         self.behind = true;
         self.ending.clear();
         self.closed.clear();
-        let SpacesDto { mut spaces } = api.get(format!("{SEALED}/spaces")).await?;
-        self.check_spaces(&spaces)?;
-        self.take_seats(api, &spaces).await?;
+        self.read_groups(api).await?;
+        let mut spaces = self.listed_spaces(api).await?;
+        let before = self.groups.before_records();
+        let goals: HashMap<_, _> = spaces
+            .iter()
+            .filter(|info| {
+                info.target.is_some_and(|target| {
+                    target.kind == SharedKindDto::Goal && target.id == info.id
+                })
+            })
+            .map(|info| (info.id, info.clone()))
+            .collect();
+        spaces.retain_mut(|info| {
+            if info.id == self.account || self.verify_space(info, &goals) {
+                return true;
+            }
+            self.closed
+                .push(self.group_problem(info.target, &info.owner, info.id));
+            false
+        });
         // The account's own records come first: nothing from elsewhere takes their place.
         spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
 
@@ -294,8 +293,14 @@ impl State {
                 .remove(&id)
                 .or_else(|| self.deferred.remove(&id))
             {
-                let keep =
-                    held.info.owner.id == self.account && (restored || held.has_preserved_copy());
+                // A restored installation can be older than an invitation this device accepted.
+                // Keep its sealed copy separate even though the workspace can no longer open it.
+                let keep = restored
+                    || held.has_preserved_copy()
+                    || self
+                        .closed
+                        .iter()
+                        .any(|problem| problem.target.is_some_and(|target| target.id == id));
                 self.forget(held);
                 if !keep {
                     api.0.drop_kept(id).await;
@@ -314,13 +319,13 @@ impl State {
                     return Err(fault);
                 }
                 if fault.is_temporary_read()
-                    && let Some(mut held) = self.spaces.remove(&id)
+                    && let Some(held) = self.spaces.remove(&id)
                 {
-                    // Retry from the sealed cache. Keep the known binding and key boundary
-                    // outside the active spaces, even if a later page failed mid-read.
                     self.closed.push(Problem::unavailable(&held.info));
-                    let mut previous = Held::new(held.info.clone(), None);
-                    previous.settled = held.settled.take();
+                    let mut previous = Held::new(held.info.clone());
+                    if held.has_preserved_copy() {
+                        previous.copy = Copy::Preserved;
+                    }
                     self.deferred.insert(id, previous);
                     self.forget(held);
                     continue;
@@ -337,14 +342,61 @@ impl State {
                 api.0.drop_kept(id).await;
             }
         }
-        self.check_targets(store);
+        self.check_targets();
         self.show_spaces(store);
         self.apply(store);
         self.name_authors(api, store).await?;
-        self.circle.save(api, &self.ring).await?;
+        if !api.0.hosted() {
+            self.circle.save(api, &self.ring).await?;
+            self.finish_groups(api, &before).await?;
+        }
         self.stale = false;
         self.behind = false;
         Ok(())
+    }
+
+    /// Reconcile invitations and a group created between the group and space reads.
+    async fn listed_spaces<S: Server>(&mut self, api: &Api<'_, S>) -> Result<Vec<SpaceDto>, Fault> {
+        let SpacesDto { mut spaces } = api.get(format!("{SEALED}/spaces")).await?;
+        if api.0.hosted() {
+            spaces.retain(|space| space.owner.id == self.account);
+        }
+        self.check_spaces(&spaces)?;
+        if spaces.iter().any(|info| {
+            info.id != self.account
+                && !self.shut.contains_key(&info.id)
+                && self.groups.group(&info.id.to_string()).is_none()
+        }) {
+            self.read_groups(api).await?;
+        }
+        if !api.0.hosted() {
+            let mut joined = false;
+            for info in &spaces {
+                if info.owner.id != self.account
+                    && info.members.iter().any(|member| {
+                        member.person.id == self.account && !member.inherited && member.joined
+                    })
+                    && self
+                        .verified_group(info.id, info.owner.id)
+                        .is_some_and(|group| !group.accepted())
+                {
+                    let own = spaces
+                        .iter()
+                        .find(|space| space.id == self.account)
+                        .ok_or(VaultError::Seal)?;
+                    let path = format!(
+                        "{SEALED}/spaces/{}/invitation?accountHistory={}",
+                        info.id, own.history
+                    );
+                    api.act("POST", path).await?;
+                    joined = true;
+                }
+            }
+            if joined {
+                self.read_groups(api).await?;
+            }
+        }
+        Ok(spaces)
     }
 
     /// The account's own space is the only one without a target, and nobody else owns it.
@@ -376,6 +428,7 @@ impl State {
                 return Err(mixed_up());
             }
             if is_private != space.target.is_none()
+                || space.target.is_some_and(|target| target.id != space.id)
                 || space.history.is_nil()
                 || !(0..=space.seq).contains(&space.restore_seq)
                 || is_own != (space.role == RoleDto::Owner)
@@ -392,21 +445,7 @@ impl State {
         Ok(())
     }
 
-    /// What this account made each of its groups for, as its own space says now.
-    fn shares(&self, store: &Store) -> BTreeMap<Uuid, Share> {
-        let key = (RecordKind::Inbox.as_str(), self.account);
-        let read = self.unapplied.iter().rfind(|item| item.key == key);
-        read.and_then(|item| serde_json::from_str::<Inbox>(item.content.as_deref()?).ok())
-            .map_or_else(|| store.shares(self.account), |inbox| inbox.shares)
-    }
-
-    /// The server says which goal or project a space is for, and everything in that one is sealed
-    /// for the people of the space. For its own spaces the account wrote down whether it is true.
-    /// For those of others, the records say it.
-    fn check_targets(&mut self, store: &Store) {
-        let shares = self.shares(store);
-        // Without the decisions nothing is sealed for anybody else.
-        let decided = !self.inbox_unreadable();
+    fn check_targets(&mut self) {
         let mut closed = Vec::new();
         for (id, held) in &self.spaces {
             let Some(target) = held.info.target else {
@@ -417,48 +456,19 @@ impl State {
                 SharedKindDto::Project => RecordKind::Project,
             };
             let key = (kind.as_str(), target.id);
-            let is_own = held.info.owner.id == self.account;
-            // For a space of somebody else, every other space counts: what the account writes for
-            // the people of one must not reach those of another.
-            let is_elsewhere = self.spaces.iter().any(|(other, held)| {
-                other != id
-                    && (!is_own || held.info.owner.id == self.account)
-                    && held.live(&key).is_some_and(|kept| kept.usable)
-            });
-            let share = shares.get(id);
-            if !is_own {
-                // A new group can be empty, and a moved target leaves a removal.
-                // Do not remember a proposed binding based on unrelated rows alone.
-                if share.is_some()
-                    || is_elsewhere
-                    || (!held.records.contains_key(&key) && held.has_live_records())
-                {
-                    closed.push(*id);
-                }
-                continue;
-            }
-            let is_target = share.is_some_and(|share| share.target == shared(target));
-            let ended = share.is_some_and(|share| share.ended);
-            let found = held.live(&key);
-            if (decided && (!is_target || (ended && held.has_live_records())))
-                || found.is_some_and(|kept| !kept.usable)
+            if held.live(&key).is_some_and(|kept| !kept.usable)
+                || (held.info.owner.id != self.account
+                    && !held.records.contains_key(&key)
+                    && held.has_live_records())
             {
                 closed.push(*id);
-            } else if ended || (held.is_open_to_others() && (found.is_none() || is_elsewhere)) {
-                // Its end was interrupted.
-                self.ending.insert(*id);
             }
         }
         for id in closed {
             if let Some(held) = self.spaces.remove(&id) {
                 let SpaceDto { target, owner, .. } = &held.info;
-                // Name what the person shared, whatever the server says.
-                let made_for = shares.get(&id).map(|share| target_dto(share.target, None));
-                self.closed.push(Problem::closed(
-                    made_for.or(*target),
-                    owner,
-                    &VaultError::Seal,
-                ));
+                self.closed
+                    .push(Problem::closed(*target, owner, &VaultError::Seal));
                 self.forget(held);
             }
         }
@@ -475,16 +485,6 @@ impl State {
             content: None,
         });
         self.unapplied.extend(removed);
-    }
-
-    /// Everything that is live in the account's own space.
-    pub fn own_records(&self) -> Vec<RecordKey> {
-        let held = self.spaces.get(&self.account);
-        held.into_iter()
-            .flat_map(|held| &held.records)
-            .filter(|(_, kept)| !kept.removed)
-            .map(|(key, _)| *key)
-            .collect()
     }
 
     /// A record that opened in the signed-in account's own private space.

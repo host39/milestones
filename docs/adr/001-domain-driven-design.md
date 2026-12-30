@@ -64,7 +64,7 @@ flowchart TB
 - **`packages/middleware`, `packages/logger`**: cross-cutting adapters that depend on core's ports and types.
 - **`packages/backup`**: the archive of an account, which the server and a device with an encrypted account write, check and read.
 - **`packages/planning`**: the planning routes, mapping requests to services. They run on the server and on a device with an encrypted account ([ADR-006](./006-end-to-end-encryption.md)).
-- **`packages/device`**: the same repository traits over records in memory, for a device that unlocked an encrypted account. `scripts/test-device.sh` runs the API's planning tests with encrypted accounts, so both give the same answers.
+- **`packages/device`**: the planning repository traits over unlocked records in memory. Planning integration tests route through two device engines against a ciphertext-only PostgreSQL API.
 - **`packages/client`**: what an app needs for an encrypted account. It holds the keys, seals and opens the records of `packages/device`, exchanges them with the server and gives the keys of shared goals and projects to the people in them. The app brings the transport.
 - **`apps/api`**: HTTP adapter. The composition root wires dependencies; routes map requests to services; middleware translates domain errors to HTTP responses.
 - **`apps/web`**: UI adapter. Talks to the API over HTTP and reuses the contract schemas.

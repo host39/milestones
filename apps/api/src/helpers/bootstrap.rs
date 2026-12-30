@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use crate::config::AppConfig;
 use crate::helpers::jobs::Runner;
 use crate::helpers::serve::Limits;
-use crate::{AppDependencies, LocalAttachments, create_app};
+use crate::{AppDependencies, AppState, LocalAttachments, assemble_app};
 
 pub struct ApiContext {
     pub stream_shutdown: watch::Sender<bool>,
@@ -24,6 +24,7 @@ pub struct ApiContext {
     pub db: DbPool,
     pub oidc_issuer: Option<String>,
     auth: RsAuth,
+    state: AppState,
     attachments: Option<Arc<LocalAttachments>>,
 }
 
@@ -42,6 +43,14 @@ impl ApiContext {
         {
             return Err("api.auth.public_url.differs_from_web_origin".into());
         }
+        if let Some(recovery) = auth_config.email().and_then(|email| email.recovery_url())
+            && !config
+                .web_origin
+                .as_ref()
+                .is_some_and(|origin| recovery == format!("{}/auth/recover", origin.as_str()))
+        {
+            return Err("api.auth.recovery.requires_same_origin_landing".into());
+        }
         let oidc_issuer = auth_config.oidc().map(|config| config.issuer().to_owned());
         milestones_logger::init(LoggerOptions {
             environment: config.environment,
@@ -50,11 +59,14 @@ impl ApiContext {
 
         let db = milestones_database::create_pool(&config.db);
         migrate::prepare(&db, config.auto_migrate).await?;
-        let auth = RsAuth::builder()
-            .pool(db.clone())
-            .config(auth_config)
-            .build()
-            .await?;
+        let builder = RsAuth::builder().pool(db.clone()).config(auth_config);
+        #[cfg(feature = "mail")]
+        let builder = if let Some(smtp) = rsauth::smtp::SmtpConfig::parse(env.vars())? {
+            builder.mailer(Arc::new(rsauth::smtp::SmtpMailer::start(&smtp).await?))
+        } else {
+            builder
+        };
+        let auth = builder.build().await?;
         let stream_shutdown = watch::Sender::new(false);
         let attachments = match &config.attachment_storage_root {
             None => None,
@@ -64,7 +76,7 @@ impl ApiContext {
                 Some(Arc::new(storage))
             }
         };
-        let app = create_app(AppDependencies {
+        let (app, state) = assemble_app(AppDependencies {
             stream_shutdown: stream_shutdown.clone(),
             attachments: attachments.clone(),
             config: config.clone(),
@@ -77,6 +89,7 @@ impl ApiContext {
             attachments,
             config,
             app,
+            state,
             db,
             auth,
             oidc_issuer,
@@ -91,11 +104,9 @@ impl ApiContext {
     }
 
     pub fn start_jobs(&self) -> Runner {
-        Runner::start(
-            self.db.clone(),
-            self.auth.service().clone(),
-            self.attachments.clone(),
-            self.config.audit_retention_days,
+        Runner::start_hosted(
+            self.state.clone(),
+            &self.auth,
             self.stream_shutdown.subscribe(),
         )
     }
@@ -116,6 +127,50 @@ impl ApiContext {
     pub async fn close(self) {
         self.db.close().await;
     }
+}
+
+/// Reseal server-readable fields after configuring the new key on every instance.
+pub async fn reseal() -> Result<(), BoxError> {
+    use milestones_database::config::{connect_options, pool_options};
+    use milestones_database::repositories::{
+        AUDIT_PEER_FIELD, INVITATION_HANDLE_FIELD, MCP_UNDO_FIELD,
+    };
+    use rsauth::SealedColumn;
+
+    let env = Env::load();
+    let config = AppConfig::parse(&env)?;
+    let auth = auth_config(&env)?;
+    let encryption = auth.encryption().ok_or("api.auth.encryption-key.missing")?;
+    milestones_logger::init(LoggerOptions {
+        environment: config.environment,
+        level: config.log_level,
+    })?;
+    let connects = connect_options(&config.db).options([("milestones.audit_reseal", "1")]);
+    let db = pool_options(&config.db).connect_lazy_with(connects);
+    migrate::prepare(&db, false).await?;
+    let fields = [
+        SealedColumn::of_account(MCP_UNDO_FIELD, "id", "owner_id"),
+        SealedColumn::of_account(AUDIT_PEER_FIELD, "id", "actor_id"),
+        SealedColumn::of_account(
+            INVITATION_HANDLE_FIELD,
+            "row(space_id, account_id)",
+            "account_id",
+        ),
+    ];
+    let report = rsauth::reseal(&db, &rsauth::sealer(encryption, "milestones"), &fields).await;
+    db.close().await;
+    if report?.finished() {
+        Ok(())
+    } else {
+        Err("api.reseal.remaining".into())
+    }
+}
+
+/// Ends temporary access and resets encrypted histories in a restored installation.
+pub async fn finish_restore() -> Result<(), BoxError> {
+    let config = milestones_database::DbConfig::parse(&Env::load())?;
+    let db = milestones_database::create_pool(&config);
+    milestones_database::operations::restore::end_access(&db).await
 }
 
 fn auth_config(env: &Env) -> Result<AuthConfig, BoxError> {
@@ -153,7 +208,7 @@ mod tests {
         auth_config(&Env::from([
             ("AUTH_SETUP_TOKEN", setup.expose()),
             ("AUTH_ENCRYPTION_KEY", key.expose()),
-            ("AUTH_OPAQUE_SETUP", Fakes::SETUP),
+            ("AUTH_OPAQUE_KEY", Fakes::SETUP),
             ("AUTH_PUBLIC_URL", "https://planner.example.com"),
             ("AUTH_METHODS", methods),
             ("AUTH_OIDC_ISSUER", issuer),

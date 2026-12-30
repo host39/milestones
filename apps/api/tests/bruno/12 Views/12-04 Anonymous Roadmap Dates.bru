@@ -24,15 +24,13 @@ body:json {
 }
 
 assert {
-  res.status: eq 401
-  res.headers["www-authenticate"]: eq Bearer
-  res.headers["cache-control"]: eq private, no-store
-  res.body.code: eq UNAUTHORIZED
+  res.status: eq 404
+  res.body.code: eq NOT_FOUND
   res.body.requestId: eq bruno-anonymous-roadmap-dates
 }
 
 docs {
   **Endpoint:** PUT /api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/dates
 
-  **This test verifies:** Editing both Roadmap dates requires authentication.
+  **This test verifies:** The API does not expose this retired route.
 }

@@ -1,3 +1,4 @@
+import { captureRecoveryLanding } from "@web/auth/recovery-paths";
 import { ErrorBoundary } from "@web/components/Error/ErrorBoundary";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import { startPwa } from "@web/pwa/controls";
@@ -6,6 +7,7 @@ import React, { Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { HashRouter } from "react-router-dom";
 
+captureRecoveryLanding();
 startPwa();
 
 const rootEl = document.getElementById("root");

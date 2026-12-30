@@ -28,6 +28,11 @@ impl Data {
             .collect();
         for id in linked {
             self.detach_project(id, edit.actor, edit.at)?;
+            self.moves.push(crate::spaces::Move {
+                project: id,
+                task: false,
+                confirmed: false,
+            });
         }
         Ok(())
     }

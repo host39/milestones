@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
-use milestones_client::{Call, Payload, Reply, Server};
+use milestones_client::{Call, Fault, Payload, Reply, Seen, Server};
 use milestones_contracts::sealed::SealedRecordDto;
 use uuid::Uuid;
 use wasm_bindgen::prelude::{JsCast, JsValue, wasm_bindgen};
@@ -23,12 +23,20 @@ extern "C" {
     #[wasm_bindgen(method, js_name = bindCache)]
     fn bind(this: &Host, identity: &str);
 
+    #[wasm_bindgen(method, catch)]
+    async fn remember(this: &Host, seen: String) -> Result<JsValue, JsValue>;
+
     /// The kept records of a space as a JSON list.
     #[wasm_bindgen(method, catch)]
     async fn kept(this: &Host, space: String) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
-    async fn keep(this: &Host, space: String, records: String) -> Result<JsValue, JsValue>;
+    async fn keep(
+        this: &Host,
+        space: String,
+        after: String,
+        records: String,
+    ) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = dropKept)]
     async fn drop_space(this: &Host, space: String) -> Result<JsValue, JsValue>;
@@ -83,17 +91,33 @@ impl Server for Host {
         Host::bind(self, identity);
     }
 
+    async fn remember(&self, seen: &Seen) -> Result<(), Fault> {
+        let seen = serde_json::to_string(seen).map_err(|error| Fault::Answer(error.to_string()))?;
+        if Host::remember(self, seen)
+            .await
+            .is_ok_and(|saved| saved.as_bool() == Some(true))
+        {
+            Ok(())
+        } else {
+            Err(Fault::Answer(
+                "Could not save this device’s vault history. Reload the page and try again.".into(),
+            ))
+        }
+    }
+
     async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {
         let kept = Host::kept(self, space.to_string()).await.ok();
         kept.and_then(|kept| serde_json::from_str(&kept.as_string()?).ok())
             .unwrap_or_default()
     }
 
-    async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) {
-        if let Ok(records) = serde_json::to_string(records) {
-            // Without it, the next start downloads them again.
-            let _ = Host::keep(self, space.to_string(), records).await;
-        }
+    async fn keep(&self, space: Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
+        let Ok(records) = serde_json::to_string(records) else {
+            return false;
+        };
+        Host::keep(self, space.to_string(), after.to_string(), records)
+            .await
+            .is_ok_and(|value| value.as_bool() == Some(true))
     }
 
     async fn drop_kept(&self, space: Uuid) {

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use milestones_client::{Call, Me, Payload, Server};
+use milestones_client::Me;
 use milestones_tools::Limiter;
 use milestones_tools::rpc::{Message, Request, RpcError, respond_without_records};
 use serde_json::Value;
@@ -53,21 +53,17 @@ impl Bridge {
             Err(error) => return Some(error.response(&Value::Null)),
         };
         let id = request.id().clone();
-        let answer = self.answer(request, line).await;
+        let answer = self.answer(request).await;
         Some(answer.unwrap_or_else(|error| RpcError::failed(&error.to_string()).response(&id)))
     }
 
-    async fn answer(&mut self, request: Request, line: &str) -> Result<Value> {
+    async fn answer(&mut self, request: Request) -> Result<Value> {
         if !request.needs_records() {
             return Ok(respond_without_records(request));
         }
         // Read each time, so that locking and signing out work at once.
         let mut profile = self.location.load()?.ok_or(Error::SignedOut)?;
         let token = profile.token.clone().ok_or(Error::SignedOut)?;
-        if !profile.encrypted {
-            self.device = None;
-            return pass_on(&Http::new(&profile.server, Some(&token))?, line).await;
-        }
         if self.limiter.admit(Uuid::nil(), Instant::now()).is_err() {
             return Err(Error::refused("Too many calls. Wait a minute."));
         }
@@ -89,11 +85,6 @@ impl Bridge {
     pub async fn undo(&self, change: Uuid) -> Result<u64> {
         let mut profile = self.location.load()?.ok_or(Error::SignedOut)?;
         let token = profile.token.clone().ok_or(Error::SignedOut)?;
-        if !profile.encrypted {
-            return Err(Error::refused(
-                "Open Settings and Connected AI Apps in Milestones to undo a change on the server.",
-            ));
-        }
         let device = self.open(&profile, &token).await?;
         let result = device.undo(change).await;
         let seen = device.seen().await;
@@ -112,29 +103,12 @@ impl Bridge {
             name: account.name,
             username: profile.username.clone(),
         };
-        let server = Http::new(&profile.server, Some(token))?;
+        let (server, seen) = Http::new(&profile.server, Some(token))?.observing(
+            self.location
+                .vault_memory(&profile.server, &profile.username),
+        )?;
         let access = profile.access.clone();
         let changes = self.changes.clone();
-        Device::open(server, me, keys, profile.seen.clone(), access, changes).await
-    }
-}
-
-/// Lets the server answer, for an account that it can read.
-async fn pass_on(http: &Http, line: &str) -> Result<Value> {
-    let call = Call {
-        method: "POST".to_owned(),
-        path: "/mcp".to_owned(),
-        headers: Vec::new(),
-        payload: Payload::Json(line.to_owned()),
-    };
-    let reply = http.send(call).await.ok_or(Error::Offline)?;
-    match reply.status {
-        200 | 400 => serde_json::from_slice(&reply.body).map_err(|_| Error::Answer),
-        401 => Err(Error::Expired),
-        404 => Err(Error::refused("This server has access tokens turned off.")),
-        429 => Err(Error::refused("Too many calls. Wait a minute.")),
-        status => Err(Error::Refused(format!(
-            "The server answered with status {status}."
-        ))),
+        Device::open(server, me, keys, seen, access, changes).await
     }
 }

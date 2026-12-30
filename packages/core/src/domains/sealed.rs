@@ -6,38 +6,99 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::sharing::limit::InviteLimit;
 use crate::domains::sharing::{MAX_INVITED_AS, MAX_MEMBERS, found, grantable, open};
-use crate::{DomainError, DomainResult, NewMember, Role, Shared};
+use crate::{DomainError, DomainResult, MAX_BACKUP_ROWS, NewMember, Role, Shared};
 
 #[cfg(test)]
 mod tests;
 
+/// Transport metadata for a device archive restore. The authenticated account is passed separately.
+#[derive(Clone, Copy)]
+pub struct BackupAudit {
+    pub peer: Option<IpAddr>,
+}
+
 /// Another device changed a record first, or the caller's role changed.
 pub const SEALED_CONFLICT: &str = "SEALED_CONFLICT";
 pub const SEALED_HISTORY_CHANGED: &str = "SEALED_HISTORY_CHANGED";
-/// The account is encrypted, so the routes that read or write plaintext are closed to it.
-pub const ACCOUNT_ENCRYPTED: &str = "ACCOUNT_ENCRYPTED";
-/// The account is not encrypted.
-pub const ACCOUNT_NOT_ENCRYPTED: &str = "ACCOUNT_NOT_ENCRYPTED";
+/// No app data space exists yet. The device must initialize the account vault.
+pub const VAULT_MISSING: &str = "VAULT_MISSING";
 
-/// HTTP conflicts. A changed history requires a fresh decision, never an automatic retry.
-/// The last three are RSAuth's.
-pub const CONFLICTS: [&str; 7] = [
+pub struct SpaceChanges {
+    pub account_history: Uuid,
+    pub placed: Vec<(SpaceScope, Uuid)>,
+    pub ended: Vec<(Uuid, Uuid, i64)>,
+    pub invited: Vec<(Uuid, NewMember, Option<Sealed>)>,
+    pub removed: Vec<(Uuid, Uuid)>,
+}
+
+impl SpaceChanges {
+    pub fn check(&self, account: Uuid, changes: &[SealedChange], groups: bool) -> DomainResult<()> {
+        let invalid = || {
+            DomainError::validation("Send distinct spaces and people for this sharing change.")
+                .with_field("sharing")
+        };
+        if self.account_history.is_nil()
+            || self.placed.len() + self.ended.len() > 2000
+            || self.invited.len() + self.removed.len() > 100
+            || (!groups
+                && self.placed.is_empty()
+                && self.ended.is_empty()
+                && self.invited.is_empty()
+                && self.removed.is_empty())
+        {
+            return Err(invalid());
+        }
+        let mut spaces = HashSet::new();
+        for (scope, history) in &self.placed {
+            let Some(target) = scope.shared() else {
+                return Err(invalid());
+            };
+            if target.id() == account || history.is_nil() || !spaces.insert(target.id()) {
+                return Err(invalid());
+            }
+        }
+        let written: HashSet<_> = changes.iter().map(|change| change.space).collect();
+        for (id, history, seq) in &self.ended {
+            if *id == account
+                || history.is_nil()
+                || *seq < 0
+                || !spaces.insert(*id)
+                || written.contains(id)
+            {
+                return Err(invalid());
+            }
+        }
+        let mut people = HashSet::new();
+        for (space, person) in self
+            .invited
+            .iter()
+            .map(|(space, member, _)| (*space, member.account))
+            .chain(self.removed.iter().copied())
+        {
+            if space == account || person == account || !people.insert((space, person)) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// HTTP conflicts. A changed history requires a fresh decision.
+pub const CONFLICTS: [&str; 5] = [
     SEALED_CONFLICT,
     SEALED_HISTORY_CHANGED,
-    ACCOUNT_ENCRYPTED,
-    ACCOUNT_NOT_ENCRYPTED,
+    VAULT_MISSING,
     "ENCRYPTION_REQUIRED",
     "ENCRYPTION_KEY_REPLACED",
-    "ENCRYPTION_OFF",
 ];
 
 /// Most records on the ordinary changes route. Larger edits take the backup restore route.
@@ -187,6 +248,15 @@ pub struct Space {
     pub seq: i64,
 }
 
+/// The private space and settled audience used to prepare a new inherited project group.
+pub struct ProjectPublication {
+    pub account: Space,
+    pub goal: Space,
+    pub project: Space,
+    pub members: Vec<(Uuid, Role)>,
+    pub kid: String,
+}
+
 /// An account in the space of a goal or project.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpaceMember {
@@ -292,9 +362,82 @@ pub struct SealedFile {
     pub size: i64,
 }
 
+/// Identity conditions for a reviewed cross-account encrypted merge.
+pub struct BackupTransfer {
+    pub sources: Vec<Uuid>,
+    pub destinations: Vec<Uuid>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct BackupReplacement {
+    pub owned_revision: i64,
+    pub spaces: Vec<(Uuid, Uuid, i64)>,
+}
+
+impl BackupReplacement {
+    pub fn check(&self, account: Uuid) -> DomainResult<()> {
+        if self.owned_revision < 0
+            || self.spaces.len() > MAX_BACKUP_ROWS
+            || self.spaces.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || self
+                .spaces
+                .iter()
+                .any(|(id, history, seq)| id.is_nil() || history.is_nil() || *seq < 0)
+            || self
+                .spaces
+                .binary_search_by_key(&account, |position| position.0)
+                .is_err()
+        {
+            return Err(DomainError::validation(
+                "Use the positions of a reviewed backup replacement.",
+            )
+            .with_field("replacement"));
+        }
+        Ok(())
+    }
+}
+
+pub fn replacement_conflict() -> DomainError {
+    DomainError::business_rule(
+        "Your planning data or sharing changed. Preview the backup again.",
+        "BACKUP_REPLACE_CONFLICT",
+    )
+}
+
+impl BackupTransfer {
+    pub fn checked(sources: Vec<Uuid>, destinations: Vec<Uuid>) -> DomainResult<Self> {
+        let valid = |ids: &[Uuid]| ids.windows(2).all(|pair| pair[0] < pair[1]);
+        if sources.is_empty()
+            || sources.len() > destinations.len()
+            || destinations.len() > MAX_BACKUP_ROWS
+            || !valid(&sources)
+            || !valid(&destinations)
+            || sources
+                .iter()
+                .any(|id| destinations.binary_search(id).is_ok())
+        {
+            return Err(
+                DomainError::validation("Use the IDs of a reviewed backup transfer.")
+                    .with_field("transfer"),
+            );
+        }
+        Ok(Self {
+            sources,
+            destinations,
+        })
+    }
+}
+
+pub fn backup_conflict() -> DomainError {
+    DomainError::business_rule(
+        "The backup overlaps existing records or the available IDs changed. Preview the backup again.",
+        "BACKUP_CONFLICT",
+    )
+}
+
 #[async_trait]
 pub trait SealedRepository: Send + Sync {
-    async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool>;
+    async fn is_initialized(&self, account: Uuid) -> DomainResult<bool>;
 
     /// The spaces the account can open, through its own membership or the goal's.
     async fn spaces(&self, account: Uuid) -> DomainResult<Vec<Space>>;
@@ -304,6 +447,19 @@ pub trait SealedRepository: Send + Sync {
 
     /// Accounts with access to at least one of the caller's spaces.
     async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>>;
+
+    /// Only requested record IDs reserved outside the caller's account.
+    async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>>;
+
+    async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement>;
+
+    async fn replace_backup(
+        &self,
+        account: Uuid,
+        replacement: &BackupReplacement,
+        changes: &[SealedChange],
+        audit: BackupAudit,
+    ) -> DomainResult<()>;
 
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>>;
 
@@ -318,6 +474,8 @@ pub trait SealedRepository: Send + Sync {
         account: Uuid,
         spaces: &[Space],
         changes: &[SealedChange],
+        transfer: Option<&BackupTransfer>,
+        audit: Option<BackupAudit>,
     ) -> DomainResult<bool>;
 
     /// Adds a space for a goal or project, or moves a project's space to another goal. `false`
@@ -363,11 +521,10 @@ pub trait SealedRepository: Send + Sync {
     /// Only a private upload before first enable has no observed account.
     async fn add_file(
         &self,
-        caller: Option<ObservedAccount>,
+        caller: ObservedAccount,
         space: Uuid,
         id: Uuid,
         file: SealedFile,
-        plain: bool,
     ) -> DomainResult<()>;
 
     /// A file that a record in one of the account's spaces names.
@@ -378,13 +535,14 @@ pub struct SealedService {
     repository: Arc<dyn SealedRepository>,
     lookups: InviteLimit,
     sends: InviteLimit,
+    backup_lookups: InviteLimit,
 }
 
 fn missing(space: Uuid) -> DomainError {
     DomainError::not_found("Space", space.to_string())
 }
 
-fn conflict() -> DomainError {
+pub fn conflict() -> DomainError {
     DomainError::business_rule(
         "Another device changed this first. Load the changes and try again.",
         SEALED_CONFLICT,
@@ -404,26 +562,86 @@ impl SealedService {
             repository,
             lookups: InviteLimit::default(),
             sends: InviteLimit::default(),
+            backup_lookups: InviteLimit::default(),
         }
     }
 
     pub async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>> {
-        self.require_encrypted(caller).await?;
+        self.require_initialized(caller).await?;
         self.repository.visible_names(caller, accounts).await
     }
 
-    pub async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {
-        self.repository.is_encrypted(account).await
+    pub fn count_backup_lookup(&self, account: Uuid) -> DomainResult<()> {
+        self.backup_lookups
+            .count(account, crate::clock::now())
+            .map_err(|error| {
+                DomainError::business_rule(
+                    "You have checked several backups. Try again in a few minutes.",
+                    "BACKUP_LOOKUP_RATE_LIMITED",
+                )
+                .with_context("retryAfterSecs", error.context()["retryAfterSecs"].clone())
+            })
     }
 
-    /// Everything else here is only for encrypted accounts.
-    pub async fn require_encrypted(&self, account: Uuid) -> DomainResult<()> {
-        if self.is_encrypted(account).await? {
+    pub async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>> {
+        if ids.is_empty()
+            || ids.len() > MAX_BACKUP_ROWS
+            || ids.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(
+                DomainError::validation("Send up to 100,000 distinct, sorted backup IDs.")
+                    .with_field("ids"),
+            );
+        }
+        self.require_initialized(account).await?;
+        self.count_backup_lookup(account)?;
+        self.repository.backup_collisions(account, ids).await
+    }
+
+    pub async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement> {
+        self.require_initialized(account).await?;
+        self.repository.backup_position(account).await
+    }
+
+    pub async fn replace_backup(
+        &self,
+        account: Uuid,
+        replacement: &BackupReplacement,
+        changes: &[SealedChange],
+        audit: BackupAudit,
+    ) -> DomainResult<()> {
+        replacement.check(account)?;
+        let (_, history, _) = replacement
+            .spaces
+            .iter()
+            .find(|space| space.0 == account)
+            .ok_or_else(replacement_conflict)?;
+        if changes
+            .iter()
+            .any(|change| change.space != account || change.history != Some(*history))
+        {
+            return Err(DomainError::validation(
+                "Seal a new private snapshot under the current key.",
+            )
+            .with_field("changes"));
+        }
+        self.repository
+            .replace_backup(account, replacement, changes, audit)
+            .await
+    }
+
+    pub async fn is_initialized(&self, account: Uuid) -> DomainResult<bool> {
+        self.repository.is_initialized(account).await
+    }
+
+    /// Sync and sharing require a registered account vault.
+    pub async fn require_initialized(&self, account: Uuid) -> DomainResult<()> {
+        if self.is_initialized(account).await? {
             return Ok(());
         }
         Err(DomainError::business_rule(
-            "Encryption is off for this account.",
-            ACCOUNT_NOT_ENCRYPTED,
+            "Finish setting up this account on a signed-in device.",
+            VAULT_MISSING,
         ))
     }
 
@@ -494,12 +712,17 @@ impl SealedService {
         account: Uuid,
         changes: &[SealedChange],
     ) -> DomainResult<Vec<Space>> {
-        let mut known: HashMap<Uuid, Space> = self
-            .spaces(account)
-            .await?
-            .into_iter()
-            .map(|space| (space.id, space))
-            .collect();
+        Self::check_spaces(account, changes, self.spaces(account).await?)
+    }
+
+    /// Check a batch including a new space to be published in the same transaction.
+    pub fn check_spaces(
+        account: Uuid,
+        changes: &[SealedChange],
+        spaces: Vec<Space>,
+    ) -> DomainResult<Vec<Space>> {
+        let mut known: HashMap<Uuid, Space> =
+            spaces.into_iter().map(|space| (space.id, space)).collect();
         let mut seen = HashSet::new();
         for change in changes {
             let space = known
@@ -554,7 +777,38 @@ impl SealedService {
         spaces: &[Space],
         changes: &[SealedChange],
     ) -> DomainResult<()> {
-        if self.repository.push(account, spaces, changes).await? {
+        self.push_transfer(account, spaces, changes, None, None)
+            .await
+    }
+
+    /// A transfer commits only while the reviewed identities have the same availability.
+    pub async fn push_transfer(
+        &self,
+        account: Uuid,
+        spaces: &[Space],
+        changes: &[SealedChange],
+        transfer: Option<&BackupTransfer>,
+        audit: Option<BackupAudit>,
+    ) -> DomainResult<()> {
+        if let Some(transfer) = transfer {
+            let private: HashSet<_> = changes
+                .iter()
+                .filter(|change| change.space == account)
+                .map(|change| change.id)
+                .collect();
+            if !transfer.destinations.iter().all(|id| private.contains(id)) {
+                return Err(DomainError::validation(
+                    "Include each imported ID in the private space.",
+                )
+                .with_field("transfer"));
+            }
+            self.count_backup_lookup(account)?;
+        }
+        if self
+            .repository
+            .push(account, spaces, changes, transfer, audit)
+            .await?
+        {
             Ok(())
         } else {
             Err(conflict())
@@ -591,28 +845,21 @@ impl SealedService {
 
     /// Counts a lookup of another account: the answer tells whether it exists.
     pub fn count_lookup(&self, account: Uuid) -> DomainResult<()> {
-        self.lookups.count(account, Timestamp::now())
+        self.lookups.count(account, crate::clock::now())
     }
 
-    /// Count direct sends even when the caller already knows the account ID. A normal
-    /// lookup and send use separate counters so they consume one invitation each.
-    pub async fn invite(
+    pub fn check_invitation(
         &self,
-        owner: ObservedAccount,
-        space: Uuid,
-        member: NewMember,
-        title: Option<Sealed>,
+        owner: Uuid,
+        member: &NewMember,
+        title: Option<&Sealed>,
     ) -> DomainResult<()> {
-        self.sends.count(owner.id, Timestamp::now())?;
-        if title
-            .as_ref()
-            .is_some_and(|title| title.data.len() > MAX_INVITATION_TITLE)
-        {
+        self.sends.count(owner, crate::clock::now())?;
+        if title.is_some_and(|title| title.data.len() > MAX_INVITATION_TITLE) {
             return Err(
                 DomainError::validation("The encrypted title is too long.").with_field("title")
             );
         }
-        let space = self.space(owner.id, space, Role::Owner).await?;
         grantable(member.role)?;
         let length = member.invited_as.chars().count();
         if length == 0 || length > MAX_INVITED_AS {
@@ -621,9 +868,21 @@ impl SealedService {
                     .with_field("account"),
             );
         }
-        if member.account == owner.id {
+        if member.account == owner {
             return Err(DomainError::validation("This is your own account.").with_field("account"));
         }
+        Ok(())
+    }
+
+    pub async fn invite(
+        &self,
+        owner: ObservedAccount,
+        space: Uuid,
+        member: NewMember,
+        title: Option<Sealed>,
+    ) -> DomainResult<()> {
+        self.check_invitation(owner.id, &member, title.as_ref())?;
+        let space = self.space(owner.id, space, Role::Owner).await?;
         if space.scope == SpaceScope::Account {
             return Err(missing(space.id));
         }
@@ -634,10 +893,10 @@ impl SealedService {
                 "TOO_MANY_MEMBERS",
             ));
         }
-        if !self.is_encrypted(member.account).await? {
+        if !self.is_initialized(member.account).await? {
             return Err(DomainError::business_rule(
-                "This person has not turned on encryption, so they could not open it.",
-                "MEMBER_NOT_ENCRYPTED",
+                "This person must sign in before they can open a shared space.",
+                "MEMBER_KEY_UNAVAILABLE",
             ));
         }
         if !self
@@ -699,15 +958,12 @@ impl SealedService {
 
     pub async fn add_file(
         &self,
-        caller: Option<ObservedAccount>,
+        caller: ObservedAccount,
         space: Uuid,
         id: Uuid,
         file: SealedFile,
-        plain: bool,
     ) -> DomainResult<()> {
-        self.repository
-            .add_file(caller, space, id, file, plain)
-            .await
+        self.repository.add_file(caller, space, id, file).await
     }
 
     pub async fn file(&self, account: Uuid, id: Uuid) -> DomainResult<SealedFile> {

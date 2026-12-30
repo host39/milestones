@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::IntoResponse;
-use jiff::{Timestamp, tz::Offset};
+use jiff::tz::Offset;
 use milestones_contracts::{
     AggregateGroupDto, DetailsResponse, ErrorResponse, NumberStatsDto, ViewAggregatesDto,
 };
@@ -114,7 +114,9 @@ async fn get(
         DomainError::validation("Choose one field and optional groupBy and filter parameters.")
     })?;
     let (field, group_by) = query.selection()?;
-    let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+    let today = Offset::UTC
+        .to_datetime(milestones_core::clock::now())
+        .date();
     let filter = ViewFilter::parse(query.filter.as_deref(), today, access.actor)?;
     let (revision, results) = state
         .views
@@ -149,7 +151,7 @@ mod tests {
             filter: None,
         };
         assert_eq!(query.selection()?, (AggregateField::Estimate, None));
-        let field = uuid::Uuid::now_v7();
+        let field = milestones_core::clock::identifier();
         query.field = format!("number.{field}");
         query.group_by = Some("status".into());
         assert_eq!(

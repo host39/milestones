@@ -5,7 +5,7 @@ import type {
   TaskDto,
 } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
-import { projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { projectUrl, setup, signedInOwner, task, viewsPath } from "./fixtures/order";
 import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
@@ -69,7 +69,7 @@ async function mockSubtasks(page: Page) {
   await page.route(path, (route) => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: CreateTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     state.creates.push({ input, ifMatch });
@@ -94,7 +94,7 @@ async function mockSubtasks(page: Page) {
       return route.fulfill({ json: { data: item }, headers: { ETag: etag(item.revision) } });
     }
     expect(request.method()).toBe("PATCH");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     const input: PatchTaskRequest = request.postDataJSON();
     const ifMatch = request.headers()["if-match"];
     state.edits.push({ input, ifMatch });
@@ -124,10 +124,17 @@ async function openSubtasks(page: Page) {
 test("opens a linked subtask from its permalink with the signed-in account", async ({ page }) => {
   const { state } = await mockSubtasks(page);
   const linked = state.rows[0];
-  await page.route(`/web/api/v1/tasks/${linked.id}`, (route) =>
-    route.fulfill({ json: { data: linked }, headers: { ETag: etag(linked.revision) } })
-  );
-  await page.goto(`/#/tasks/${linked.id}`);
+  const permalink = `/web/api/v1/tasks/${linked.id}`;
+  await page.route(permalink, (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(signedInOwner);
+    return route.fulfill({ json: { data: linked }, headers: { ETag: etag(linked.revision) } });
+  });
+  await Promise.all([
+    page.waitForResponse((response) => response.ok() && response.url().endsWith(permalink), {
+      timeout: 15000,
+    }),
+    page.goto(`/#/tasks/${linked.id}`),
+  ]);
   const details = page.getByRole("dialog", { name: "Subtask Details", exact: true });
   await expect(details.getByLabel("Task title", { exact: true })).toHaveValue(linked.title);
   await expect(details.getByText("Subtasks", { exact: true })).toHaveCount(0);
@@ -462,7 +469,7 @@ test("opens one linked Taskies time snapshot without changing Milestones tracked
   await page.route(`${root}/links/taskies-time`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.headers()["x-milestones-csrf"]).toBeUndefined();
     expect(request.postDataJSON()).toEqual(timeSource);
     reads++;
     const start = Date.parse("2026-03-01T10:00:00Z");

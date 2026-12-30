@@ -110,8 +110,8 @@ pub enum Unlock {
     },
 }
 
-/// Tries every slot of a kind.
-fn try_slots(
+/// Tries the vault slots of one kind using a borrowed secret.
+pub fn unlock_slots(
     header: &Header,
     kind: SlotKind,
     secret: &Secret<'_>,
@@ -133,19 +133,19 @@ fn try_slots(
 impl Unlock {
     pub fn open(&self, header: &Header, seen: Option<i64>) -> Result<Keys, VaultError> {
         match self {
-            Self::Passphrase { passphrase } => try_slots(
+            Self::Passphrase { passphrase } => unlock_slots(
                 header,
                 SlotKind::Passphrase,
                 &Secret::Passphrase(passphrase),
                 seen,
             ),
-            Self::RecoveryKey { key } => try_slots(
+            Self::RecoveryKey { key } => unlock_slots(
                 header,
                 SlotKind::RecoveryKey,
                 &Secret::RecoveryKey(&RecoveryKey::parse(key)?),
                 seen,
             ),
-            Self::Password { export_key: key } => try_slots(
+            Self::Password { export_key: key } => unlock_slots(
                 header,
                 SlotKind::Password,
                 &Secret::Password(&export_key(key)?),

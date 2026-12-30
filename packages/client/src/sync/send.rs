@@ -1,38 +1,44 @@
 //! Seals and sends what this device changed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use milestones_contracts::RoleDto;
-use milestones_contracts::sealed::{EnvelopeDto, SaveSealedRequest, SealedChangeDto};
-use milestones_core::DomainResult;
+use milestones_contracts::sealed::{
+    ArchiveOperationDto, BackupTransferDto, EnvelopeDto, SaveSealedRequest, SavedRecordsDto,
+    SealedChangeDto, SpaceDto,
+};
+use milestones_contracts::{DetailsResponse, ErrorResponse, RoleDto};
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
 use milestones_device::Store;
-use milestones_device::rows::DirectGrant;
 use milestones_device::spaces::Placed;
-use rsauth::vault::Envelope;
+use rsauth::vault::{Changed, Envelope, Keys, Plan};
 use uuid::Uuid;
 
 use crate::fault::Fault;
 use crate::keys::seal;
 use crate::server::{Api, Server};
+use crate::share::Publication;
 use crate::state::State;
-use crate::sync::{Kept, RecordKey, SEALED};
+use crate::sync::{Held, Kept, RecordKey, SEALED};
 
 /// A larger request takes the slower route, with the budget for a whole backup.
 pub(super) const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 
 /// How changes reach the server.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Upload {
+pub(crate) enum Upload<'a> {
     /// One edit, even when it touches several spaces or thousands of records.
     Action,
-    /// A restored backup always gets the longer deadline.
+    /// An atomic write that always gets the longer deadline.
     Whole,
+    /// Merge a device archive, with a restore audit record.
+    Backup,
+    /// A confirmed transfer rechecks the reviewed source and destination IDs at commit.
+    Transfer(&'a BackupTransferDto),
     /// Only for independent repairs and key rotation. Each record is already committed.
     Maintenance,
 }
 
-impl Upload {
+impl Upload<'_> {
     /// Choose the route before sending any of an edit. Even a failed retry must never
     /// leave part of the edit on the server.
     pub(super) fn route(self, count: usize, bytes: usize) -> Result<&'static str, Fault> {
@@ -43,7 +49,10 @@ impl Upload {
             ));
         }
         Ok(
-            if self == Self::Whole || count > MAX_CHANGES || bytes > MAX_UPLOAD {
+            if matches!(self, Self::Whole | Self::Backup | Self::Transfer(_))
+                || count > MAX_CHANGES
+                || bytes > MAX_UPLOAD
+            {
                 "restore"
             } else {
                 "changes"
@@ -59,73 +68,41 @@ pub(super) struct Outgoing {
     pub(super) keep: bool,
 }
 
+fn blocked_reseal(fault: &Fault) -> bool {
+    let Fault::Refused(reply) = fault else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<ErrorResponse>(&reply.body) else {
+        return false;
+    };
+    matches!(
+        (reply.status, body.code.as_deref(), body.field.as_deref()),
+        (422, Some("FILE_MISSING"), _) | (400, Some("VALIDATION_ERROR"), Some("sealed"))
+    )
+}
+
 impl State {
-    fn unavailable_grants() -> Fault {
+    pub(crate) fn sharing_unavailable() -> Fault {
         Fault::rule(
-            "Your saved sharing decisions couldn’t be read. Sync again before changing access.",
+            "Refresh to finish updating access before sending more work to this space.",
             "SHARING_UNAVAILABLE",
         )
     }
 
-    pub(crate) fn require_grants(&self) -> Result<(), Fault> {
-        let held = self
-            .spaces
-            .get(&self.account)
-            .ok_or_else(Self::unavailable_grants)?;
-        if held
-            .records
-            .get(&(RecordKind::Inbox.as_str(), self.account))
-            .is_some_and(|kept| !kept.usable)
-        {
-            return Err(Self::unavailable_grants());
-        }
-        Ok(())
-    }
-
-    /// Save just the owner's decision before changing a membership. Never move shared
-    /// records while a removal still needs to change the group's key.
-    pub(crate) async fn save_grant<S: Server>(
+    pub(crate) async fn send_sharing<S: Server>(
         &mut self,
         api: &Api<'_, S>,
-        store: &Store,
-        space: Uuid,
-        member: Uuid,
-        grant: DirectGrant,
-        projects: &[Uuid],
+        publication: Publication,
     ) -> Result<(), Fault> {
-        if self
-            .spaces
-            .get(&space)
-            .is_none_or(|held| !held.is_shared() || held.info.owner.id != self.account)
-        {
-            return Err(Self::unavailable_grants());
-        }
-        self.save_decision(api, store, |store, owner| {
-            store.decide_grant(owner, space, member, grant, projects)
-        })
-        .await
-    }
-
-    /// Saves only the private record with the owner's decisions about sharing.
-    pub(crate) async fn save_decision<S: Server>(
-        &mut self,
-        api: &Api<'_, S>,
-        store: &Store,
-        decide: impl FnOnce(&Store, Uuid) -> DomainResult<()>,
-    ) -> Result<(), Fault> {
-        self.require_grants()?;
-        if !store.changed().is_empty() {
-            return Err(Self::unavailable_grants());
-        }
-        decide(store, self.account)?;
-        let change = Outgoing {
-            space: self.account,
-            key: (RecordKind::Inbox.as_str(), self.account),
-            keep: true,
+        let batch = SaveSealedRequest {
+            changes: Vec::new(),
+            archive: None,
+            transfer: None,
+            replacement: None,
+            sharing: Some(publication.rows),
         };
-        self.send_all(api, store, &[change], Upload::Action).await?;
-        store.confirm();
-        Ok(())
+        let route = Upload::Action.route(0, serde_json::to_vec(&batch)?.len())?;
+        self.send(api, batch, route, publication.plan).await
     }
 
     /// Sends what this device changed, and moves records to the spaces they belong in.
@@ -135,7 +112,75 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         store: &Store,
-        upload: Upload,
+        upload: Upload<'_>,
+    ) -> Result<(), Fault> {
+        let publication = self.placements(api, store).await?;
+        self.publish(api, store, upload, publication).await
+    }
+
+    pub(crate) async fn publish<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        upload: Upload<'_>,
+        publication: Option<Publication>,
+    ) -> Result<(), Fault> {
+        let mut previous = Vec::new();
+        if let Some(publication) = &publication {
+            let owner = self
+                .spaces
+                .get(&self.account)
+                .ok_or_else(Self::sharing_unavailable)?
+                .info
+                .owner
+                .clone();
+            for placement in &publication.rows.spaces {
+                let id = placement.target.id;
+                let old = self.spaces.get(&id).map(|held| held.info.target);
+                if let Some(held) = self.spaces.get_mut(&id) {
+                    held.info.target = Some(placement.target);
+                } else {
+                    self.spaces.insert(
+                        id,
+                        Held::new(SpaceDto {
+                            id,
+                            owner: owner.clone(),
+                            target: Some(placement.target),
+                            role: RoleDto::Owner,
+                            history: placement.history,
+                            previous_history: None,
+                            restore_seq: 0,
+                            seq: 0,
+                            members: Vec::new(),
+                        }),
+                    );
+                }
+                previous.push((id, old));
+            }
+            self.show_spaces(store);
+        }
+        let result = self.push_staged(api, store, upload, publication).await;
+        if result.is_err() && !previous.is_empty() {
+            for (id, old) in previous {
+                if let Some(target) = old {
+                    if let Some(held) = self.spaces.get_mut(&id) {
+                        held.info.target = target;
+                    }
+                } else {
+                    self.spaces.remove(&id);
+                }
+            }
+            self.show_spaces(store);
+        }
+        result
+    }
+
+    async fn push_staged<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        upload: Upload<'_>,
+        publication: Option<Publication>,
     ) -> Result<(), Fault> {
         let mut shared = self
             .spaces
@@ -148,7 +193,7 @@ impl State {
                 .filter_map(|(key, kept)| {
                     (key.0 == RecordKind::Work.as_str() && kept.removed).then_some(key.1)
                 });
-            store.separate_links(self.account, removed)?;
+            store.forget_removed_links(removed)?;
         }
         let mut outgoing = self.outgoing(store)?;
         // A record that moves is added first, so that it is never missing on the server. A project
@@ -160,7 +205,8 @@ impl State {
                 change.key.0 != RecordKind::Project.as_str(),
             )
         });
-        self.send_all(api, store, &outgoing, upload).await?;
+        self.send_batch(api, store, &outgoing, upload, publication)
+            .await?;
         store.confirm();
         Ok(())
     }
@@ -170,18 +216,54 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
         outgoing: &[Outgoing],
-        upload: Upload,
+        upload: Upload<'_>,
     ) -> Result<(), Fault> {
-        if outgoing.is_empty() {
+        self.send_batch(api, store, outgoing, upload, None).await
+    }
+
+    async fn send_batch<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        outgoing: &[Outgoing],
+        upload: Upload<'_>,
+        publication: Option<Publication>,
+    ) -> Result<(), Fault> {
+        if outgoing.is_empty() && publication.is_none() {
             return Ok(());
         }
+        let (sharing, plan) = match publication {
+            Some(publication) => (Some(publication.rows), publication.plan),
+            None => (None, None),
+        };
+        let mut keys = HashMap::new();
+        for change in outgoing {
+            let id = change.space;
+            if let std::collections::hash_map::Entry::Vacant(entry) = keys.entry(id) {
+                let key = plan
+                    .as_ref()
+                    .and_then(|plan| plan.group(&id.to_string()))
+                    .map(|group| group.keys())
+                    .or_else(|| self.spaces.get(&id).and_then(|held| self.writing(held)))
+                    .ok_or_else(Self::sharing_unavailable)?;
+                entry.insert(key.clone());
+            }
+        }
         let mut batch = SaveSealedRequest {
+            sharing,
             changes: Vec::new(),
+            archive: matches!(upload, Upload::Backup | Upload::Transfer(_))
+                .then_some(ArchiveOperationDto::Merge),
+            replacement: None,
+            transfer: match upload {
+                Upload::Transfer(ids) => Some(ids.clone()),
+                _ => None,
+            },
         };
         let empty = serde_json::to_vec(&batch)?.len();
         let mut size = empty;
         for change in outgoing {
-            let Some(mut sealed) = self.seal(store, change)? else {
+            let Some(mut sealed) = self.seal(store, change, &keys[&change.space])? else {
                 continue;
             };
             // Count the actual JSON, including IDs, tombstones and the commas between records.
@@ -190,12 +272,16 @@ impl State {
                 && !batch.changes.is_empty()
                 && (batch.changes.len() == MAX_CHANGES || size + 1 + length > MAX_UPLOAD)
             {
-                self.send(api, batch, "changes").await?;
+                self.send(api, batch, "changes", None).await?;
                 // Refresh the position and byte count after the preceding batch.
                 sealed.expected_seq = self.expected_position(change);
                 length = serde_json::to_vec(&sealed)?.len();
                 batch = SaveSealedRequest {
+                    sharing: None,
                     changes: Vec::new(),
+                    archive: None,
+                    transfer: None,
+                    replacement: None,
                 };
                 size = empty;
             }
@@ -203,9 +289,9 @@ impl State {
             upload.route(batch.changes.len() + 1, size)?;
             batch.changes.push(sealed);
         }
-        if !batch.changes.is_empty() {
+        if !batch.changes.is_empty() || batch.sharing.is_some() {
             let route = upload.route(batch.changes.len(), size)?;
-            self.send(api, batch, route).await?;
+            self.send(api, batch, route, plan).await?;
         }
         for held in self.spaces.values_mut() {
             for kept in held.records.values_mut() {
@@ -308,21 +394,18 @@ impl State {
         (held.is_shared() && kind.requires_position(!change.keep)).then_some(held.info.seq)
     }
 
-    fn seal(&self, store: &Store, change: &Outgoing) -> Result<Option<SealedChangeDto>, Fault> {
+    fn seal(
+        &self,
+        store: &Store,
+        change: &Outgoing,
+        keys: &Keys,
+    ) -> Result<Option<SealedChangeDto>, Fault> {
         let Some(held) = self.spaces.get(&change.space) else {
             return Ok(None);
         };
         let (kind, id) = change.key;
-        if change.keep && held.sharing_pending {
-            return Err(Fault::rule(
-                "Refresh to finish updating access before sending more work to this space.",
-                "SHARING_UNAVAILABLE",
-            ));
-        }
-        if kind == RecordKind::Inbox.as_str()
-            || (held.is_shared() && held.info.owner.id == self.account)
-        {
-            self.require_grants()?;
+        if kind == RecordKind::Inbox.as_str() && self.inbox_unreadable() {
+            return Err(Self::sharing_unavailable());
         }
         let version = held
             .records
@@ -346,8 +429,7 @@ impl State {
             }
             None => "null".to_owned(),
         };
-        let Envelope { kid, sealed } =
-            seal(held.current(self), change.space, kind, id, version, &plain)?;
+        let Envelope { kid, sealed } = seal(keys, change.space, kind, id, version, &plain)?;
         Ok(Some(SealedChangeDto {
             space_id: change.space,
             expected_seq: self.expected_position(change),
@@ -366,9 +448,35 @@ impl State {
         api: &Api<'_, S>,
         request: SaveSealedRequest,
         route: &str,
+        plan: Option<Box<Plan>>,
     ) -> Result<(), Fault> {
-        api.send("POST", format!("{SEALED}/{route}"), &request)
+        let reply = api
+            .send("POST", format!("{SEALED}/{route}"), &request)
             .await?;
+        if let Some(plan) = plan {
+            let answer: DetailsResponse<SavedRecordsDto> = serde_json::from_slice(&reply.body)?;
+            let receipt = answer
+                .data
+                .groups
+                .ok_or_else(|| Fault::Answer("missing group receipt".to_owned()))?;
+            if self.access() == rsauth::vault::Access::EndToEnd
+                && receipt.revision != self.circle.vault_state().revision.checked_add(1)
+            {
+                return Err(Fault::Answer("invalid sharing revision".to_owned()));
+            }
+            let changed = Changed {
+                history: receipt.history,
+                position: receipt.position,
+                revision: receipt.revision,
+            };
+            if let Some(rows) = &request.sharing {
+                self.defer_changed(&plan, rows);
+            }
+            self.groups.done(&mut self.circle.trust, *plan, &changed);
+            if let Some(revision) = changed.revision {
+                self.circle.committed(revision);
+            }
+        }
         if !self.resent.is_empty() {
             // A person may remove a missing attachment. Acknowledge that choice only once
             // the tombstone has committed, never on a refused write or a lost response.
@@ -406,7 +514,25 @@ impl State {
         Ok(())
     }
 
-    /// Seals the records again that are still under a replaced key of the account.
+    pub fn renewal_pending(&self) -> bool {
+        let own = self.ring.current.kid().to_string();
+        self.settled.as_deref() != Some(&own)
+            || self.spaces.values().any(|held| {
+                held.is_shared()
+                    && held.info.owner.id == self.account
+                    && self.writing(held).is_none_or(|keys| {
+                        let kid = keys.kid().to_string();
+                        held.records.values().any(|kept| kept.kid != kid)
+                    })
+            })
+            || self
+                .closed
+                .iter()
+                .any(|problem| problem.account == Some(self.account))
+            || !matches!(self.groups.chores(self.caller(),&self.circle.trust), Ok(chores) if chores.is_empty())
+    }
+
+    /// Seals owned records again after the account or a managed group changes keys.
     pub async fn reseal<S: Server>(
         &mut self,
         api: &Api<'_, S>,
@@ -417,23 +543,70 @@ impl State {
             return Ok(());
         }
         let current = self.ring.current.kid().to_string();
-        let Some(held) = self.spaces.get(&self.account) else {
+        let mut old = Vec::new();
+        for held in self
+            .spaces
+            .values()
+            .filter(|held| held.info.owner.id == self.account)
+        {
+            let Some(keys) = self.writing(held) else {
+                continue;
+            };
+            let kid = keys.kid().to_string();
+            old.extend(
+                held.records
+                    .iter()
+                    .filter(|(_, kept)| kept.usable && kept.kid != kid)
+                    .map(|(key, kept)| Outgoing {
+                        space: held.info.id,
+                        key: *key,
+                        keep: !kept.removed,
+                    }),
+            );
+        }
+        if let Err(fault) = self.send_all(api, store, &old, Upload::Maintenance).await {
+            if !blocked_reseal(&fault) {
+                return Err(fault);
+            }
+            // Records and older keys stay available for repair. Pull acknowledged batches again
+            // on the next sync rather than treating a partial rotation as complete.
+            self.distrust(&fault);
+            self.reseal_blocked = true;
+            tracing::warn!(code = fault.code(), "client.key.renewal_pending");
             return Ok(());
-        };
-        let old: Vec<Outgoing> = held
-            .records
-            .iter()
-            .filter(|(_, kept)| kept.usable && kept.kid != current)
-            .map(|(key, kept)| Outgoing {
-                space: self.account,
-                key: *key,
-                keep: !kept.removed,
-            })
-            .collect();
-        self.send_all(api, store, &old, Upload::Maintenance).await?;
-        // The rest does not open with any key.
-        self.ring.retire();
-        self.settled = Some(current);
+        }
+        self.reseal_blocked = false;
+        if self.spaces.contains_key(&self.account) && !self.has_unreadable() {
+            self.ring.retire();
+            self.settled = Some(current);
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::Reply;
+
+    #[test]
+    fn reseal_defers_only_definitive_record_refusals() {
+        for (status, code, field, deferred) in [
+            (422, "FILE_MISSING", None, true),
+            (400, "VALIDATION_ERROR", Some("sealed"), true),
+            (400, "VALIDATION_ERROR", Some("kid"), false),
+            (401, "UNAUTHORIZED", None, false),
+            (403, "FORBIDDEN", None, false),
+            (409, "SEALED_HISTORY_CHANGED", None, false),
+            (409, "ENCRYPTION_ROLLBACK", None, false),
+            (503, "TEMPORARILY_UNAVAILABLE", None, false),
+        ] {
+            let reply = Reply::json(
+                status,
+                &serde_json::json!({"error":"test refusal", "code":code, "field":field}),
+            );
+            assert_eq!(blocked_reseal(&Fault::Refused(reply)), deferred, "{code}");
+        }
+        assert!(!blocked_reseal(&Fault::Offline));
     }
 }
