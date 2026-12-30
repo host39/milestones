@@ -34,6 +34,23 @@ In a pull request review, search the issues and decisions only for what the diff
 
 When the request names no kind, a link to a pull request means a pull request review. For a repository, take a full review when there was none before, and a follow-up when issues of an earlier review were fixed since. Otherwise ask. A second full review happens only when the owner asks for it by name. Good moments are before 1.0.0 and after a large redesign. A merged fix is no reason.
 
+## Effort and Parallel Reviews
+
+These apply to every agent.
+
+- Review at high reasoning effort or above.
+- Run types of review that do not depend on each other at the same time, such as security and compatibility, each in its own helper. A type is a pillar of the checklist or a group of them.
+
+## Claude Models
+
+This section applies only to Claude models. Other agents choose their own.
+
+| Work | Model | Effort |
+| --- | --- | --- |
+| Finding, with security and data safety always here | Opus 5.6 | Extra or max |
+| Pillars and sub-tasks where somewhat less is enough, to lower the cost | Sonnet 5.6 | Extra or high |
+| A separate check of whether the claims in the findings hold, and nothing else | Sonnet 5.6 | Extra or high |
+
 ## Go Through the Checklist
 
 Open the [checklist](CHECKLIST.md) and take the pillars in its order. Give every item one result.
@@ -48,7 +65,7 @@ Open the [checklist](CHECKLIST.md) and take the pillars in its order. Give every
 - Rules of one group that pass may share one line, such as `DAT-01` to `DAT-05`. Security gets one result for each area, with the checks that failed.
 - Go once. Do not start another sweep, ask what else could be wrong or add items during a review.
 - When you find a problem, search for every other place with the same cause and keep them together.
-- Follow [models and tokens](../../shared/MODELS.md). A helper may take a whole pillar, and never a second opinion on the same one.
+- Follow [models and tokens](../../shared/MODELS.md). A helper may take a whole pillar. No second helper reviews the same pillar, and checking the claims of its findings is not a second review.
 - A new kind of problem that the list missed goes into the report as a proposal for the checklist. With the owner's approval it counts from the next full review.
 
 ## What Counts as a Finding

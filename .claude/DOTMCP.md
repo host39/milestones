@@ -1,6 +1,6 @@
 # Local Development Skills
 
-A copy of release 4 of the development guidance in DotMCP (`atb00ker/dotmcp`), from commit `149bb49417fb5e0db4ae9ed31320947a124252abb45f9543dbafc084e5135473` of 2026-12-29.
+A copy of release 6 of the development guidance in DotMCP (`atb00ker/dotmcp`), from commit `871feea998994ce324ea04177160dc331ee2f2e69c925dbe9d089dea72354f91` of 2026-12-30.
 
 Do not edit the files listed here. Change them in DotMCP, which refreshes this copy. Skills that are not listed belong to this repository.
 
@@ -26,7 +26,7 @@ This repository is public, so the copy leaves out the security audit skill, ever
 | `development/skills/product-ui` | 1 |
 | `development/skills/read-github` | 2 |
 | `development/skills/review-accessibility` | 1 |
-| `development/skills/review-project` | 2 |
+| `development/skills/review-project` | 4 |
 | `development/skills/run-checks` | 1 |
 | `development/skills/security-check` | 1 |
 | `development/skills/shape-idea` | 1 |
