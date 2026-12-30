@@ -189,7 +189,9 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
         return response;
     }
 
-    let mut response = if path == "/auth/android/callback" && web.oidc_page.is_some() {
+    let recovery = matches!(path, "/auth/recover" | "/auth/enroll");
+    let mut response = if recovery || (path == "/auth/android/callback" && web.oidc_page.is_some())
+    {
         let mut page = serve_page(&web, None, request, "no-store").await;
         page.headers_mut()
             .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -436,6 +438,14 @@ mod tests {
             assert!(policy.contains("script-src 'self';"));
             assert!(policy.contains("worker-src 'self';"));
             assert!(policy.contains("style-src 'self' 'unsafe-inline';"));
+        }
+        for path in ["/auth/recover", "/auth/enroll"] {
+            for method in [Method::GET, Method::HEAD] {
+                let page = send(&app, method, path, "text/html").await;
+                assert_eq!(page.status(), StatusCode::OK, "{path}");
+                assert_eq!(page.headers()[CACHE_CONTROL], "no-store");
+                web_policy(&page, "no-referrer");
+            }
         }
         let disabled = send(&app, Method::GET, super::HABITS_CONNECTION_PATH, "*/*").await;
         assert_eq!(disabled.status(), StatusCode::NOT_FOUND);

@@ -112,9 +112,9 @@ Turn off **Let AI Apps Connect** and save to pause access while keeping the conn
 
 `get_goal` and `get_project` show who can open the item and whether anyone has a pending invitation. Comments show the author's display name and whether the author owns the project. Ask the owner before retrying `update_project` or `move_task` with `confirmSharing: true` when a move would give new people access.
 
-The hosted connector can move a private project into a shared goal with the owner’s confirmation while their devices are offline. Everyone in the goal must have joined and have a current sharing key. Move the project in the app if it already has a sharing group and its inherited access would change. A task can move into a shared project once its group is available.
+A hosted connection with write access to every project can create or copy a project directly into a shared goal. The new project inherits the goal’s audience without a confirmation step.
 
-Use the Milestones app to create or copy a project directly into a shared goal. Hosted `create_project` and `copy_project` can still create private projects.
+A project moved by the hosted connector inherits the destination goal’s audience and keeps its direct grants. Confirm a move that gives new people access. If the connector cannot verify the current groups or their keys, complete the move on an unlocked device.
 
 ## Backups
 

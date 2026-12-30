@@ -9,15 +9,17 @@ use axum::body::{Body, to_bytes};
 use axum::extract::Query;
 use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use milestones_client::{Call, Engine, Fault, HostedProject, Me, Payload, Reply, Server};
+use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
 use milestones_contracts::sealed::SaveSealedRequest;
+use milestones_core::MAX_BACKUP_ROWS;
 use milestones_core::domains::mcp::McpGrant;
+use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY};
 use milestones_core::{DomainError, DomainResult, Role};
 use milestones_database::repositories::{WriteSession, with_mcp_write, with_write_session};
 use milestones_middleware::{Caller, HttpError, StreamSession, StreamVerifier, TokenCaller};
-use rsauth::contracts::SharingGroupsQuery;
-use rsauth::vault::{DataKey, Keys, Kid, group_of, page_of};
-use rsauth::{AuthError, AuthMethod, Principal, PublicKey, RsAuth, Since, Vault};
+use rsauth::contracts::{SharingGroupsQuery, SharingPeopleRequest, VaultRetiredQuery};
+use rsauth::vault::{to_group, to_keys, to_page, to_public_key, to_sharing};
+use rsauth::{AuthError, AuthMethod, GroupId, Principal, RsAuth, Since, Vault};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -27,8 +29,7 @@ use crate::AppState;
 use crate::admission::Queue;
 use crate::routes::mcp::Mcp;
 use crate::routes::sealed;
-
-mod publish;
+use crate::sealed::SharingAsker;
 
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 const TOO_LARGE_CODE: &str = "HOSTED_PLANNING_TOO_LARGE";
@@ -129,8 +130,7 @@ impl Hosted {
         self.auth
             .vault()
             .open_for(user.id, reason, |key| async move {
-                let kid = Kid::parse(key.kid().as_str()).map_err(vault_fault)?;
-                let keys = Keys::new(DataKey::new(*key.bytes()), kid);
+                let keys = to_keys(&key).map_err(vault_fault)?;
                 let task = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let _keys = keys_guard;
@@ -254,21 +254,6 @@ impl Server for Transport {
         true
     }
 
-    async fn publish_project(
-        &self,
-        project: HostedProject,
-        records: SaveSealedRequest,
-    ) -> Result<(), Fault> {
-        self.publish(project, records).await.map_err(|error| {
-            let status = error.into_response().status();
-            tracing::warn!(%status, "api.hosted.project.unpublished");
-            Fault::Domain(DomainError::business_rule(
-                "The project could not be shared. Refresh and move it in the Milestones app.",
-                "SHARING_UNAVAILABLE",
-            ))
-        })
-    }
-
     async fn send(&self, call: Call) -> Option<Reply> {
         let response = match self.route(call).await {
             Ok(response) => response,
@@ -310,8 +295,14 @@ impl Transport {
         match (call.method.as_str(), path) {
             ("GET", "/api/auth/vault") => Ok(data(header(vault.get(user).await?))),
             ("GET", "/api/auth/vault/retired") => {
+                let uri: Uri = call
+                    .path
+                    .parse()
+                    .map_err(|_| AuthError::validation("query", "Invalid retired key page."))?;
+                let Query(query) = Query::<VaultRetiredQuery>::try_from_uri(&uri)
+                    .map_err(|_| AuthError::validation("query", "Invalid retired key page."))?;
                 let items: Vec<_> = vault
-                    .retired(user)
+                    .retired(user, query.after)
                     .await?
                     .into_iter()
                     .map(|retired| {
@@ -328,22 +319,29 @@ impl Transport {
             }
             ("GET", "/api/auth/sharing") => {
                 let row = sharing.get(user).await?;
-                Ok(data(json!({
-                    "revision": row.revision, "kid": row.kid.as_str(),
-                    "publicKey": public(row.public_key),
-                    "sealed": row.sealed.as_str(), "trust": row.trust.as_str(),
-                })))
+                Ok(data(to_sharing(&row)))
             }
-            ("GET", path) if path.starts_with("/api/auth/sharing/people/") => {
-                let id = Uuid::try_parse(path.trim_start_matches("/api/auth/sharing/people/"))
-                    .map_err(|_| AuthError::not_found("Person"))?;
-                self.project_access(owner).await?;
-                let key = vault
+            ("POST", "/api/auth/sharing/people") => {
+                self.may_share(owner).await?;
+                let Payload::Json(body) = call.payload else {
+                    return Err(AuthError::validation("accounts", "Send sharing accounts.").into());
+                };
+                let input = serde_json::from_str::<SharingPeopleRequest>(&body)
+                    .map_err(|_| AuthError::validation("accounts", "Invalid sharing accounts."))?;
+                let people = input
+                    .accounts
+                    .iter()
+                    .map(|id| GroupId::parse(id, "accounts").map(|id| id.as_uuid().into()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let keys = vault
                     .open_for_job(owner.into(), "milestones.mcp.move", async |job| {
-                        sharing.for_job(job).person(id.into()).await
+                        sharing.for_job(job).people(&people).await
                     })
                     .await?;
-                Ok(data(public(key)))
+                Ok(list(keys.into_iter().map(|person| json!({
+                    "account": person.account.to_string(),
+                    "publicKey": to_public_key(&person.public_key, person.vouch.as_ref()),
+                })).collect()))
             }
             ("GET", "/api/auth/sharing/groups") => {
                 let uri: Uri = call
@@ -355,10 +353,15 @@ impl Transport {
                 let since = Since {
                     since: query.since.unwrap_or_default(),
                     after: query.after,
+                    after_group: query
+                        .after_group
+                        .as_deref()
+                        .map(|group| GroupId::parse(group, "afterGroup"))
+                        .transpose()?,
                     seen: query.seen,
                 };
                 let page = sharing.page(user, since).await?;
-                Ok(data(page_of(&page)))
+                Ok(data(to_page(&page)))
             }
             ("GET", path) if path.starts_with("/api/auth/sharing/groups/") => {
                 let id = Uuid::try_parse(path.trim_start_matches("/api/auth/sharing/groups/"))
@@ -372,7 +375,7 @@ impl Transport {
                     .strip_prefix("from=")
                     .and_then(|epoch| epoch.parse().ok());
                 let view = sharing.group(user, id.into(), from).await?;
-                Ok(data(group_of(&view)))
+                Ok(data(to_group(&view)))
             }
             ("GET", "/api/v1/sealed/spaces") | ("POST", "/api/v1/sealed/names") => {
                 self.sealed(call).await
@@ -425,8 +428,65 @@ impl Transport {
         }
     }
 
+    async fn may_share(&self, owner: Uuid) -> Result<(), HttpError> {
+        match &self.write {
+            Write::Owner(_) => {}
+            Write::Mcp {
+                caller, consent, ..
+            } if caller.writable && consent.every_project => {}
+            _ => return Err(write_required()),
+        }
+        self.write.recheck(owner, &self.state.mcp).await
+    }
+
+    async fn write_sharing(
+        &self,
+        owner: Uuid,
+        input: SaveSealedRequest,
+        limit: usize,
+    ) -> Result<Response, HttpError> {
+        self.may_share(owner).await?;
+        let _permit = if limit == MAX_BACKUP_ROWS {
+            let restores = &self.state.encryption.restores;
+            Some(restores.start(restores.reserve(owner).await?).await)
+        } else {
+            None
+        };
+        self.auth
+            .vault()
+            .open_for_job(owner.into(), "milestones.mcp.move", async |job| {
+                let save =
+                    sealed::sharing_save(&self.state, owner, SharingAsker::Job(job), input, limit);
+                match &self.write {
+                    Write::Owner(session) => {
+                        with_write_session(owner, Session(Arc::clone(session)), save).await
+                    }
+                    Write::Mcp {
+                        caller, consent, ..
+                    } => with_mcp_write(owner, caller.token_id, Arc::clone(consent), save).await,
+                    _ => Err(write_required()),
+                }
+            })
+            .await
+    }
+
     async fn write_sealed(&self, call: Call) -> Result<Response, HttpError> {
         let owner = self.principal.user_id.as_uuid();
+        let limit = match call.path.as_str() {
+            "/api/v1/sealed/changes" => Some((MAX_CHANGES, sealed::MAX_BODY)),
+            "/api/v1/sealed/restore" => Some((MAX_BACKUP_ROWS, MAX_SEALED_BODY)),
+            _ => None,
+        };
+        if let (Some((limit, max_bytes)), Payload::Json(body)) = (limit, &call.payload) {
+            if body.len() > max_bytes {
+                return Ok(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+            }
+            if let Ok(input) = serde_json::from_str::<SaveSealedRequest>(body)
+                && input.sharing.is_some()
+            {
+                return self.write_sharing(owner, input, limit).await;
+            }
+        }
         match &self.write {
             Write::ReadOnly(_) => Err(write_required()),
             Write::Maintenance => self.sealed(call).await,
@@ -486,7 +546,7 @@ impl Transport {
     }
 }
 
-fn write_required() -> HttpError {
+pub(crate) fn write_required() -> HttpError {
     HttpError::Status {
         status: StatusCode::FORBIDDEN,
         message: "This connection only permits reading.",
@@ -500,10 +560,6 @@ fn data(value: impl Serialize) -> Response {
 
 fn list(items: Vec<Value>) -> Response {
     axum::Json(json!({"total": items.len(), "items": items})).into_response()
-}
-
-fn public(key: PublicKey) -> Value {
-    json!({"scheme": key.scheme, "encryption": key.encryption.as_str(), "signing": key.signing.as_str()})
 }
 
 fn header(vault: Vault) -> Value {

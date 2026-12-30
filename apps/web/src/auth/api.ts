@@ -6,6 +6,7 @@ import {
   forwardSetupRequestSchema,
   type MfaChallengeResponse,
   mfaVerifyRequestSchema,
+  type RecoveryPost,
   retryAfterSecs,
   setupStatusBodySchema,
   signInResponseSchema,
@@ -15,7 +16,7 @@ import {
   webauthnRequestBodySchema,
   webauthnVerifyRequestSchema,
 } from "@rsauth/contracts";
-import { browserFetch } from "@web/api/browser";
+import { browserFetch, serverFetch } from "@web/api/browser";
 import { messages } from "@web/auth/messages";
 import { rememberName } from "@web/encryption/client";
 
@@ -28,7 +29,8 @@ export class AuthError extends Error {
   constructor(
     readonly status: number,
     message: string,
-    readonly code?: string
+    readonly code?: string,
+    readonly retryAfter?: number
   ) {
     super(message);
   }
@@ -50,14 +52,35 @@ async function checked(response: Response) {
       code && Object.hasOwn(messages.errors, code)
         ? messages.errors[code as keyof typeof messages.errors]
         : messages.failure;
-    const wait = data && retryAfterSecs(data);
+    const retry = Number(response.headers.get("Retry-After"));
+    const wait =
+      (Number.isFinite(retry) && retry > 0 ? retry : undefined) ?? (data && retryAfterSecs(data));
     throw new AuthError(
       response.status,
       wait ? `${message} ${messages.retryIn(wait)}` : message,
-      code
+      code,
+      wait
     );
   }
   return response;
+}
+
+export async function ownerPost(owner: string, path: string, body: object) {
+  return checked(await serverFetch(path, { method: "POST", owner, body }));
+}
+
+export function recoveryPost(signal: AbortSignal): RecoveryPost {
+  return async (path, body) => {
+    const response = await checked(
+      await serverFetch(path, { method: "POST", body: JSON.stringify(body), signal })
+    );
+    return response.json();
+  };
+}
+
+export async function readSetup(signal?: AbortSignal) {
+  const response = await checked(await serverFetch(authRoutes.setup, { signal }));
+  return setupStatusBodySchema.parse(await response.json()).data;
 }
 
 export async function current(onDenial: () => Promise<boolean>) {
@@ -71,9 +94,7 @@ export async function current(onDenial: () => Promise<boolean>) {
     if (!(await onDenial())) return;
     if (error.status === 403) throw error;
   }
-  const response = await request(authRoutes.setup);
-  const { data } = setupStatusBodySchema.parse(await response.json());
-  return { kind: "guest", setup: data } as const;
+  return { kind: "guest", setup: await readSetup() } as const;
 }
 
 export async function forwardSignIn() {

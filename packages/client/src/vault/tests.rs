@@ -4,12 +4,11 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use rsauth::ports::{KeyBoxes, Kid as ServerKid, VaultBoxes};
-use rsauth::vault::{Group, Person, RecoveryKey, Seat, SignedHeader};
+use rsauth::vault::RecoveryKey;
 use rsauth::{AccountKey, UserId};
 use serde_json::Value;
 
 use super::*;
-use crate::keys::Circle;
 use crate::server::{Call, Payload, Reply};
 
 mod inherited;
@@ -102,6 +101,7 @@ fn a_busy_group_detail_is_retried_after_the_completed_page() {
                 position: 1,
                 revision: 1,
                 more: false,
+                after_group: None,
                 groups,
                 gone: Vec::new(),
             };
@@ -258,70 +258,6 @@ fn a_fresh_device_accepts_a_verified_server_handover() {
 }
 
 #[test]
-fn shared_group_rejects_an_extra_active_member_without_a_signed_seat() {
-    let account = Uuid::from_u128(1);
-    let id = Uuid::from_u128(2);
-    let extra = Uuid::from_u128(3);
-    let keys = Keys::generate(&mut random);
-    let mut circle = Circle::new(&account.to_string()).expect("identity");
-    let seat = Seat {
-        account: account.to_string(),
-        key: circle.identity.public(),
-        manager: true,
-    };
-    let (_, signed) = Group::create(
-        &mut random,
-        Caller {
-            identity: &circle.identity,
-            keys: &keys,
-            access: Access::Server,
-        },
-        &mut circle.trust,
-        &id.to_string(),
-        &[seat],
-    )
-    .expect("group");
-    let mut group = GroupState {
-        id: id.to_string(),
-        own: None,
-        headers: vec![SignedHeader {
-            header: signed.header,
-            signature: signed.signature,
-        }],
-        grant: Some(signed.grants[0].sealed.clone()),
-        slot: None,
-        accepted: true,
-        members: vec![Person {
-            account: account.to_string(),
-            accepted: true,
-            open: true,
-            signing: circle.identity.public().signing,
-        }],
-        past: Vec::new(),
-    };
-    let server = TestServer::new(json!(group));
-    assert!(run(circle.open_group(&Api(&server), id, account, Access::Server)).is_ok());
-
-    let mut wrong_id = group.clone();
-    wrong_id.id = extra.to_string();
-    let server = TestServer::new(json!(wrong_id));
-    assert!(matches!(
-        run(circle.open_group(&Api(&server), id, account, Access::Server)),
-        Err(Fault::Vault(VaultError::Seal))
-    ));
-
-    group.members.push(Person {
-        account: extra.to_string(),
-        ..group.members[0].clone()
-    });
-    let server = TestServer::new(json!(group));
-    assert!(matches!(
-        run(circle.open_group(&Api(&server), id, account, Access::Server)),
-        Err(Fault::Vault(VaultError::Seal))
-    ));
-}
-
-#[test]
 fn explicit_review_requires_the_exact_older_private_header_and_its_key() {
     let account = Uuid::from_u128(1);
     let keys = Keys::generate(&mut random);
@@ -341,7 +277,7 @@ fn explicit_review_requires_the_exact_older_private_header_and_its_key() {
     assert!(review_private_header(&keys, &memory, &private, Some(&private)).is_err());
     let recovered = review_private_header(&previous, &memory, &private, Some(&private))
         .expect("explicitly reviewed private key");
-    assert_eq!(recovered.access(), Some(Access::OnlyMyDevices));
+    assert_eq!(recovered.access(), Some(Access::EndToEnd));
     assert_eq!(recovered.epoch(), 1);
 }
 
@@ -400,6 +336,11 @@ fn first_sign_in_creates_a_server_slot_and_refuses_plain_records() {
                         sealed: sharing.sealed.clone(),
                         trust: sharing.trust.clone(),
                     } })
+                }
+                ("GET", path) if path.starts_with(GROUPS) => {
+                    let stored = self.vault.borrow();
+                    let vault = stored.as_ref().unwrap();
+                    json!({"data": GroupPage {history:Uuid::now_v7().to_string(),kid:vault.kid.clone(),position:0,revision:vault.sharing.revision+1,more:false,after_group:None,groups:Vec::new(),gone:Vec::new()}})
                 }
                 ("GET", path) if path == format!("{SEALED}/spaces") => {
                     json!({ "data": SpacesDto { spaces: vec![SpaceDto {

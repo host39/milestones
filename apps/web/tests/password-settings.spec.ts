@@ -25,7 +25,21 @@ test("requires a recent factor and changes the password without sending it from 
   let stepUp = true;
   let loginState: string;
   let records = 0;
+  const minimum = 26;
   await setup(page);
+  await page.route("**/web/api/auth/setup", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          needsSetup: false,
+          methods: ["password"],
+          registration: "off",
+          passwordMinLength: minimum,
+          passwordRecovery: false,
+        },
+      },
+    })
+  );
   await page.addInitScript(() =>
     localStorage.setItem(`milestones.device:${location.origin}:casey`, "known-device")
   );
@@ -85,12 +99,15 @@ test("requires a recent factor and changes the password without sending it from 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Change Password", exact: true }).click();
   const form = page.getByRole("dialog", { name: "Change Password" });
-  const change = async () => {
+  const change = async (value = replacement) => {
     await form.getByLabel("Current Password").fill(current);
-    await form.getByLabel("New Password", { exact: true }).fill(replacement);
-    await form.getByLabel("Confirm New Password").fill(replacement);
+    await form.getByLabel("New Password", { exact: true }).fill(value);
+    await form.getByLabel("Confirm New Password").fill(value);
     await form.getByRole("button", { name: "Change Password", exact: true }).click();
   };
+  await change("a short replacement");
+  await expect(form.getByRole("alert")).toContainText(`at least ${minimum} characters`);
+  expect(stepUp).toBe(true);
   const challenged = page.waitForResponse(
     (response) => response.url().endsWith(`${endpoint}/start`) && response.status() === 401,
     { timeout: 15000 }

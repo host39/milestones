@@ -288,7 +288,7 @@ async fn sign_in(
             Some(&json!({
                 "login": text(&start["login"])?,
                 "credentialFinalization": encode(&finished.finalization),
-                "serverProof": rsauth::bind_to_server(&origin.0, &encode(&finished.session_key)),
+                "serverProof": rsauth::bind_to_server(&origin.0, &encode(&finished.session_key)).map_err(|error| error.to_string())?,
             })),
             None,
         )

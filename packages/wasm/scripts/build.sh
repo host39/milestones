@@ -20,6 +20,8 @@ case ${CARGO_TARGET_DIR:-target} in
   /*) target=$CARGO_TARGET_DIR ;;
   *) target="$root/${CARGO_TARGET_DIR:-target}" ;;
 esac
+# Cargo can reuse an identically versioned workspace artifact across RSAuth checkouts.
+target="$target/rsauth-vault-wasm/${rsauth##*/}"
 CARGO_PROFILE_RELEASE_STRIP=false cargo build --locked --manifest-path "$rsauth/Cargo.toml" \
   -p rsauth-vault-wasm --target wasm32-unknown-unknown --target-dir "$target" --release
 wasm-bindgen --target web --remove-name-section --remove-producers-section \

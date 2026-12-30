@@ -106,7 +106,9 @@ impl World {
         tokio::spawn(async move { axum::serve(listener, app).await });
 
         let http = Http::new(&url, None).expect("server");
-        let (registration, request) = opaque::Registration::start(PASSWORD).expect("start");
+        let (registration, request) =
+            opaque::Registration::start(PASSWORD, rsauth::Password::DEFAULT_MIN_CHARS)
+                .expect("start");
         let body = json!({"username": NAME, "registrationRequest": base64url::encode(&request)});
         let started = send(&http, "POST", "/api/auth/opaque/register/start", body).await;
         let started = &started["data"];

@@ -30,17 +30,12 @@ pub struct Space {
 
 /// Placement changes authorized by the current edit.
 #[derive(Clone, Copy)]
-pub enum Move {
-    Project {
-        project: Uuid,
-        previous: Option<Uuid>,
-        destination: Option<Uuid>,
-        confirmed: bool,
-    },
-    Task {
-        project: Uuid,
-        goal: Option<Uuid>,
-    },
+pub struct Move {
+    pub project: Uuid,
+    /// Moving a task does not authorize a change to the project.
+    pub task: bool,
+    /// The person confirmed this audience. A conflict requires another confirmation.
+    pub confirmed: bool,
 }
 
 /// A row and the spaces it belongs in.
@@ -355,6 +350,17 @@ impl Store {
     /// Confirmations belong only to the current pending move and never travel with a record.
     pub fn pending_moves(&self) -> Vec<Move> {
         self.read(|data| data.moves.clone())
+    }
+
+    /// Missing records can still arrive later. Only an observed deletion ends a space.
+    pub fn is_deleted(&self, account: Uuid, target: Shared) -> bool {
+        self.read(|data| {
+            let record = match target {
+                Shared::Goal(id) => data.goals.get(id).map(|row| row.record()),
+                Shared::Project(id) => data.projects.get(id).map(|row| row.record()),
+            };
+            record.is_some_and(|record| record.owner() == account && record.is_deleted())
+        })
     }
 
     /// Live goals and projects of the account, a project with its goal.

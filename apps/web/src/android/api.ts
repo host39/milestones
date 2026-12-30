@@ -65,6 +65,8 @@ type Command =
   | "oidc_sign_in"
   | "sessions"
   | "end_sessions"
+  | "password_policy"
+  | "password_recovery"
   | "password_start"
   | "password_finish"
   | "goals"
@@ -139,6 +141,8 @@ const guest = z.strictObject({
   localOnly: z.boolean().optional(),
   password: z.boolean().optional(),
   passwordRecovery: z.boolean().optional(),
+  administratorPasswordEnrollment: z.boolean().optional(),
+  administratorMfaReset: z.boolean().optional(),
   oidc: z.string().optional(),
   loginUnavailable: z.boolean().optional(),
 });
@@ -152,7 +156,7 @@ const account = z.strictObject({
     z.strictObject({
       state: z.literal("unlocked"),
       stay: z.boolean(),
-      access: z.enum(["server", "only_my_devices"]),
+      access: z.enum(["server", "end_to_end"]),
       renewing: z.boolean(),
     }),
     z.strictObject({
@@ -303,6 +307,11 @@ export function passwordTransport({
 }: Pick<Account, "origin" | "owner">): PasswordTransport {
   return {
     server: origin,
+    async passwordMinLength() {
+      const policy = z.object({ passwordMinLength: z.number().int().positive() });
+      return policy.parse(await invoke("plugin:reader|password_policy", { origin, owner }))
+        .passwordMinLength;
+    },
     async start(body) {
       return { data: await invoke("plugin:reader|password_start", { origin, owner, ...body }) };
     },
@@ -313,6 +322,10 @@ export function passwordTransport({
       await invoke("plugin:reader|password_slot", { origin, owner, exportKey });
     },
   };
+}
+
+export async function openPasswordRecovery(origin: string) {
+  await invoke("plugin:reader|password_recovery", { origin });
 }
 
 export async function signInOidc(origin: string) {
@@ -408,7 +421,7 @@ export async function recoveryKey({ origin, owner }: Account) {
 
 export async function changeAccess(
   { origin, owner }: Account,
-  change: { access: "server" } | { access: "only_my_devices"; key: string; passphrase: string }
+  change: { access: "server" } | { access: "end_to_end"; key: string; passphrase: string }
 ) {
   return account.parse(await invoke("plugin:reader|vault_access", { origin, owner, ...change }));
 }
@@ -1095,7 +1108,7 @@ export function needsSession(error: unknown) {
   return ["DENIED", "LOCKED", "STALE", "STORAGE"].includes(code(error) ?? "");
 }
 
-export function message(error: unknown, passwordRecovery = false) {
+export function message(error: unknown, passwordRecovery = false, administratorMfaReset = false) {
   if (error instanceof AuthError)
     return withPasswordRecovery(
       error.message,
@@ -1108,6 +1121,8 @@ export function message(error: unknown, passwordRecovery = false) {
       return "Finish setting up this server on the web first.";
     case "SIGN_IN_METHOD":
       return "This server has no sign-in method available on Android.";
+    case "RECOVERY":
+      return "Couldn’t open password recovery. Try again on the web.";
     case "OIDC":
       return "Couldn’t complete single sign-on. Try again.";
     case "APPROVAL":
@@ -1115,7 +1130,9 @@ export function message(error: unknown, passwordRecovery = false) {
     case "CANCELLED":
       return "Sign-in cancelled.";
     case "MFA":
-      return "This account needs a second step. Sign in on the web.";
+      return administratorMfaReset
+        ? `This account needs a second step. Sign in on the web. ${messages.administratorMfaReset}`
+        : "This account needs a second step. Sign in on the web.";
     case "CREDENTIALS":
       return withPasswordRecovery(messages.errors.INVALID_CREDENTIALS, passwordRecovery);
     case "RATE":

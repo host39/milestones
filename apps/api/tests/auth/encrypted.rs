@@ -14,6 +14,8 @@ mod broken;
 mod editor;
 #[path = "encrypted/full_restore.rs"]
 mod full_restore;
+#[path = "encrypted/groups.rs"]
+mod groups;
 #[path = "encrypted/hosted_limit.rs"]
 mod hosted_limit;
 #[path = "encrypted/lies.rs"]
@@ -39,11 +41,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
-use milestones_contracts::sealed::{InviteToSpaceRequest, SaveSealedRequest, SealedRecordDto};
+use milestones_contracts::sealed::{SaveSealedRequest, SealedRecordDto};
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
-use rsauth::vault::{Access, Group, Keys, PublicKey};
+use rsauth::vault::{
+    Access, Caller, GroupState, HeldGroup, Identity, KeyRing, Keys, PublicKey, Trust,
+};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -108,42 +112,48 @@ impl Server for Line {
         if answer.is_some() {
             return answer;
         }
-        if call.method == "POST"
-            && call.path == "/api/v1/sealed/changes"
+        let sharing = if call.method == "POST"
+            && matches!(
+                call.path.as_str(),
+                "/api/v1/sealed/changes" | "/api/v1/sealed/restore"
+            )
+            && (self.lose_decision_answer.get().is_some()
+                || self.interrupt_invitation.get().is_some()
+                || self.lose_group_answer.get()
+                || self.sharing_write_error.get().is_some())
+        {
+            let Payload::Json(body) = &call.payload else {
+                panic!("expected a sealed write")
+            };
+            serde_json::from_str::<SaveSealedRequest>(body)
+                .expect("sealed write")
+                .sharing
+        } else {
+            None
+        };
+        let group_write = sharing
+            .as_ref()
+            .is_some_and(|change| change.groups.is_some());
+        if let Some(person) = sharing.as_ref().and_then(|change| change.removed.first())
             && let Some(account) = self.lose_decision_answer.take()
         {
-            let Payload::Json(body) = &call.payload else {
-                panic!("expected a sealed sharing decision");
-            };
-            let batch: SaveSealedRequest = serde_json::from_str(body).expect("sealed decision");
-            let [decision] = batch.changes.as_slice() else {
-                panic!("expected one sharing decision");
-            };
-            assert_eq!(decision.kind, "inbox");
-            assert_eq!((decision.space_id, decision.id), (account, account));
+            assert_ne!(person.account_id, account);
+            assert!(group_write);
             let reply = self.session.send(call).await.expect("decision response");
-            assert_eq!(reply.status, 204, "sharing decision must commit");
+            assert_eq!(reply.status, 200, "removal must commit");
             return None;
         }
-        if call.method == "POST"
-            && call.path.split('?').next().is_some_and(|path| {
-                path.starts_with("/api/v1/sealed/spaces/") && path.ends_with("/members")
-            })
+        if let Some(invite) = sharing.as_ref().and_then(|change| change.invited.first())
             && let Some((account, interruption)) = self.interrupt_invitation.take()
         {
-            let Payload::Json(body) = &call.payload else {
-                panic!("expected a membership invitation");
-            };
-            let invite: InviteToSpaceRequest = serde_json::from_str(body).expect("invitation");
             assert_eq!(invite.account_id, account);
+            assert!(group_write);
             if matches!(interruption, InvitationInterruption::Answer) {
                 let reply = self.session.send(call).await.expect("invitation response");
-                assert_eq!(reply.status, 204, "invitation must commit");
+                assert_eq!(reply.status, 200, "invitation must commit");
             }
             return None;
         }
-        let group_write =
-            call.method == "PUT" && call.path.starts_with("/api/auth/sharing/groups/");
         if group_write && self.lose_group_answer.take() {
             let reply = self.session.send(call).await.expect("group response");
             assert!(reply.is_success(), "group update returned {}", reply.status);
@@ -165,7 +175,7 @@ impl Server for Line {
             }
             self.left.set(Some(left - 1));
         }
-        if call.method == "GET"
+        if (call.method == "GET" || call.path == "/api/auth/sharing/people")
             && let Some((_, status)) = self
                 .unavailable_once
                 .borrow_mut()
@@ -207,12 +217,17 @@ impl Server for Line {
         records
     }
 
-    async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) -> bool {
+    async fn keep(&self, space: uuid::Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
         if self.refuse_cache_once.replace(false) {
             return false;
         }
         let mut copies = self.copies.borrow_mut();
         let copy = copies.entry(self.cache_key(space)).or_default();
+        if after == 0 {
+            copy.clear();
+        } else if copy.values().map(|record| record.seq).max() != Some(after) {
+            return false;
+        }
         for record in records {
             copy.insert((record.kind.clone(), record.id), record.clone());
         }
@@ -343,7 +358,7 @@ async fn join(
     project: &str,
     member: &mut Device<'_>,
     role: &str,
-) -> (String, Group) {
+) -> (String, HeldGroup) {
     let them = member.account.parse().expect("account ID");
     let key = owner.key_of(them).await.expect("key").expect("key");
     let accepted = owner.accept_key(them, &key.code, true).await;
@@ -360,19 +375,43 @@ async fn join(
     assert_eq!(joined.await.status, StatusCode::NO_CONTENT);
     member.take_seat(space).await;
     owner.sync().await.expect("sync");
-    let us = account(user);
-    let identity = format!("/api/auth/sharing/people/{us}");
-    let identity = member.client.get(&identity).await.body["data"].clone();
-    let public: PublicKey = serde_json::from_value(identity).expect("owner");
-    member.trust.accept(us, &public, true).expect("accepted");
-    let group = format!("/api/auth/sharing/groups/{space}");
-    let state = member.client.get(&group).await.body["data"].clone();
-    let state = serde_json::from_value(state).expect("group state");
-    let group = member
-        .identity
-        .open_group(&mut member.trust, space, &state, Access::OnlyMyDevices)
-        .expect("group");
+    let group = shared_group(member, space, account(user)).await;
     (space.to_owned(), group)
+}
+
+async fn shared_group(member: &mut Device<'_>, space: &str, manager: &str) -> HeldGroup {
+    let reply = member
+        .client
+        .write(
+            "POST",
+            "/api/auth/sharing/people",
+            None,
+            json!({"accounts":[manager]}),
+        )
+        .await;
+    let key: PublicKey =
+        serde_json::from_value(reply.body["items"][0]["publicKey"].clone()).expect("owner key");
+    member.group(space, manager, &key).await
+}
+
+fn read_group(
+    identity: &Identity,
+    keys: &Keys,
+    trust: &mut Trust,
+    access: Access,
+    id: &str,
+    state: GroupState,
+) -> Option<HeldGroup> {
+    let mut ring = KeyRing::new();
+    ring.begin(access, trust);
+    let caller = Caller {
+        identity,
+        keys,
+        access,
+    };
+    ring.retry(caller, trust, vec![(id.to_owned(), Some(state))])
+        .ok()?;
+    ring.group(id).cloned()
 }
 
 async fn sealed_under(pool: &DbPool, space: &str) -> Vec<String> {
@@ -1242,10 +1281,13 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
             .status,
         404
     );
-    // Nobody is left, so everything is under the owner's key again.
+    // The owner retains the spaces under new keys, and no other account has access.
     owner.sync().await.expect("sync");
     assert_eq!(owner.problems().await, []);
-    assert_eq!(sealed_under(&pool, &space).await, Vec::<String>::new());
+    let renewed = sealed_under(&pool, &space).await;
+    assert_eq!(renewed.len(), 1);
+    assert!(!old.contains(&renewed[0]));
+    assert!(!lies::has_key(&pool, space.parse().expect("project"), them).await);
     let own_keys = sealed_under(&pool, account(&user)).await;
     assert!(own_keys.len() == 1 && !old.contains(&own_keys[0]));
     assert_eq!(titles(&owner, &tasks).await, ["Dig", "Water"]);
@@ -1303,22 +1345,7 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
         .await;
     assert_eq!(joined.status, StatusCode::NO_CONTENT);
     editor.take_seat(&space).await;
-    let us = account(&user);
-    let reply = editor
-        .client
-        .get(&format!("/api/auth/sharing/people/{us}"))
-        .await;
-    let key: PublicKey = serde_json::from_value(reply.body["data"].clone()).expect("key");
-    editor.trust.accept(us, &key, true).expect("accepted");
-    let reply = editor
-        .client
-        .get(&format!("/api/auth/sharing/groups/{space}"))
-        .await;
-    let state = serde_json::from_value(reply.body["data"].clone()).expect("group state");
-    let group = editor
-        .identity
-        .open_group(&mut editor.trust, &space, &state, Access::OnlyMyDevices)
-        .expect("group");
+    let group = shared_group(&mut editor, &space, account(&user)).await;
 
     // A task in the place of the private one, one in the private project, one that names another
     // ID than its own, and something that is no task at all.
@@ -1493,10 +1520,7 @@ async fn sharing_continues_after_an_interruption(pool: DbPool) {
     let removal = format!("{members}/{id}");
     lies::remove_with_lost_decision_answer(&owner, &line, &removal).await;
     owner.sync().await.expect("recover the interrupted removal");
-    let problems = owner.problems().await;
-    assert_eq!(problems.len(), 1);
-    assert_eq!(problems[0].code, "UNFINISHED");
-    ask(&owner, "DELETE", &removal, "", Value::Null).await;
+    assert!(!lies::has_key(&pool, goal.parse().expect("goal"), *id).await);
     assert!(owner.problems().await.is_empty());
     let new = groups(&pool, me(&user).id).await;
     assert_eq!(new.len(), 2);

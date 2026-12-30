@@ -23,7 +23,6 @@ import {
   readMemory,
   recordCache,
   remember,
-  trackKeptAccount,
   vaultServer,
 } from "@web/encryption/storage";
 
@@ -101,14 +100,10 @@ const calls = {
     if (owner !== account.id || !kept) {
       kept?.close();
       owner = account.id;
-      kept = await trackKeptAccount(account.id)
-        .then(() =>
-          keepUnlocked(vaultServer, account.id, () => {
-            unlocked = undefined;
-            post({ kind: "locked" });
-          })
-        )
-        .catch(() => undefined);
+      kept = await keepUnlocked(vaultServer, account.id, () => {
+        unlocked = undefined;
+        post({ kind: "locked" });
+      }).catch(() => undefined);
     }
     const session = kept;
     const place = memoryPlace(vaultServer, name);

@@ -114,18 +114,43 @@ async fn run(
         .await
         .expect("another device opens");
     let _ = ready.send(());
-    let mut turn = [&first, &second].into_iter().cycle();
+    let mut turn = [(&first, &second), (&second, &first)].into_iter().cycle();
     while let Some((call, answer)) = questions.recv().await {
-        let device = turn.next().expect("devices");
-        let synced = device.sync().await;
+        let (device, other) = turn.next().expect("devices");
+        let mut synced = device.sync().await;
+        // Only the device which re-invited a former member can finish that
+        // grant without another confirmation. Give it a turn before checking.
+        if synced.is_ok()
+            && device
+                .problems()
+                .await
+                .iter()
+                .any(|problem| problem.code == "MEMBER_NEW")
+        {
+            other.sync().await.expect("sync the inviting device");
+            synced = device.sync().await;
+        }
+        let accepting = call
+            .path
+            .strip_prefix("/api/v1/invitations/")
+            .and_then(|path| path.strip_suffix("/accept"))
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .filter(|_| call.method == "POST");
         trust_new_people(device).await;
         let reply = match synced {
             Ok(()) => trusting(device, call).await,
             Err(fault) => fault.into_reply().await,
         };
         let mut problems = device.problems().await;
-        // Somebody who left has to accept again before the owner can give them a key.
-        problems.retain(|problem| problem.code != "MEMBER_LEFT");
+        // Rejoining asks the owner's device for a seat. Only this just-accepted
+        // space may be temporarily closed, and the next request must open it.
+        if let Some(id) = accepting
+            && reply.is_success()
+        {
+            problems.retain(|problem| {
+                problem.code != "CLOSED" || problem.target.is_none_or(|target| target.id != id)
+            });
+        }
         assert!(problems.is_empty(), "{problems:?}");
         // The test may have stopped waiting.
         answer.send(reply).unwrap_or_default();

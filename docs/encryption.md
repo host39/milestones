@@ -5,7 +5,7 @@ Milestones encrypts every account’s planning records and files. **Settings →
 ## Who Can Open My Data
 
 - **The server can open my data** is the default. Signing in creates or opens the vault automatically. The server holds a copy of the account key, so another device can sign in and open your data without a separate secret. A password reset keeps access to the data while the server still has its copy.
-- **Only my devices can open it** gives the key to your devices. To choose it, save a recovery key and another way to unlock. The device replaces the account and sharing keys and renews the groups you manage. Give other devices one of your unlock methods. People who share your work may need to verify your updated sharing identity.
+- **Enable end-to-end encryption** gives the key to your devices. Save a recovery key and another way to unlock before enabling it. The device replaces the account and sharing keys and renews the groups you manage. Give other devices one of your unlock methods. People who share your work may need to verify your updated sharing identity.
 
 When only your devices can open the account, losing every way to unlock it can make the data unrecoverable. Save the recovery key somewhere you can access independently of your Milestones devices. The password slot becomes stale after some password resets. Unlock with a different method and replace the stale slot in Settings.
 
@@ -13,9 +13,9 @@ To give the server access again, open the account on a trusted device and choose
 
 ## Sharing
 
-A shared project or goal has its own encryption key. The server still enforces the membership and role. Your device also checks the group’s signed membership. People using **Only my devices can open it** review changes to sharing identities and can compare a code over another channel. If a member allows their server to open their data, that server may be able to open the share through that member’s key.
+A shared project or goal has its own encryption key. The server still enforces the membership and role. Your device also checks the group’s signed membership. With end-to-end encryption enabled, the device asks you to review a changed sharing identity. You can compare the code over another channel. If a member allows their server to open their data, that server may be able to open the share through that member’s key.
 
-Removing a member closes their server access. The owner’s device updates the group key so newer records use the new key. A member can keep copies they already opened. See [Data on the Server](./server-data.md) for what the installation can still see.
+When an owner removes a member, the group key change and the membership update commit together. New records use the updated key. A member can keep copies they already opened. See [Data on the Server](./server-data.md) for what the installation can still see.
 
 ## Backup and Restore
 
@@ -36,6 +36,8 @@ The Android app can also show the restore notice. If missing work was saved on y
 Milestones keeps the Home directory in memory while the workspace is open. It asks the browser to delete the retired plaintext Home cache when the app starts and when the workspace closes. Milestones never creates, reads or migrates that cache.
 
 A browser keeps its key until sign-out or session expiry using RSAuth’s browser storage. The Android app keeps the key behind the device’s secure storage. Sign out on a shared device when you finish. Review and end sessions you no longer recognize in **Settings → Active Sessions**.
+
+On a server that offers password recovery, verify an address under **Settings → Recovery Email**. Use **Forgot password?** at sign-in to get a recovery code or link. After you set the new password, sign in again and complete your usual second factor if required. Android opens the selected server’s recovery page in your browser. If your account uses end-to-end encryption, bring an existing unlock method to open the records after signing in.
 
 If you lose every private unlock method, use **Start Over** only when you are ready to delete the account’s planning records and outgoing shares. A recent sign-in is required. Start over from an approved device, then open a fresh vault. A backup you exported independently can be imported again.
 

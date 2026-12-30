@@ -195,7 +195,17 @@ impl Endpoint {
             return Some(Self::Forward);
         }
         match auth {
-            "opaque/password/start" | "opaque/password/finish" if *method == Method::POST => {
+            "email/change" | "email/confirm" | "opaque/confirm" if *method == Method::POST => {
+                Some(Self::Owner)
+            }
+            "opaque/password/start"
+            | "opaque/password/finish"
+            | "password/forgot"
+            | "password/reset"
+            | "opaque/enroll/start"
+            | "opaque/enroll/finish"
+                if *method == Method::POST =>
+            {
                 Some(Self::Forward)
             }
             "opaque/login/finish" => Some(Self::Login),

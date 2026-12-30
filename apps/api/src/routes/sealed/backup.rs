@@ -9,10 +9,11 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_LENGTH;
 use axum::middleware::from_fn;
+use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use milestones_contracts::sealed::{
     ArchiveOperationDto, BackupCollisionRequest, BackupPositionDto, BackupReplacementDto,
-    SaveSealedRequest,
+    SaveSealedRequest, SavedRecordsDto,
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse};
 use milestones_core::domains::sealed::{
@@ -30,7 +31,9 @@ use uuid::Uuid;
 use crate::admission::Work;
 use crate::config::AppState;
 use crate::routes::attachments::body;
-use crate::routes::sealed::{change, details};
+use crate::routes::sealed::{change, details, sharing_save};
+use crate::sealed::SharingAsker;
+use rsauth::AuthUser;
 
 const MAX_BODY: usize = MAX_SEALED_BODY;
 const RECEIVE: Duration = Duration::from_secs(5 * 60);
@@ -189,6 +192,7 @@ pub(super) async fn receive<T: DeserializeOwned>(
     security(("bearerAuth" = [])),
     request_body = SaveSealedRequest,
     responses(
+        (status = 200, description = "Saved sharing and records", body = DetailsResponse<SavedRecordsDto>),
         (status = 204, description = "Saved"),
         (status = 400, description = "Invalid record", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
@@ -206,7 +210,7 @@ async fn restore(
     State(state): State<AppState>,
     caller: Caller,
     request: Request,
-) -> Result<StatusCode, HttpError> {
+) -> Result<Response, HttpError> {
     let encryption = &state.encryption;
     encryption
         .service
@@ -216,7 +220,19 @@ async fn restore(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| peer.ip());
+    let user = request.extensions().get::<AuthUser>().cloned();
     let (input, _permit) = receive::<SaveSealedRequest>(request, &state, caller).await?;
+    if input.sharing.is_some() {
+        let user = user.as_ref().ok_or_else(crate::hosted::write_required)?;
+        return sharing_save(
+            &state,
+            caller.user_id,
+            SharingAsker::Person(user.principal()),
+            input,
+            MAX_BACKUP_ROWS,
+        )
+        .await;
+    }
     match (input.archive, &input.transfer, &input.replacement) {
         (None, None, None)
         | (Some(ArchiveOperationDto::Merge), _, None)
@@ -236,7 +252,7 @@ async fn restore(
     {
         state.audit.failed_restore(caller.user_id, audit).await;
     }
-    result
+    result.map(IntoResponse::into_response)
 }
 
 async fn apply(

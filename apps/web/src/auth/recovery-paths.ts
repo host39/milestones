@@ -1,0 +1,29 @@
+export const passwordRecoveryPath = "/auth/recover";
+export const passwordEnrollmentPath = "/auth/enroll";
+
+type Landing = { token: string } | { invalid: true };
+let landing: Landing | undefined;
+
+/** Run before the hash-based workspace router or any network activity. */
+export function captureRecoveryLanding() {
+  const { pathname, search, hash } = location;
+  if (pathname !== passwordRecoveryPath && pathname !== passwordEnrollmentPath) return;
+  if (!hash && !search) return;
+  history.replaceState(null, "", pathname);
+  const fragments = new URLSearchParams(hash.slice(1));
+  const tokens = fragments.getAll("token");
+  const token = tokens[0];
+  const trusted = window.isSecureContext && !("__TAURI__" in globalThis);
+  landing =
+    trusted && !search && token && token.length <= 128 && fragments.size === 1
+      ? { token }
+      : { invalid: true };
+}
+
+export function recoveryLanding() {
+  return landing;
+}
+
+export function clearRecoveryLanding() {
+  landing = undefined;
+}

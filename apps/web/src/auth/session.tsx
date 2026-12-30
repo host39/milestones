@@ -6,7 +6,12 @@ import { PageTitle } from "@web/components/Layout/PageTitle";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import { forget, lock } from "@web/encryption/client";
 import { Gate } from "@web/encryption/gate";
-import { clearEncryptedCache, endSession, forgetOtherSessions } from "@web/encryption/storage";
+import {
+  clearEncryptedCache,
+  endSession,
+  rememberVerifiedSession,
+  verifiedSessionOwner,
+} from "@web/encryption/storage";
 import type { PlanningConnection } from "@web/planning/data";
 import { LogOut } from "lucide-react";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
@@ -77,25 +82,29 @@ export function Session() {
   }, []);
 
   const acceptVerification = useCallback(
-    (
+    async (
       result: Awaited<ReturnType<typeof current>>,
       version: number,
       confirm: boolean,
       checking: PlanningConnection
     ) => {
       if (!result || version !== revision.current) return;
-      setState(sessionState(result, confirm));
-      if (result.kind !== "account") return;
+      if (result.kind !== "account") {
+        setState(sessionState(result, confirm));
+        return;
+      }
+      const { id, pending, disabled } = result.user;
+      await rememberVerifiedSession(id).catch(() => setCleanupFailed(true));
+      if (version !== revision.current) return;
+      setState(result);
       if (checking.phase === "checking" && checking === getConnection())
         changeConnection("verified");
-      const { id, pending, disabled } = result.user;
       const previous = verifiedOwner.current;
       verifiedOwner.current = id;
       setCached(false);
       if (previous !== id) {
         setDeniedOwner(undefined);
         closeWorkspace();
-        void forgetOtherSessions(id).catch(() => setCleanupFailed(true));
       }
       if (pending || disabled) {
         discardExportKey();
@@ -116,16 +125,23 @@ export function Session() {
         setError(false);
       }
       let denied = false;
+      const ownerAtCheck =
+        verifiedOwner.current ??
+        verifiedSessionOwner().catch(() => {
+          setCleanupFailed(true);
+          return undefined;
+        });
       async function onDenial() {
         if (version !== revision.current) return false;
         denied = true;
         closeWorkspace();
         discardExportKey();
         setState({ kind: "loading" });
-        const owner = verifiedOwner.current;
         verifiedOwner.current = undefined;
-        if (owner) channel.current?.postMessage("expired");
         try {
+          const owner = await ownerAtCheck;
+          if (version !== revision.current) return false;
+          if (owner) channel.current?.postMessage("expired");
           const retained = await endSession(owner);
           if (version === revision.current) setCached(retained);
         } catch {
@@ -135,7 +151,7 @@ export function Session() {
       }
       try {
         const result = await current(onDenial);
-        acceptVerification(result, version, confirm, checking);
+        await acceptVerification(result, version, confirm, checking);
       } catch (error) {
         if (version !== revision.current) return;
         const connection = getConnection();

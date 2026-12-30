@@ -48,7 +48,7 @@ async fn app() -> (Router, String, Fakes) {
             "different-subject",
             Some("root"),
             None,
-            &bind_to_server(SITE, NONCE),
+            &bind_to_server(SITE, NONCE).expect("valid server URL"),
         ),
     );
     let router = browser_with(unreachable(), config, &fakes).await;
@@ -196,7 +196,7 @@ async fn postgres_shares_subject_and_single_use_exchange_across_replicas(pool: D
                 "same-subject",
                 Some(name),
                 None,
-                &bind_to_server(SITE, nonce),
+                &bind_to_server(SITE, nonce).expect("valid server URL"),
             ),
         );
     }

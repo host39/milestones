@@ -49,6 +49,7 @@ impl State {
             archive: Some(ArchiveOperationDto::Replace),
             transfer: None,
             replacement: Some(position),
+            sharing: None,
         };
         let mut size = serde_json::to_vec(&batch)?.len();
         for (kind, id) in all {

@@ -30,7 +30,11 @@ export const messages = {
   setup: "Setup token",
   username: "Username",
   password: "Password",
-  passwordHelp: "Use at least 12 characters.",
+  passwordHelp: (minLength: number) => `Use at least ${minLength} characters.`,
+  administratorPasswordEnrollment:
+    "Your administrator may be able to issue an enrollment link after verifying your identity.",
+  administratorMfaReset:
+    "Your administrator may be able to reset your second factor after verifying your identity.",
   name: "Display name",
   failure: "Sign-in failed. Please try again.",
   logoutFailed: "Couldn’t confirm sign-out. Please try again.",

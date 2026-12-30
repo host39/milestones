@@ -27,8 +27,8 @@ impl Server for Phone {
         self.folder.kept(space)
     }
 
-    async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) -> bool {
-        self.folder.keep(space, records).expect("keeps");
+    async fn keep(&self, space: uuid::Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
+        self.folder.keep(space, after, records).expect("keeps");
         true
     }
 
@@ -73,7 +73,8 @@ async fn an_app_unlocks_an_account_and_stays_unlocked(pool: DbPool) {
         .expect("private vault");
     let (beds, _) = lies::project(&browser, "Rhubarb beds", "Dig").await;
 
-    let folder = Folder::new(std::env::temp_dir().join(format!("phone-{}", uuid::Uuid::now_v7())));
+    let root = std::env::temp_dir();
+    let folder = Folder::new(root.join(format!("phone-{}", uuid::Uuid::now_v7())), root);
     let downloads = Rc::new(Cell::new(0));
     let bridge = || {
         let (line, folder, downloads) = (line.clone(), folder.clone(), Rc::clone(&downloads));

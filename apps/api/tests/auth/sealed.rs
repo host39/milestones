@@ -5,6 +5,8 @@
 mod history;
 #[path = "sealed/quota.rs"]
 mod quota;
+#[path = "sealed/sharing.rs"]
+mod writes;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,8 +20,8 @@ use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
 use milestones_database::{DbPool, operations::migrate};
 use rsauth::vault::{
-    Access, Caller, Envelope, Group, Header, Identity, Keys, OsRandom, PublicKey, RecoveryKey,
-    Seat, Trust, new_id,
+    Access, Caller, Changed, Envelope, Header, HeldGroup, Identity, KeyRing, Keys, Operation,
+    OsRandom, People, Planned, PublicKey, RecoveryKey, Trust, new_id,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -43,6 +45,7 @@ pub struct Device<'a> {
     pub keys: Keys,
     pub identity: Identity,
     pub trust: Trust,
+    ring: KeyRing,
 }
 
 #[track_caller]
@@ -81,12 +84,15 @@ impl<'a> Device<'a> {
             .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
         let trust = Trust::new();
+        let mut ring = KeyRing::new();
+        ring.begin(Access::EndToEnd, &trust);
         let device = Self {
             client,
             account,
             keys,
             identity,
             trust,
+            ring,
         };
         device.history().await;
         device
@@ -163,49 +169,99 @@ impl<'a> Device<'a> {
     }
 
     /// Changes the group of a space so that exactly `people` are in it.
-    async fn seat(&mut self, group: Option<&Group>, id: &str, people: &[&Device<'_>]) -> Group {
-        let mut seats = vec![Seat {
-            account: self.account.clone(),
-            key: self.identity.public(),
-            manager: true,
-        }];
+    async fn seat(
+        &mut self,
+        group: Option<&HeldGroup>,
+        id: &str,
+        people: &[&Device<'_>],
+    ) -> HeldGroup {
+        let mut keys = People::new();
         for person in people {
-            let path = format!("/api/auth/sharing/people/{}", person.account);
-            let reply = self.client.get(&path).await;
-            let key: PublicKey =
-                serde_json::from_value(reply.body["data"].clone()).expect("public key");
+            let key = person.identity.public();
             self.trust
                 .accept(&person.account, &key, true)
                 .expect("accept");
-            seats.push(Seat {
-                account: person.account.clone(),
-                key,
-                manager: false,
-            });
+            keys.insert(person.account.clone(), Some(key));
         }
-        let random = &mut OsRandom;
+        let desired: Vec<_> = people.iter().map(|person| person.account.clone()).collect();
         let caller = Caller {
             identity: &self.identity,
             keys: &self.keys,
-            access: Access::OnlyMyDevices,
+            access: Access::EndToEnd,
         };
-        let (group, change) = match group {
-            None => Group::create(random, caller, &mut self.trust, id, &seats),
-            Some(group) => group.change(random, caller, &mut self.trust, &seats, false),
-        }
-        .expect("group");
-        let created = format!("/api/auth/sharing/groups/{id}");
-        let existing = self.client.get(&created).await.status == StatusCode::OK;
-        let reply = if existing {
-            self.client
-                .write("PUT", &created, None, json!(change))
-                .await
+        let operations = if let Some(group) = group {
+            let current: Vec<_> = group
+                .header()
+                .expect("signed group")
+                .members
+                .iter()
+                .filter(|member| member.account != self.account)
+                .map(|member| member.account.clone())
+                .collect();
+            let removed: Vec<_> = current
+                .iter()
+                .filter(|account| !desired.contains(account))
+                .cloned()
+                .collect();
+            let added: Vec<_> = desired
+                .iter()
+                .filter(|account| !current.contains(account))
+                .cloned()
+                .collect();
+            vec![
+                Operation::Remove {
+                    group: id.to_owned(),
+                    people: removed,
+                },
+                Operation::Add {
+                    group: id.to_owned(),
+                    people: added,
+                },
+            ]
         } else {
-            let path = "/api/auth/sharing/groups";
-            self.client.write("POST", path, None, json!(change)).await
+            vec![
+                Operation::Create {
+                    group: id.to_owned(),
+                    parent: None,
+                },
+                Operation::Share {
+                    group: id.to_owned(),
+                    people: desired,
+                    inside: Vec::new(),
+                },
+            ]
         };
+        let sharing = self.client.get("/api/auth/sharing").await;
+        let revision = sharing.body["data"]["revision"]
+            .as_i64()
+            .expect("sharing revision");
+        let Planned::Ready(plan) = self
+            .ring
+            .plan(
+                &mut OsRandom,
+                caller,
+                (&self.trust, revision),
+                &operations,
+                &keys,
+            )
+            .expect("group plan")
+        else {
+            panic!("expected a changed group");
+        };
+        let reply = self
+            .client
+            .write(
+                "POST",
+                "/api/auth/sharing/changes",
+                None,
+                json!(plan.request()),
+            )
+            .await;
         assert!(reply.status.is_success(), "{}", reply.body);
-        group
+        let receipt: Changed =
+            serde_json::from_value(reply.body["data"].clone()).expect("group receipt");
+        self.ring.done(&mut self.trust, *plan, &receipt);
+        self.ring.group(id).expect("group saved").clone()
     }
 
     /// Takes the seat in the group of a space that this account joined.
@@ -214,16 +270,22 @@ impl<'a> Device<'a> {
         done(&self.client.write("POST", &path, None, Value::Null).await);
     }
 
-    async fn group(&mut self, id: &str, manager: &Device<'_>) -> Group {
-        self.trust
-            .accept(&manager.account, &manager.identity.public(), true)
-            .expect("accept");
+    pub async fn group(&mut self, id: &str, manager: &str, key: &PublicKey) -> HeldGroup {
+        self.trust.accept(manager, key, true).expect("accept");
         let path = format!("/api/auth/sharing/groups/{id}");
         let reply = self.client.get(&path).await;
         let state = serde_json::from_value(reply.body["data"].clone()).expect("group state");
-        self.identity
-            .open_group(&mut self.trust, id, &state, Access::OnlyMyDevices)
-            .expect("group opens")
+        let caller = Caller {
+            identity: &self.identity,
+            keys: &self.keys,
+            access: Access::EndToEnd,
+        };
+        let refused = self
+            .ring
+            .retry(caller, &mut self.trust, vec![(id.to_owned(), Some(state))])
+            .expect("retry group");
+        assert!(refused.is_empty(), "{refused:?}");
+        self.ring.group(id).expect("group opens").clone()
     }
 }
 
@@ -1414,10 +1476,9 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     assert!(open_invitation.get("record").is_none());
     assert_eq!(open_invitation["owner"]["name"], "gardener");
     assert_eq!(open_invitation["spaceId"], json!(space));
-    let key = member.group(&space, &owner).await;
     let preview =
         json!({"kind":"invitation","id":project,"version":1,"content":open_invitation["title"]});
-    assert_eq!(open(key.keys(), &space, &preview), Some(json!(SECRET)));
+    assert_eq!(open(group.keys(), &space, &preview), Some(json!(SECRET)));
     let records = format!("{path}/records");
     failure(
         &member.client.get(&records).await,
@@ -1431,14 +1492,30 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         found.cloned().expect("space")
     };
     assert_eq!(shared(&seen)["members"][0]["joined"], false);
-    let invitation_path = member.observed(&format!("{path}/invitation")).await;
-    done(
-        &member
-            .client
-            .write("POST", &invitation_path, None, Value::Null)
-            .await,
+    let stale = format!("{path}/invitation?accountHistory={}", Uuid::now_v7());
+    conflict(
+        &member.client.write("POST", &stale, None, Value::Null).await,
+        "SEALED_HISTORY_CHANGED",
     );
-    member.take_seat(&space).await;
+    let provider_group = format!("/api/auth/sharing/groups/{space}");
+    let pending = member.client.get(&provider_group).await;
+    assert_eq!(pending.status, StatusCode::OK);
+    assert_eq!(pending.body["data"]["accepted"], false);
+
+    let invitation_path = member.observed(&format!("{path}/invitation")).await;
+    for _ in 0..2 {
+        done(
+            &member
+                .client
+                .write("POST", &invitation_path, None, Value::Null)
+                .await,
+        );
+    }
+    let accepted = member.client.get(&provider_group).await;
+    assert_eq!(accepted.body["data"]["accepted"], true);
+    let key = member
+        .group(&space, &owner.account, &owner.identity.public())
+        .await;
     let space_of_member = shared(&member.spaces().await["spaces"]);
     assert_eq!(space_of_member["role"], "viewer");
     assert_eq!(space_of_member["members"][0]["person"]["username"], "root");

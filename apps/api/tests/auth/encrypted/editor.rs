@@ -11,7 +11,7 @@ const TASK: &str = "Dig";
 pub struct Forger<'a> {
     pub device: Device<'a>,
     pub space: String,
-    pub group: Group,
+    pub group: HeldGroup,
 }
 
 impl Forger<'_> {

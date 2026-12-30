@@ -43,6 +43,14 @@ impl ApiContext {
         {
             return Err("api.auth.public_url.differs_from_web_origin".into());
         }
+        if let Some(recovery) = auth_config.email().and_then(|email| email.recovery_url())
+            && !config
+                .web_origin
+                .as_ref()
+                .is_some_and(|origin| recovery == format!("{}/auth/recover", origin.as_str()))
+        {
+            return Err("api.auth.recovery.requires_same_origin_landing".into());
+        }
         let oidc_issuer = auth_config.oidc().map(|config| config.issuer().to_owned());
         milestones_logger::init(LoggerOptions {
             environment: config.environment,
@@ -51,11 +59,14 @@ impl ApiContext {
 
         let db = milestones_database::create_pool(&config.db);
         migrate::prepare(&db, config.auto_migrate).await?;
-        let auth = RsAuth::builder()
-            .pool(db.clone())
-            .config(auth_config)
-            .build()
-            .await?;
+        let builder = RsAuth::builder().pool(db.clone()).config(auth_config);
+        #[cfg(feature = "mail")]
+        let builder = if let Some(smtp) = rsauth::smtp::SmtpConfig::parse(env.vars())? {
+            builder.mailer(Arc::new(rsauth::smtp::SmtpMailer::start(&smtp).await?))
+        } else {
+            builder
+        };
+        let auth = builder.build().await?;
         let stream_shutdown = watch::Sender::new(false);
         let attachments = match &config.attachment_storage_root {
             None => None,
@@ -155,6 +166,13 @@ pub async fn reseal() -> Result<(), BoxError> {
     }
 }
 
+/// Ends temporary access and resets encrypted histories in a restored installation.
+pub async fn finish_restore() -> Result<(), BoxError> {
+    let config = milestones_database::DbConfig::parse(&Env::load())?;
+    let db = milestones_database::create_pool(&config);
+    milestones_database::operations::restore::end_access(&db).await
+}
+
 fn auth_config(env: &Env) -> Result<AuthConfig, BoxError> {
     // Without an explicit token, rsauth generates and logs one when no administrator exists.
     let mut parser = EnvParser::new(env);
@@ -190,7 +208,7 @@ mod tests {
         auth_config(&Env::from([
             ("AUTH_SETUP_TOKEN", setup.expose()),
             ("AUTH_ENCRYPTION_KEY", key.expose()),
-            ("AUTH_OPAQUE_SETUP", Fakes::SETUP),
+            ("AUTH_OPAQUE_KEY", Fakes::SETUP),
             ("AUTH_PUBLIC_URL", "https://planner.example.com"),
             ("AUTH_METHODS", methods),
             ("AUTH_OIDC_ISSUER", issuer),

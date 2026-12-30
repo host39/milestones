@@ -417,6 +417,8 @@ public final class ReaderPlugin extends Plugin {
     private static final class LoginOptions {
         final boolean password;
         final boolean passwordRecovery;
+        final boolean administratorPasswordEnrollment;
+        final boolean administratorMfaReset;
         final JSONObject oidc;
         final String provider;
 
@@ -431,13 +433,18 @@ public final class ReaderPlugin extends Plugin {
             }
             password = passwordEnabled;
             passwordRecovery = password && setup.optBoolean("passwordRecovery");
+            administratorPasswordEnrollment = setup.optBoolean("administratorPasswordEnrollment");
+            administratorMfaReset = setup.optBoolean("administratorMfaReset");
             oidc = oidcEnabled ? setup.getJSONObject("oidc") : null;
             provider = oidc == null ? null : text(oidc, "name", 256);
             if (!password && oidc == null) throw new Server.Failure("SIGN_IN_METHOD");
         }
 
         JSObject guest(Server server) {
-            JSObject guest = origin(server).put("password", password).put("passwordRecovery", passwordRecovery);
+            JSObject guest = origin(server).put("password", password)
+                    .put("passwordRecovery", passwordRecovery)
+                    .put("administratorPasswordEnrollment", administratorPasswordEnrollment)
+                    .put("administratorMfaReset", administratorMfaReset);
             if (provider != null) guest.put("oidc", provider);
             return guest;
         }
@@ -546,6 +553,31 @@ public final class ReaderPlugin extends Plugin {
             }
             throw failed;
         }
+    }
+
+    @Command
+    public void password_recovery(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            Server server = selected(args);
+            if (!loginOptions(server).passwordRecovery) throw new Server.Failure("SIGN_IN_METHOD");
+            main.post(() -> {
+                Activity activity = presentingActivity(invoke);
+                if (paused || started != lifecycle || activity == null) {
+                    invoke.reject("Recovery interrupted", "CANCELLED");
+                    return;
+                }
+                try {
+                    Uri landing = Uri.parse(server.origin + "/auth/recover");
+                    activity.startActivity(new Intent(Intent.ACTION_VIEW, landing)
+                            .addCategory(Intent.CATEGORY_BROWSABLE));
+                    invoke.resolve(new JSObject());
+                } catch (Exception unavailable) {
+                    invoke.reject("Couldn’t open recovery", "RECOVERY");
+                }
+            });
+            return null;
+        });
     }
 
     @Command
@@ -730,6 +762,17 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void password_policy(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            session(server, args);
+            JSONObject setup = new JSONObject(server.request(Server.Route.SETUP, null, null, null, 0))
+                    .getJSONObject("data");
+            return new JSObject().put("passwordMinLength", setup.getInt("passwordMinLength"));
+        });
+    }
+
+    @Command
     public void password_start(Invoke invoke) {
         run(invoke, args -> {
             Server server = selected(args);
@@ -813,7 +856,7 @@ public final class ReaderPlugin extends Plugin {
             Session session = session(server, args);
             String access = text(args, "access", 20);
             if ("server".equals(access)) encryption.openToServer(session);
-            else if ("only_my_devices".equals(access)) encryption.onlyMyDevices(session,
+            else if ("end_to_end".equals(access)) encryption.onlyMyDevices(session,
                     text(args, "key", 1024), text(args, "passphrase", 1024));
             else throw new Server.Failure("INVALID");
             return account(server, session);

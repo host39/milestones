@@ -7,7 +7,7 @@ use milestones_database::DbPool;
 use milestones_database::repositories::{
     PgAuditRepository, PgJobRepository, PgMcpRepository, PgVaultCleanup,
 };
-use rsauth::{AuthService, RsAuth};
+use rsauth::{AuthError, AuthService, RsAuth};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
@@ -190,19 +190,50 @@ async fn maintain_planning(maintenance: &Maintenance) -> Result<(), BoxError> {
     Ok(())
 }
 
+async fn clean_retired_groups(
+    cleanup: &PgVaultCleanup,
+    auth: &AuthService,
+) -> Result<(), BoxError> {
+    let mut after = None;
+    loop {
+        let ids = cleanup.groups(after).await?;
+        let Some(last) = ids.last() else {
+            return Ok(());
+        };
+        after = Some(*last);
+        for id in ids {
+            match auth.sharing().remove(&[id.into()]).await {
+                Ok(_) => cleanup.forget_group(id).await?,
+                // A descendant can be later in this scan. Try its parent again next run.
+                Err(AuthError::SharingConflict) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
 async fn clean_vaults(maintenance: &Maintenance, auth: &AuthService) -> Result<(), BoxError> {
     let cleanup = &maintenance.vault;
-    for id in cleanup.groups().await? {
-        auth.sharing().remove(&[id.into()]).await?;
-        cleanup.forget_group(id).await?;
+    clean_retired_groups(cleanup, auth).await?;
+    let mut since = jiff_rsauth::Timestamp::from_microsecond(cleanup.observed_at().await?)?;
+    let mut after = None;
+    let vault = auth.vault();
+    loop {
+        let events = vault.started_over(since, after).await?;
+        let Some(last) = events.last() else {
+            break;
+        };
+        since = last.at;
+        after = Some(last.user_id);
+        if events.len() < rsauth::STARTED_OVER_PAGE as usize {
+            break;
+        }
     }
-    let since = jiff_rsauth::Timestamp::from_microsecond(cleanup.observed_at().await?)?;
-    let events = auth.vault().started_over(since).await?;
-    if let Some(last) = events.last() {
+    if after.is_some() {
         if let Some(storage) = &maintenance.storage {
             storage.reconcile().await?;
         }
-        cleanup.observe(last.at.as_microsecond()).await?;
+        cleanup.observe(since.as_microsecond()).await?;
     }
     Ok(())
 }
@@ -264,6 +295,54 @@ mod tests {
         timeout(Duration::from_secs(1), &mut runner.0).await??;
         assert!(jobs.claim(Job::PurgeAuth).await?.is_none());
         assert!(jobs.claim(Job::PurgeAudit).await?.is_none());
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+    async fn the_cleanup_removes_a_goal_after_its_projects(pool: DbPool) -> Result<(), BoxError> {
+        use uuid::Uuid;
+
+        migrate::prepare(&pool, true).await?;
+        let config = AuthConfig::builder()
+            .encryption(rsauth::EncryptionConfig::new(Fakes::ENCRYPTION_KEY)?)
+            .public_url("https://app.example.com")
+            .opaque_setup(rsauth::opaque::generate_setup())
+            .setup_token("test-only-setup-token")
+            .build()?;
+        let auth = RsAuth::builder()
+            .pool(pool.clone())
+            .config(config)
+            .build()
+            .await?;
+        let parent = Uuid::from_u128(1);
+        let child = Uuid::from_u128(2);
+        // Only ancestry and the retirement queue matter to this maintenance operation.
+        sqlx::query(
+            "INSERT INTO auth.sharing_groups
+             (created_at, updated_at, epoch, position, placed, id, parent_id, kid)
+             VALUES (now(), now(), 1, 1, 1, $1, NULL, 'parent'),
+                    (now(), now(), 1, 1, 1, $2, $1, 'child')",
+        )
+        .bind(parent)
+        .bind(child)
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO retired_groups (id) VALUES ($1), ($2)")
+            .bind(parent)
+            .bind(child)
+            .execute(&pool)
+            .await?;
+
+        let cleanup = PgVaultCleanup(pool.clone());
+        clean_retired_groups(&cleanup, auth.service()).await?;
+        assert_eq!(cleanup.groups(None).await?, [parent]);
+        clean_retired_groups(&cleanup, auth.service()).await?;
+        assert!(cleanup.groups(None).await?.is_empty());
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM auth.sharing_groups")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(remaining, 0);
         Ok(())
     }
 

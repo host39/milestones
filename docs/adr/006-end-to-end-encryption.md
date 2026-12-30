@@ -18,13 +18,13 @@ RSAuth supplies an account vault and sharing identity at the first sign-in. Ever
 
 Each device records RSAuth vault memory for the server and the sign-in name. `standing` governs creation, server handover, locked and ready accounts, and refuses an unproven replacement. A private vault that appears older requires explicitly reviewing an installation restore and unlocking the confirmed private header. The browser keeps the current key through RSAuth while the sign-in lasts.
 
-Sharing uses dedicated group keys. Roles in the database limit access and signed membership controls which devices can open the records. Devices retain their reviewed trust and sharing history. Removing access excludes the former member from subsequent group keys. Recovery does not automatically republish earlier shared work.
+RSAuth’s key ring plans and verifies group changes. PostgreSQL commits provider groups, Milestones memberships, and sealed records together. Roles in the database limit access, and signed membership controls which devices can open the records. Devices retain their reviewed trust and sharing history. Removing access excludes the former member from subsequent group keys. Recovery does not automatically republish earlier shared work.
 
 ### Sharing Scope
 
 A goal share covers its projects, tasks and subtasks. A project share covers its tasks and subtasks. A task share covers that task and its subtasks. Direct grants add to inherited grants. When a project moves, its inherited audience follows the destination and its direct grants stay with the project. Creating or copying into a shared parent inherits that parent's audience without another prompt.
 
-The hosted move of a private project into a shared goal commits the new RSAuth group and its sealed records in one PostgreSQL transaction. Direct task shares, changes to an already-shared project's inherited audience, and hosted creation and copying into a shared goal remain part of the rollout.
+Authorized hosted project creation, copy and moves use the same transaction for group placement and sealed records. Direct task shares need a supported task-level representation in RSAuth. [Milestones #454](https://github.com/host39/milestones/issues/454)
 
 ### A Server That Lies
 

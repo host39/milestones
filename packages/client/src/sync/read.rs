@@ -11,6 +11,7 @@ use crate::problem::Problem;
 use crate::server::{Api, Reply, Server};
 use crate::state::State;
 use crate::sync::{Copy, Held, Kept, Opened, PAGE, RecordKey, Resent, SEALED};
+use milestones_device::rows::ProjectRow;
 
 /// A position before the backup belongs to both histories. A position after the backup
 /// can only use the normal rewind when no device has written on the new history yet.
@@ -71,7 +72,7 @@ impl State {
                 // current server state from zero and never replay the old queue over it.
                 self.resent.retain(|lost| lost.space != id);
                 self.forget(held);
-                let mut fresh = Held::new(info, None);
+                let mut fresh = Held::new(info);
                 fresh.copy = Copy::Preserved;
                 fresh
             }
@@ -83,57 +84,19 @@ impl State {
             Some(held) if held.seq > info.seq => {
                 self.went_back = true;
                 api.0.drop_kept(id).await;
-                let group = held.group.clone();
                 self.forget(held);
-                Held::new(info, group)
+                Held::new(info)
             }
             Some(held) => Held { info, ..held },
-            None => Held::new(info, None),
+            None => Held::new(info),
         };
-        let kid = |held: &Held| Some(held.group.as_ref()?.keys().kid().to_string());
-        let known = kid(&held);
-        if held.is_shared() && (held.group.is_none() || self.stale) {
-            let access = self.access();
-            let opened = self
-                .circle
-                .open_group(api, id, held.info.owner.id, access)
-                .await;
-            match opened {
-                Ok(group) => held.group = Some(group),
-                Err(Fault::Vault(error)) => {
-                    self.closed
-                        .push(Problem::closed(held.info.target, &held.info.owner, &error));
-                }
-                // An owner can still be finishing creation on another device.
-                Err(fault) if fault.is_missing() && held.info.owner.id == self.account => {}
-                Err(fault) => {
-                    self.spaces.insert(id, held);
-                    return Err(fault);
-                }
-            }
-        }
-        if let Some(group) = &held.group
-            && held.info.owner.id == self.account
-            && group.needs_renewal(&self.circle.identity)?
-        {
-            held.sharing_pending = true;
-        }
-        let result = if held.is_shared() && held.group.is_none() {
-            Ok(())
-        } else {
-            self.read_records(api, &mut held, private, file_budget)
-                .await
-        };
+        let result = self
+            .read_records(api, &mut held, private, file_budget)
+            .await;
         if result.is_ok() {
-            // A page can include changes made after the space list was read.
             held.info.seq = held.seq;
         }
-        if result.is_ok() && known.is_some() && known == kid(&held) {
-            held.settled = known;
-        }
-        if held.group.is_some() || !held.is_shared() {
-            self.spaces.insert(id, held);
-        }
+        self.spaces.insert(id, held);
         result
     }
 
@@ -147,18 +110,24 @@ impl State {
         let id = held.info.id;
         let earlier = self.read_kept(api, held, private).await?;
         let through = held.info.seq;
+        // A complete reread may contain records sealed under earlier group keys.
+        let admit = held.is_shared() && held.seq > 0;
         while held.seq < through {
             let after = held.seq;
             let path = format!("{SEALED}/spaces/{id}/records?after={after}&limit={PAGE}");
             let mut page: Vec<SealedRecordDto> = api.list(path).await?;
-            if page.first().is_none_or(|record| record.seq <= after)
-                || !page.windows(2).all(|rows| rows[0].seq < rows[1].seq)
+            if page.first().is_none_or(|record| {
+                record.seq <= after || (held.is_shared() && record.seq > through)
+            }) || !page.windows(2).all(|rows| rows[0].seq < rows[1].seq)
             {
                 return Err(Fault::Refused(Reply::error(
                     503,
                     "The server did not finish sending this space. Try again.".to_owned(),
                     "TEMPORARILY_UNAVAILABLE",
                 )));
+            }
+            if held.is_shared() {
+                page.truncate(page.partition_point(|record| record.seq <= through));
             }
             if held.copy == Copy::Whole
                 && id == self.account
@@ -170,12 +139,14 @@ impl State {
                 held.copy = Copy::Dropped;
             }
             // Verify removals before overwriting the last local copy.
-            self.open_page(api, held, &page).await?;
+            self.open_page(api, held, &page, admit).await?;
             if held.copy == Copy::Whole {
                 for record in &mut page {
                     record.cached_history = Some(held.info.history);
                 }
-                if !api.0.keep(id, &page).await {
+                if api.0.keep(id, after, &page).await {
+                    held.cache_position = Some(held.seq);
+                } else {
                     held.copy = Copy::Dropped;
                 }
             }
@@ -226,9 +197,11 @@ impl State {
             self.went_back = true;
             api.0.drop_kept(id).await;
         } else if held.again.is_none() {
-            self.open_page(api, held, &kept).await?;
+            self.open_page(api, held, &kept, false).await?;
             if is_ahead {
                 held.start_again();
+            } else if !kept.is_empty() {
+                held.cache_position = Some(held.seq);
             }
         }
         Ok(None)
@@ -275,19 +248,13 @@ impl State {
             return Ok(Err(VaultError::OtherKey));
         }
         if held.is_shared() {
-            let access = self.access();
-            match self
-                .circle
-                .open_group(api, space, held.info.owner.id, access)
-                .await
-            {
-                Ok(group) => held.group = Some(group),
-                Err(Fault::Vault(error)) => return Ok(Err(error)),
-                Err(fault) => return Err(fault),
-            }
-        } else {
-            self.require_current_key(api).await?;
+            self.unknown.insert(lookup);
+            return Err(Fault::rule(
+                "Sharing changed while reading your records. Try again.",
+                "SHARING_CONFLICT",
+            ));
         }
+        self.require_current_key(api).await?;
         let key = held.key(self, kid);
         if matches!(key, Err(VaultError::OtherKey)) {
             self.unknown.insert(lookup);
@@ -300,6 +267,7 @@ impl State {
         api: &Api<'_, S>,
         held: &mut Held,
         page: &[SealedRecordDto],
+        admit: bool,
     ) -> Result<(), Fault> {
         let space = held.info.id;
         for record in page {
@@ -326,7 +294,7 @@ impl State {
                 held.seq = held.seq.max(record.seq);
                 continue;
             }
-            let content = self.read_content(api, held, record).await?;
+            let content = self.read_content(api, held, record, admit).await?;
             held.seq = held.seq.max(record.seq);
             if record.removed && content.is_err() {
                 self.went_back = true;
@@ -401,22 +369,40 @@ impl State {
         api: &Api<'_, S>,
         held: &mut Held,
         record: &SealedRecordDto,
+        admit: bool,
     ) -> Result<Result<Option<String>, VaultError>, Fault> {
         if record.removed && record.kind == RecordKind::Inbox.as_str() {
             // An inbox is updated in place and never removed while encryption is on.
             return Ok(Err(VaultError::Damaged));
         }
         let kid = &record.content.kid;
-        let keys = self.find_key(api, held, kid).await?;
-        if held.is_shared() && held.has_former_key(self, kid) {
-            return Ok(Err(VaultError::OtherKey));
-        }
+        let keys = if admit {
+            match self.groups.admit(&held.info.id.to_string(), kid) {
+                Err(VaultError::OtherKey) if held.key(self, kid).is_err() => {
+                    self.find_key(api, held, kid).await?
+                }
+                result => result,
+            }
+        } else {
+            self.find_key(api, held, kid).await?
+        };
         let plain = keys.and_then(|keys| open_record(&keys, held.info.id, record));
         Ok(
             plain.and_then(|plain| match (record.removed, plain.as_str()) {
                 (true, "null") => Ok(None),
                 (true, _) | (false, "null") => Err(VaultError::Damaged),
-                (false, _) => Ok(Some(plain)),
+                (false, _) => {
+                    if record.kind == RecordKind::Project.as_str()
+                        && let Some(parent) = held.info.target.and_then(|target| target.goal_id)
+                    {
+                        let project: ProjectRow =
+                            serde_json::from_str(&plain).map_err(|_| VaultError::Damaged)?;
+                        if project.header.goal_id() != Some(parent) {
+                            return Err(VaultError::Seal);
+                        }
+                    }
+                    Ok(Some(plain))
+                }
             }),
         )
     }

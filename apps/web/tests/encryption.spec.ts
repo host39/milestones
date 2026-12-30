@@ -78,6 +78,7 @@ for (const restart of [false, true]) {
             needsSetup: false,
             registration: "off",
             methods: ["password"],
+            passwordMinLength: 15,
             passwordRecovery: false,
           },
         },
@@ -164,14 +165,13 @@ async function openSettings(page: Page) {
 async function makePrivate(page: Page, interrupt = false) {
   if (page.url() === "about:blank") await page.goto("/");
   const dialog = await openSettings(page);
-  await expect(dialog.getByLabel("The server can open my data")).toBeChecked();
-  await dialog.getByLabel("Only my devices can open it").click();
+  await dialog.getByRole("button", { name: "Enable end-to-end encryption" }).click();
   await dialog.getByLabel("Unlock with").selectOption("passphrase");
   await dialog.getByLabel("New Passphrase").fill(passphrase);
   await dialog.getByRole("button", { name: "Next" }).click();
   const recovery = (await dialog.locator("output").innerText()).trim();
   const ending = dialog.getByLabel("Last 4 Characters of Your Recovery Key");
-  const action = dialog.getByRole("button", { name: "Only My Devices Can Open It" });
+  const action = dialog.getByRole("button", { name: "Enable end-to-end encryption" });
   await ending.fill("....");
   await action.click();
   expect(await ending.evaluate((input: HTMLInputElement) => input.validationMessage)).toBe(
@@ -190,7 +190,9 @@ async function makePrivate(page: Page, interrupt = false) {
     });
   }
   await action.click();
-  await expect(dialog.getByLabel("Only my devices can open it")).toBeChecked({ timeout: 45000 });
+  await expect(dialog.getByText("End-to-end encryption is enabled.")).toBeVisible({
+    timeout: 45000,
+  });
   return { dialog, recovery };
 }
 
@@ -202,7 +204,7 @@ async function createProject(page: Page, title: string) {
   await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 15000 });
 }
 
-test("Only my devices requires a saved recovery key and retries an interrupted rotation", async ({
+test("end-to-end encryption requires a saved recovery key and retries an interrupted rotation", async ({
   page,
 }) => {
   const server = await encryption(page);
@@ -230,8 +232,10 @@ for (const hasSavedMethod of [false, true]) {
     await expect(menu(page)).toBeVisible({ timeout: 15000 });
     if (hasSavedMethod) {
       const { dialog } = await makePrivate(page);
-      await dialog.getByLabel("The server can open my data").click();
-      await expect(dialog.getByLabel("The server can open my data")).toBeChecked();
+      await dialog.getByRole("button", { name: "Allow the Server to Open My Data" }).click();
+      await expect(
+        dialog.getByRole("button", { name: "Enable end-to-end encryption" })
+      ).toBeVisible();
       expect(server.vault?.slots.map(({ kind }) => kind).sort()).toEqual([
         "passphrase",
         "recovery_key",
@@ -522,8 +526,10 @@ test("two browsers reload every project after server access reopens and closes",
     await unlock(other, first.recovery, projects);
     expect((await cacheCounts(other))[1]).toBeGreaterThan(1);
     const dialog = await openSettings(page);
-    await dialog.getByLabel("The server can open my data").click();
-    await expect(dialog.getByLabel("The server can open my data")).toBeChecked();
+    await dialog.getByRole("button", { name: "Allow the Server to Open My Data" }).click();
+    await expect(
+      dialog.getByRole("button", { name: "Enable end-to-end encryption" })
+    ).toBeVisible();
     await closeSettings(page);
     await other.reload();
     await showProjects(other, projects);

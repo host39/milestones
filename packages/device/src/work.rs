@@ -637,10 +637,10 @@ impl WorkRepository for Store {
     ) -> DomainResult<WorkHeader> {
         self.write(|data| {
             let item = data.relocate(source, target, edit, confirm_sharing)?;
-            let goal = data.require_project(edit.owner, target)?.header.goal_id();
-            data.moves.push(Move::Task {
+            data.moves.push(Move {
                 project: target,
-                goal,
+                task: true,
+                confirmed: confirm_sharing,
             });
             Ok(item)
         })

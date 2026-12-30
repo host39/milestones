@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use milestones_contracts::sealed::PersonDto;
 use milestones_core::Invitation;
 use milestones_middleware::Person;
-use rsauth::vault::{Access, Header, Memory, PublicKey};
+use rsauth::vault::{Access, Caller, Header, KeyRing, Memory, People};
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -24,21 +24,21 @@ pub(crate) struct State {
     pub(crate) sealed_groups: Option<String>,
     /// See [`Seen::settled`].
     pub settled: Option<String>,
+    /// Rejected maintenance needs a repaired record. An ordinary edit can trigger
+    /// another pull before the next maintenance attempt.
+    pub reseal_blocked: bool,
     pub circle: Circle,
-    /// Keys of other people that the server gave out since the start.
-    pub keys: HashMap<Uuid, PublicKey>,
+    pub groups: KeyRing,
+    pub shut: HashMap<Uuid, Fault>,
+    pub people: People,
     pub spaces: HashMap<Uuid, Held>,
-    /// Guest bindings awaiting a fresh read. These spaces cannot serve or receive records.
+    /// Retain the identity of temporarily unavailable guest spaces until a
+    /// subsequent list either permits a retry or retires the sealed copy.
     pub deferred: HashMap<Uuid, Held>,
     /// Shared spaces whose records are on their way back to the account.
     pub ending: HashSet<Uuid>,
     /// Whom the person let into which space here. The server can say that others are in it too.
     pub invited: HashSet<(Uuid, Uuid)>,
-    /// Who is in which space without having been let in, as far as this device knows.
-    pub strangers: HashSet<(Uuid, Uuid)>,
-    /// Who left which space and has to ask for a new seat, as the server said since the last
-    /// synchronization.
-    pub left: HashSet<(Uuid, Uuid)>,
     pub invitations: Vec<Invitation>,
     pub invitation_problems: Vec<Problem>,
     /// Authors who left what they wrote in, and `None` for those who are gone.
@@ -70,14 +70,15 @@ impl State {
             restored_at: None,
             sealed_groups: None,
             settled: None,
+            reseal_blocked: false,
             circle,
-            keys: HashMap::new(),
+            groups: KeyRing::new(),
+            shut: HashMap::new(),
+            people: People::new(),
             spaces: HashMap::new(),
             deferred: HashMap::new(),
             ending: HashSet::new(),
             invited: HashSet::new(),
-            strangers: HashSet::new(),
-            left: HashSet::new(),
             invitations: Vec::new(),
             invitation_problems: Vec::new(),
             authors: HashMap::new(),
@@ -90,6 +91,14 @@ impl State {
             stale: false,
             closed: Vec::new(),
             waiting: Vec::new(),
+        }
+    }
+
+    pub fn caller(&self) -> Caller<'_> {
+        Caller {
+            identity: &self.circle.identity,
+            keys: &self.ring.current,
+            access: self.access(),
         }
     }
 
@@ -148,8 +157,7 @@ impl State {
             let seen = self.circle.seen(&self.ring);
             self.circle =
                 Circle::open(api, &self.ring, self.account, Some(&seen), self.access()).await?;
-            self.unknown.clear();
-            self.keys.clear();
+            self.people.clear();
         }
         Ok(())
     }

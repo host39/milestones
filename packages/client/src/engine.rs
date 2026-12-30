@@ -123,7 +123,7 @@ impl<S: Server> Engine<S> {
         let (header, retired) = vault::read(&Api(&server)).await?;
         let memory = vault::ready(&keys, &Default::default(), header.as_ref(), &retired)?;
         if memory.access() != Some(Access::Server) {
-            return Err(rsauth::vault::VaultError::OnlyMyDevices.into());
+            return Err(rsauth::vault::VaultError::EndToEnd.into());
         }
         let seen = Seen {
             memory,
@@ -152,19 +152,20 @@ impl<S: Server> Engine<S> {
             .filter(|kid| *kid == ring.current.kid().to_string());
         let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref(), access).await?;
         server.bind_cache(&identity);
+        let groups = match (access, seen.sealed_groups.as_deref()) {
+            (Access::EndToEnd, Some(sealed)) => ring.checked_groups(me.id, sealed)?,
+            (_, sealed) => ring.cached_groups(me.id, sealed),
+        };
         if settled.is_some() {
             ring.retire();
         }
-        let store = if device {
-            Store::default()
-        } else {
-            Store::hosted()
-        };
+        let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
         let mut state = State::new(me.id, ring, seen.memory, circle);
         state.settled = settled;
         state.restored_at = seen.restored_at;
         state.sealed_groups = seen.sealed_groups;
+        state.groups = groups;
         state.name = me.name;
         state.username = me.username;
         let engine = Self {
@@ -242,7 +243,7 @@ impl<S: Server> Engine<S> {
             let paused = state
                 .spaces
                 .values()
-                .filter(|held| held.sharing_pending && held.info.owner.id == self.account)
+                .filter(|held| held.info.owner.id == self.account && state.writing(held).is_none())
                 .filter_map(|held| held.info.target)
                 .filter(|target| target.kind == SharedKindDto::Project)
                 .map(|target| target.id)
@@ -258,8 +259,6 @@ impl<S: Server> Engine<S> {
     /// Reads what other devices and people changed.
     pub async fn sync(&self) -> Result<(), Fault> {
         let mut state = self.lock().await;
-        state.strangers.clear();
-        state.left.clear();
         self.update(&mut state).await?;
         state.reseal(&self.api(), &self.store).await?;
         self.server.remember(&state.seen()).await
@@ -295,7 +294,7 @@ impl<S: Server> Engine<S> {
         if self.server.hosted() {
             return Ok(false);
         }
-        state.finish_removals(&api, &self.store).await?;
+        state.renew(&api).await?;
         state.send_again(&api, &self.store).await?;
         if state.settle(&api, &self.store).await? {
             return Ok(true);
@@ -313,6 +312,7 @@ impl<S: Server> Engine<S> {
 
     fn undo(&self, state: &mut State, fault: &Fault) {
         self.store.revert();
+        state.people.clear();
         state.distrust(fault);
     }
 
@@ -358,10 +358,15 @@ impl<S: Server> Engine<S> {
                 }
                 Err(fault) => {
                     // Never replay the same move confirmation after refreshing its audience.
-                    let hosted_move =
-                        self.server.hosted() && !self.store.pending_moves().is_empty();
+                    let confirmed = self.store.pending_moves().iter().any(|item| item.confirmed);
                     self.undo(state, &fault);
-                    if hosted_move || !fault.is_behind() || attempt == ATTEMPTS {
+                    if confirmed && fault.is_behind() {
+                        return Err(Fault::rule(
+                            "Sharing changed at the same time. Read the project again and ask before you move it.",
+                            "SHARING_UNAVAILABLE",
+                        ));
+                    }
+                    if !fault.is_behind() || attempt == ATTEMPTS {
                         return Err(fault);
                     }
                 }
@@ -532,6 +537,11 @@ impl<S: Server> Engine<S> {
     /// What the person should know: records that do not open, and people who wait for a key.
     pub async fn problems(&self) -> Vec<Problem> {
         let state = self.lock().await;
+        let blocked = state.reseal_blocked
+            && !state
+                .waiting
+                .iter()
+                .any(|problem| problem.code == "UNFINISHED");
         let unreadable = state
             .unreadable()
             .map(|(space, count)| Problem::unreadable(space, count));
@@ -548,7 +558,7 @@ impl<S: Server> Engine<S> {
             .chain(state.closed.iter().cloned())
             .chain(state.invitation_problems.iter().cloned())
             .chain(state.waiting.iter().cloned())
-            .chain(state.changed_owners())
+            .chain(blocked.then(Problem::unfinished))
             .collect()
     }
 
@@ -587,7 +597,7 @@ impl<S: Server> Engine<S> {
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
-        if let Err(fault) = state.admit(&self.api(), &self.store, target, account).await {
+        if let Err(fault) = state.admit(&self.api(), target, account).await {
             self.undo(&mut state, &fault);
             return Err(fault);
         }
@@ -614,7 +624,7 @@ impl<S: Server> Engine<S> {
         let keys = state.ring.current.clone();
         let changes = change(keys.change(&header, state.memory.seen()), &keys)?;
         let (request, header) = changes.finish()?;
-        if header.access() == Access::OnlyMyDevices {
+        if header.access() == Access::EndToEnd {
             require_recovery(
                 &header
                     .slots

@@ -230,7 +230,7 @@ function Manage({
         </p>
         <NewKey
           account={account}
-          action="Only My Devices Can Open It"
+          action="Enable end-to-end encryption"
           working="Replacing your data and sharing keys… Keep this page open."
           save={async (ways) => {
             await call("onlyMyDevices", ways);
@@ -262,30 +262,28 @@ function Manage({
   return (
     <>
       <fieldset disabled={busy}>
-        <legend>Who can open my data</legend>
-        <label className="check-row">
-          <input
-            type="radio"
-            name="data-access"
-            checked={server}
-            onChange={() =>
-              run(async () => {
-                await call("openToServer");
-                await reload();
-              })
-            }
-          />{" "}
-          The server can open my data
-        </label>
-        <label className="check-row">
-          <input
-            type="radio"
-            name="data-access"
-            checked={!server}
-            onChange={() => setStep("private")}
-          />
-          Only my devices can open it
-        </label>
+        <legend>Data Access</legend>
+        {server ? (
+          <button type="button" className="control" onClick={() => setStep("private")}>
+            Enable end-to-end encryption
+          </button>
+        ) : (
+          <>
+            <p>End-to-end encryption is enabled.</p>
+            <button
+              type="button"
+              className="control"
+              onClick={() =>
+                run(async () => {
+                  await call("openToServer");
+                  await reload();
+                })
+              }
+            >
+              Allow the Server to Open My Data
+            </button>
+          </>
+        )}
       </fieldset>
       {alert}
       {server && vault.slots.some(({ kind, stale }) => kind === "server" && stale) && (

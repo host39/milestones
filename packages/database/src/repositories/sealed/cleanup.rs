@@ -10,11 +10,14 @@ use crate::repositories::sealed::failed;
 pub struct PgVaultCleanup(pub PgPool);
 
 impl PgVaultCleanup {
-    pub async fn groups(&self) -> DomainResult<Vec<Uuid>> {
-        sqlx::query_scalar("SELECT id FROM retired_groups ORDER BY id LIMIT 256")
-            .fetch_all(&self.0)
-            .await
-            .map_err(failed)
+    pub async fn groups(&self, after: Option<Uuid>) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT id FROM retired_groups WHERE $1::uuid IS NULL OR id > $1 ORDER BY id LIMIT 256",
+        )
+        .bind(after)
+        .fetch_all(&self.0)
+        .await
+        .map_err(failed)
     }
 
     pub async fn forget_group(&self, id: Uuid) -> DomainResult<()> {

@@ -8,7 +8,7 @@ const username = "planner";
 const password = "test planner password";
 const owner = "01994860-38b2-7123-8316-78234be12230";
 const defaultVault = { state: "unlocked", access: "server", stay: false, renewing: false };
-const privateVault = { ...defaultVault, access: "only_my_devices", stay: true };
+const privateVault = { ...defaultVault, access: "end_to_end", stay: true };
 const kid = "AbCdEfGhIjKlMnOpQrStUv";
 
 function lockedVault(ways: string[]) {
@@ -144,7 +144,7 @@ test("Android closes server access with a confirmed recovery key and passphrase"
         return { key };
       case "plugin:reader|vault_access":
         access.push(args);
-        return { ...account, encryption: { ...defaultVault, access: "only_my_devices" } };
+        return { ...account, encryption: { ...defaultVault, access: "end_to_end" } };
       default:
         throw new Error(name);
     }
@@ -154,9 +154,12 @@ test("Android closes server access with a confirmed recovery key and passphrase"
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await expect(settings.getByLabel("Passphrase", { exact: true })).toHaveCount(0);
-  await settings.getByRole("button", { name: "Only My Devices", exact: true }).click();
+  await settings.getByRole("button", { name: "Enable end-to-end encryption", exact: true }).click();
   await expect(settings.getByText(key)).toBeVisible();
-  const confirm = settings.getByRole("button", { name: "Allow Only My Devices", exact: true });
+  const confirm = settings.getByRole("button", {
+    name: "Enable end-to-end encryption",
+    exact: true,
+  });
   await expect(confirm).toBeDisabled();
   await settings.getByLabel("I saved my recovery key").check();
   await settings.getByLabel("Passphrase", { exact: true }).fill(passphrase);
@@ -166,8 +169,8 @@ test("Android closes server access with a confirmed recovery key and passphrase"
   expect(access).toEqual([]);
   await settings.getByLabel("Confirm Passphrase", { exact: true }).fill(passphrase);
   await confirm.click();
-  await expect(settings.getByText("Only my devices can open it")).toBeVisible();
-  expect(access).toEqual([{ origin, owner, access: "only_my_devices", key, passphrase }]);
+  await expect(settings.getByText("End-to-end encryption is enabled.")).toBeVisible();
+  expect(access).toEqual([{ origin, owner, access: "end_to_end", key, passphrase }]);
   await expect(settings.getByLabel("Passphrase", { exact: true })).toHaveCount(0);
   await expect(settings.getByText(key)).toHaveCount(0);
 });
@@ -176,10 +179,15 @@ for (const passwordRecovery of [false, true]) {
   test(`Android lockout guidance follows advertised email recovery (${passwordRecovery})`, async ({
     page,
   }) => {
-    await bridge(page, (name) => {
+    let handoff = false;
+    await bridge(page, (name, args) => {
       switch (name) {
         case "plugin:reader|restore":
           return { origin, password: true, passwordRecovery };
+        case "plugin:reader|password_recovery":
+          expect(args).toEqual({ origin });
+          handoff = true;
+          return {};
         case "plugin:reader|start":
           return { code: "ACCOUNT_LOCKED" };
         default:
@@ -187,6 +195,13 @@ for (const passwordRecovery of [false, true]) {
       }
     });
     await page.goto("/");
+    const forgot = page.getByRole("button", { name: "Forgot password?" });
+    if (passwordRecovery) {
+      await forgot.click();
+      await expect.poll(() => handoff).toBe(true);
+    } else {
+      await expect(forgot).toHaveCount(0);
+    }
     await page.getByLabel("Username").fill("casey");
     await page.getByLabel("Password").fill("fixture password");
     await page.getByRole("button", { name: "Sign In", exact: true }).click();
@@ -287,6 +302,9 @@ test("changes a phone password through the guarded native bridge", async ({ page
         return account;
       case "plugin:reader|projects":
         return { items: [], total: 0 };
+      case "plugin:reader|password_policy":
+        expect(args).toEqual({ origin, owner });
+        return { passwordMinLength: 15 };
       case "plugin:reader|password_start": {
         expect(args).toEqual({
           origin,

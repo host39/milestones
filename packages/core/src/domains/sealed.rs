@@ -32,6 +32,66 @@ pub const SEALED_HISTORY_CHANGED: &str = "SEALED_HISTORY_CHANGED";
 /// No app data space exists yet. The device must initialize the account vault.
 pub const VAULT_MISSING: &str = "VAULT_MISSING";
 
+pub struct SpaceChanges {
+    pub account_history: Uuid,
+    pub placed: Vec<(SpaceScope, Uuid)>,
+    pub ended: Vec<(Uuid, Uuid, i64)>,
+    pub invited: Vec<(Uuid, NewMember, Option<Sealed>)>,
+    pub removed: Vec<(Uuid, Uuid)>,
+}
+
+impl SpaceChanges {
+    pub fn check(&self, account: Uuid, changes: &[SealedChange], groups: bool) -> DomainResult<()> {
+        let invalid = || {
+            DomainError::validation("Send distinct spaces and people for this sharing change.")
+                .with_field("sharing")
+        };
+        if self.account_history.is_nil()
+            || self.placed.len() + self.ended.len() > 2000
+            || self.invited.len() + self.removed.len() > 100
+            || (!groups
+                && self.placed.is_empty()
+                && self.ended.is_empty()
+                && self.invited.is_empty()
+                && self.removed.is_empty())
+        {
+            return Err(invalid());
+        }
+        let mut spaces = HashSet::new();
+        for (scope, history) in &self.placed {
+            let Some(target) = scope.shared() else {
+                return Err(invalid());
+            };
+            if target.id() == account || history.is_nil() || !spaces.insert(target.id()) {
+                return Err(invalid());
+            }
+        }
+        let written: HashSet<_> = changes.iter().map(|change| change.space).collect();
+        for (id, history, seq) in &self.ended {
+            if *id == account
+                || history.is_nil()
+                || *seq < 0
+                || !spaces.insert(*id)
+                || written.contains(id)
+            {
+                return Err(invalid());
+            }
+        }
+        let mut people = HashSet::new();
+        for (space, person) in self
+            .invited
+            .iter()
+            .map(|(space, member, _)| (*space, member.account))
+            .chain(self.removed.iter().copied())
+        {
+            if space == account || person == account || !people.insert((space, person)) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// HTTP conflicts. A changed history requires a fresh decision.
 pub const CONFLICTS: [&str; 5] = [
     SEALED_CONFLICT,
@@ -482,7 +542,7 @@ fn missing(space: Uuid) -> DomainError {
     DomainError::not_found("Space", space.to_string())
 }
 
-fn conflict() -> DomainError {
+pub fn conflict() -> DomainError {
     DomainError::business_rule(
         "Another device changed this first. Load the changes and try again.",
         SEALED_CONFLICT,
@@ -788,25 +848,18 @@ impl SealedService {
         self.lookups.count(account, crate::clock::now())
     }
 
-    /// Count direct sends even when the caller already knows the account ID. A normal
-    /// lookup and send use separate counters so they consume one invitation each.
-    pub async fn invite(
+    pub fn check_invitation(
         &self,
-        owner: ObservedAccount,
-        space: Uuid,
-        member: NewMember,
-        title: Option<Sealed>,
+        owner: Uuid,
+        member: &NewMember,
+        title: Option<&Sealed>,
     ) -> DomainResult<()> {
-        self.sends.count(owner.id, crate::clock::now())?;
-        if title
-            .as_ref()
-            .is_some_and(|title| title.data.len() > MAX_INVITATION_TITLE)
-        {
+        self.sends.count(owner, crate::clock::now())?;
+        if title.is_some_and(|title| title.data.len() > MAX_INVITATION_TITLE) {
             return Err(
                 DomainError::validation("The encrypted title is too long.").with_field("title")
             );
         }
-        let space = self.space(owner.id, space, Role::Owner).await?;
         grantable(member.role)?;
         let length = member.invited_as.chars().count();
         if length == 0 || length > MAX_INVITED_AS {
@@ -815,9 +868,21 @@ impl SealedService {
                     .with_field("account"),
             );
         }
-        if member.account == owner.id {
+        if member.account == owner {
             return Err(DomainError::validation("This is your own account.").with_field("account"));
         }
+        Ok(())
+    }
+
+    pub async fn invite(
+        &self,
+        owner: ObservedAccount,
+        space: Uuid,
+        member: NewMember,
+        title: Option<Sealed>,
+    ) -> DomainResult<()> {
+        self.check_invitation(owner.id, &member, title.as_ref())?;
+        let space = self.space(owner.id, space, Role::Owner).await?;
         if space.scope == SpaceScope::Account {
             return Err(missing(space.id));
         }

@@ -171,6 +171,81 @@ pub struct SaveSealedRequest {
     /// State observed during confirmation of a complete replacement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replacement: Option<BackupReplacementDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<SharingChangeDto>,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharingChangeDto {
+    pub account_history: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Object)]
+    pub groups: Option<Value>,
+    #[serde(default)]
+    pub spaces: Vec<PlacedSpaceDto>,
+    #[serde(default)]
+    pub ended: Vec<SpacePositionDto>,
+    #[serde(default)]
+    pub invited: Vec<NewMemberDto>,
+    #[serde(default)]
+    pub removed: Vec<SpacePersonDto>,
+}
+
+impl std::fmt::Debug for SharingChangeDto {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SharingChangeDto")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlacedSpaceDto {
+    pub target: SpaceTargetDto,
+    pub history: Uuid,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpacePositionDto {
+    pub id: Uuid,
+    pub history: Uuid,
+    pub seq: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewMemberDto {
+    pub space_id: Uuid,
+    pub account_id: Uuid,
+    pub role: RoleDto,
+    pub invited_as: String,
+    pub title: Option<EnvelopeDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpacePersonDto {
+    pub space_id: Uuid,
+    pub account_id: Uuid,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavedRecordsDto {
+    pub spaces: Vec<SpacePositionDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<SavedGroupsDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavedGroupsDto {
+    pub history: String,
+    pub position: i64,
+    pub revision: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
@@ -285,4 +360,26 @@ pub struct DisableEncryptionRequest {
     /// The position of the account's own space that `records` has.
     pub seq: i64,
     pub records: Vec<PlainRecordDto>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::sealed::SharingChangeDto;
+
+    #[test]
+    fn sharing_changes_hide_the_proof() {
+        let input: SharingChangeDto = serde_json::from_value(json!({
+            "accountHistory": "a8e38cb9-e9a6-42b6-a19f-dc021d9aef98",
+            "groups": {
+                "proof": "test-vault-proof",
+                "groups": [{"grants": [{"sealed": "test-group-grant"}]}]
+            }
+        }))
+        .unwrap();
+        let debug = format!("{input:?}");
+        assert!(!debug.contains("test-vault-proof"));
+        assert!(!debug.contains("test-group-grant"));
+    }
 }

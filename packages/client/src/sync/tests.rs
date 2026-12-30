@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use milestones_contracts::sealed::{EnvelopeDto, PersonDto};
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY};
 use milestones_core::{Goal, Record};
-use rsauth::vault::{Access, Caller, Group, Keys, Memory};
+use rsauth::vault::{Access, Caller, Changed, Keys, Memory, Operation, People, Planned};
 
 use super::*;
 use crate::keys::{Circle, Ring};
@@ -24,28 +24,25 @@ fn matching_foreign_rows_cannot_replace_or_remove_an_owned_goal() {
         (owned_space, owner, record.id(), RoleDto::Owner),
         (foreign_space, guest, Uuid::from_u128(5), RoleDto::Viewer),
     ] {
-        let mut held = Held::new(
-            SpaceDto {
-                id: space,
-                owner: PersonDto {
-                    id: account,
-                    name: String::new(),
-                    username: None,
-                },
-                target: Some(SpaceTargetDto {
-                    kind: SharedKindDto::Goal,
-                    id: target,
-                    goal_id: None,
-                }),
-                role,
-                seq: 1,
-                history: Uuid::nil(),
-                previous_history: None,
-                restore_seq: 0,
-                members: Vec::new(),
+        let mut held = Held::new(SpaceDto {
+            id: space,
+            owner: PersonDto {
+                id: account,
+                name: String::new(),
+                username: None,
             },
-            None,
-        );
+            target: Some(SpaceTargetDto {
+                kind: SharedKindDto::Goal,
+                id: target,
+                goal_id: None,
+            }),
+            role,
+            seq: 1,
+            history: Uuid::nil(),
+            previous_history: None,
+            restore_seq: 0,
+            members: Vec::new(),
+        });
         held.records.insert(
             key,
             Kept {
@@ -130,7 +127,7 @@ fn project() -> Held {
             goal_id: None,
         }),
     };
-    Held::new(info, None)
+    Held::new(info)
 }
 
 fn live_record() -> Kept {
@@ -144,7 +141,7 @@ fn live_record() -> Kept {
 
 #[test]
 fn a_saved_name_follows_the_confirmed_group_key() {
-    let mut held = project();
+    let held = project();
     let owner = held.info.owner.id;
     let contact = Uuid::from_u128(4);
     let account = contact.to_string();
@@ -153,32 +150,47 @@ fn a_saved_name_follows_the_confirmed_group_key() {
     let key = Circle::new(&account).expect("contact").identity.public();
     circle.trust.accept(&account, &key, true).expect("accepted");
     let fingerprint = key.fingerprint(&account).expect("fingerprint");
-    let seats = [
-        rsauth::vault::Seat {
-            account: owner.to_string(),
-            key: circle.identity.public(),
-            manager: true,
+    let mut state = State::new(owner, ring, Memory::new(), circle);
+    let id = held.info.id.to_string();
+    let people = People::from([(account.clone(), Some(key))]);
+    let operations = [
+        Operation::Create {
+            group: id.clone(),
+            parent: None,
         },
-        rsauth::vault::Seat {
-            account: account.clone(),
-            key,
-            manager: false,
+        Operation::Share {
+            group: id,
+            people: vec![account.clone()],
+            inside: Vec::new(),
         },
     ];
-    let (group, _) = Group::create(
-        &mut crate::random,
-        Caller {
-            identity: &circle.identity,
-            keys: &ring.current,
-            access: Access::OnlyMyDevices,
+    let caller = Caller {
+        identity: &state.circle.identity,
+        keys: &state.ring.current,
+        access: Access::Server,
+    };
+    let Planned::Ready(plan) = state
+        .groups
+        .plan(
+            &mut crate::random,
+            caller,
+            (&state.circle.trust, 0),
+            &operations,
+            &people,
+        )
+        .unwrap()
+    else {
+        panic!("expected a new group");
+    };
+    state.groups.done(
+        &mut state.circle.trust,
+        *plan,
+        &Changed {
+            history: Uuid::now_v7().to_string(),
+            position: 1,
+            revision: None,
         },
-        &mut circle.trust,
-        &held.info.id.to_string(),
-        &seats,
-    )
-    .expect("group");
-    held.group = Some(group);
-    let mut state = State::new(owner, ring, Memory::new(), circle);
+    );
     let id = held.info.target.expect("target").id;
     state.spaces.insert(held.info.id, held);
     let store = Store::default();
@@ -202,6 +214,7 @@ fn a_saved_name_follows_the_confirmed_group_key() {
         .trust
         .accept(&account, &next, true)
         .expect("accepted");
+    state.people.insert(account, Some(next));
     assert!(state.saved_names(&store, Some(id)).is_empty());
 }
 
@@ -225,16 +238,15 @@ fn a_shared_project_needs_its_own_row_once_uploads_begin() {
     let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
     let circle = Circle::new(&account.to_string()).expect("sharing identity");
     let mut state = State::new(account, ring, Memory::new(), circle);
-    let store = Store::default();
     let mut held = project();
     held.info.role = RoleDto::Viewer;
     let id = held.info.id;
     state.spaces.insert(id, held);
-    state.check_targets(&store);
+    state.check_targets();
     let held = state.spaces.get_mut(&id).expect("empty space");
     held.records
         .insert(("work", Uuid::from_u128(4)), live_record());
-    state.check_targets(&store);
+    state.check_targets();
     assert!(!state.spaces.contains_key(&id));
     assert_eq!(state.closed[0].code, "CLOSED");
 
@@ -248,16 +260,16 @@ fn a_shared_project_needs_its_own_row_once_uploads_begin() {
     held.records
         .insert(("work", Uuid::from_u128(4)), live_record());
     state.spaces.insert(id, held);
-    state.check_targets(&store);
+    state.check_targets();
     let held = state.spaces.get_mut(&id).expect("shared project");
     held.records.get_mut(&key).expect("moved").removed = true;
-    state.check_targets(&store);
+    state.check_targets();
     assert!(state.spaces.contains_key(&id));
     assert!(state.closed.is_empty());
 }
 
 #[test]
-fn an_open_group_keeps_its_owner_kind_and_target_when_its_project_moves() {
+fn a_group_keeps_its_owner_kind_and_target_when_its_project_moves() {
     let held = project();
     let mut next = held.info.clone();
     next.target.as_mut().expect("project").goal_id = Some(Uuid::from_u128(4));
@@ -304,7 +316,7 @@ fn only_a_known_active_private_record_is_scheduled_for_repair() {
         seq: 2,
         members: Vec::new(),
     };
-    let mut held = Held::new(space, None);
+    let mut held = Held::new(space);
     let live = || Kept {
         version: 1,
         kid: "current".to_owned(),

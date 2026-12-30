@@ -6,11 +6,12 @@ import { useEffect, useState } from "react";
 
 type Props = {
   challenge: Challenge;
+  administratorMfaReset: boolean;
   onSignedIn: () => void;
   cancel: (reason: string) => void;
 };
 
-export function Verification({ challenge, onSignedIn, cancel }: Props) {
+export function Verification({ challenge, administratorMfaReset, onSignedIn, cancel }: Props) {
   const { step, secret } = challenge;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -95,6 +96,7 @@ export function Verification({ challenge, onSignedIn, cancel }: Props) {
           </button>
         </fieldset>
       </form>
+      {administratorMfaReset && !secret && <p>{messages.administratorMfaReset}</p>}
     </>
   );
 }
