@@ -106,7 +106,24 @@ impl Store {
             for id in outcome.accepted {
                 let kind = if outcome.label { "label" } else { "work" };
                 let sequence = cursor(positions.remove(&(kind, id)).ok_or_else(stale)?)?;
-                accepted.push(Accepted { id, sequence });
+                // Project the same open store that produced the encrypted write. The
+                // caller already checked the feed histories and positions against it.
+                let committed = if feed.committed == Some((id, sequence))
+                    && matches!(outcome.scope, Some(TaskiesScope::Task(task)) if task == id)
+                    && outcome.rejected.is_empty()
+                    && !outcome.label
+                {
+                    row(data, owner, TaskiesScope::Task(id), kind, id, sequence)
+                        .filter(|record| record.fields.is_some())
+                        .map(Box::new)
+                } else {
+                    None
+                };
+                accepted.push(Accepted {
+                    id,
+                    sequence,
+                    committed,
+                });
             }
             accepted.sort_by_key(|row| row.sequence);
             let mut page = PullPage {

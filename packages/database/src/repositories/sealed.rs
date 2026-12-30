@@ -29,9 +29,11 @@ mod publish;
 mod quota;
 mod replacement;
 mod sharing;
+mod taskies;
 
 pub use cleanup::PgVaultCleanup;
 pub use invitations::INVITATION_HANDLE_FIELD;
+pub use taskies::with_taskies_edit;
 
 pub(super) const IS_ENCRYPTED: &str =
     "SELECT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)";
@@ -895,6 +897,7 @@ impl SealedRepository for PgSealedRepository {
                 return Ok(false);
             }
         }
+        let selected = taskies::selected(account, &current)?;
         if let Some(transfer) = transfer {
             // Hold the foreign reservations through commit. Any destination claimed by
             // another transaction after this check is stopped by the unique reservation.
@@ -915,7 +918,14 @@ impl SealedRepository for PgSealedRepository {
         if let Some(archive) = archive {
             audit::restore(&mut *tx, &self.sealer, account, archive, "succeeded").await?;
         }
+        let position = match selected {
+            Some(id) => taskies::position(&mut tx, account, id, changes).await?,
+            None => None,
+        };
         tx.commit().await.map_err(failed)?;
+        if let Some(seq) = position {
+            taskies::committed(seq);
+        }
         Ok(true)
     }
 
