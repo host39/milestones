@@ -50,7 +50,7 @@ const UNKNOWN: &str = "Unknown";
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(spaces))
-        .routes(routes!(invitations))
+        .routes(routes!(invitations, decline_all))
         .routes(routes!(save_space, delete_space))
         .routes(routes!(find_person))
         .routes(routes!(names))
@@ -501,9 +501,9 @@ pub(crate) async fn sharing_save(
     let batch = input_rows
         .groups
         .map(|value| {
-            serde_json::from_value::<rsauth::vault::SharingChanges>(value).map_err(|_| {
-                DomainError::validation("Invalid sharing request.").with_field("groups")
-            })
+            serde_json::from_value::<rsauth::contracts::SharingChangesRequest>(value).map_err(
+                |_| DomainError::validation("Invalid sharing request.").with_field("groups"),
+            )
         })
         .transpose()?;
     let placed = input_rows
@@ -809,6 +809,47 @@ async fn decline(
         SpaceAnswer::Decline,
     )
     .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Declines every pending invitation in one transaction.
+#[utoipa::path(
+    delete, path = "/api/v1/sealed/invitations", tag = "encryption",
+    operation_id = "declineAllSpaces", security(("bearerAuth" = [])),
+    params(AccountHistory),
+    responses(
+        (status = 204, description = "Declined all pending invitations"),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn decline_all(
+    State(state): State<AppState>,
+    caller: Caller,
+    user: Option<Extension<AuthUser>>,
+    query: Result<Query<AccountHistory>, QueryRejection>,
+) -> Result<StatusCode, HttpError> {
+    let account = observed(caller.user_id, query)?;
+    let Extension(user) = user.ok_or(rsauth::AuthError::Unauthorized)?;
+    let principal = user.principal();
+    if principal.user_id.as_uuid() != account.id {
+        return Err(rsauth::AuthError::Unauthorized.into());
+    }
+    let records = &state.encryption.records;
+    let mut tx = records.begin_membership_write(account.id).await?;
+    state
+        .encryption
+        .auth
+        .sharing_on(&mut tx)
+        .decline_all(principal)
+        .await?;
+    records
+        .decline_all_sharing_invitations(&mut tx, account)
+        .await?;
+    tx.commit()
+        .await
+        .map_err(|error| DomainError::internal("api.sharing.answer.failed", error))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

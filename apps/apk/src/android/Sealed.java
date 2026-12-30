@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.Key;
 import java.security.KeyStore;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -54,8 +55,17 @@ final class Sealed {
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
                 .build());
+        write(context, plain, generator.generateKey());
+    }
+
+    /** Updates a previously sealed value without replacing its key before the file commits. */
+    void update(String context, byte[] plain) throws Exception {
+        write(context, plain, keys().getKey(key, null));
+    }
+
+    private void write(String context, byte[] plain, Key encryptionKey) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, generator.generateKey());
+        cipher.init(Cipher.ENCRYPT_MODE, encryptionKey);
         cipher.updateAAD(context.getBytes(StandardCharsets.UTF_8));
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         buffer.write(cipher.getIV());

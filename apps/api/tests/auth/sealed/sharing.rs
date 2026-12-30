@@ -62,6 +62,16 @@ async fn sharing_commits_only_when_the_records_and_members_commit(pool: DbPool) 
             "content":seal(key,&id,"goal",&id,1,&example),
         }],
     });
+    let bypass = owner
+        .client
+        .write(
+            "POST",
+            "/api/auth/sharing/changes",
+            None,
+            json!(plan.request()),
+        )
+        .await;
+    assert_eq!(bypass.status, StatusCode::NOT_FOUND);
     let groups = owner.client.get("/api/auth/sharing/groups").await.body;
     let spaces = owner.spaces().await;
     let invitations = guest.spaces().await;

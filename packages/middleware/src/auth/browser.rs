@@ -231,6 +231,8 @@ impl Endpoint {
             "mfa/totp/confirm" => Some(Self::Confirm),
             "mfa/webauthn/register/finish" => Some(Self::RegisterKey),
             "logout" => Some(Self::Logout),
+            "email/captcha" if *method == Method::GET => Some(Self::Forward),
+            "email/device" if *method == Method::POST => Some(Self::Owner(None)),
             "setup"
             | "me"
             | "opaque/register/start"

@@ -236,6 +236,9 @@ test("signing one account out preserves the other account's unlocked vault on th
               passwordRecovery: false,
               administratorPasswordEnrollment: true,
               administratorMfaReset: false,
+              emailCaptcha: false,
+              endToEndByDefault: false,
+              accessTokenChoice: false,
             },
           },
         })
@@ -277,7 +280,7 @@ test("signing one account out preserves the other account's unlocked vault on th
     return page.evaluate(
       () =>
         new Promise((resolve, reject) => {
-          const open = indexedDB.open("rsauth");
+          const open = indexedDB.open("rsauth-kept");
           open.onerror = () => reject(open.error);
           open.onsuccess = () => {
             const db = open.result;

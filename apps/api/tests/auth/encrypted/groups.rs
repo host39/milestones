@@ -65,6 +65,83 @@ async fn share_with(owner: &Engine<Line>, goal: &str, member: &Engine<Line>, nam
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn declining_all_invitations_preserves_an_accepted_share(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let accepted = create(&owner, GOALS, json!({"title":"Accepted"})).await;
+    share_goal(&owner, &accepted, &member).await;
+    for title in ["Pending A", "Pending B"] {
+        let goal = create(&owner, GOALS, json!({"title":title})).await;
+        ask(
+            &owner,
+            "POST",
+            &format!("{GOALS}/{goal}/members"),
+            "",
+            json!({"account":"root","role":"viewer"}),
+        )
+        .await;
+    }
+    member.sync().await.unwrap();
+    assert_eq!(get(&member, "/api/v1/invitations").await["total"], 2);
+
+    let send = async |path: String| {
+        wires[1]
+            .send(Call {
+                method: "DELETE".to_owned(),
+                path,
+                headers: Vec::new(),
+                payload: Payload::Empty,
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        send("/api/auth/sharing/invitations".to_owned())
+            .await
+            .status,
+        404
+    );
+    let path = "/api/v1/sealed/invitations";
+    assert_eq!(
+        send(format!("{path}?accountHistory={}", Uuid::now_v7()))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(get(&member, "/api/v1/invitations").await["total"], 2);
+
+    let spaces = wires[1]
+        .send(Call {
+            method: "GET".to_owned(),
+            path: "/api/v1/sealed/spaces".to_owned(),
+            headers: Vec::new(),
+            payload: Payload::Empty,
+        })
+        .await
+        .unwrap();
+    let spaces: Value = serde_json::from_slice(&spaces.body).unwrap();
+    let history = spaces["data"]["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(member.account()))
+        .unwrap()["history"]
+        .as_str()
+        .unwrap();
+    let current = format!("{path}?accountHistory={history}");
+    assert_eq!(send(current.clone()).await.status, 204);
+    assert_eq!(send(current).await.status, 204);
+    member.sync().await.unwrap();
+    assert_eq!(get(&member, "/api/v1/invitations").await["total"], 0);
+    assert_eq!(
+        get(&member, &format!("{GOALS}/{accepted}")).await["data"]["title"],
+        "Accepted"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_goal_with_forty_projects_is_shared_with_one_change(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool, None).await;
     let wires = [&user, &root].map(|session| line(&router, session, false));

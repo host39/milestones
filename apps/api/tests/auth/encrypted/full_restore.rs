@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, resume_unwind};
 
 use futures_util::FutureExt;
 use milestones_core::BoxError;
-use milestones_database::operations::migrate;
+use milestones_database::operations::{migrate, restore};
 use rsauth::vault::VaultError;
 use rsauth::{AuthConfig, EncryptionConfig, RsAuth};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
@@ -115,7 +115,8 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         // with the restored key, while the later device must retain its sealed copy.
         let offline = line(&live, &owner, false);
         let laptop = Engine::open(offline.clone(), me(&owner), old_keys.clone(), None)
-            .await.expect("opens before rotation");
+            .await
+            .expect("opens before rotation");
         let later_title = "Later private edit";
         rename(&laptop, garden, later_title).await;
         laptop.sync().await.expect("private edit cached");
@@ -125,14 +126,25 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         let owner_line = resume(&copies[0], &live, &owner);
         let member_line = resume(&copies[1], &live, &member);
         let latest_owner = Engine::open(owner_line.clone(), me(&owner), old_keys.clone(), None)
-            .await.expect("live vault opens");
+            .await
+            .expect("live vault opens");
         let later_member = Engine::connect(member_line.clone(), me(&member), None, None)
-            .await.expect("member opens");
+            .await
+            .expect("member opens");
         let (new_keys, slots) = new_vault();
-        latest_owner.replace_key(new_keys.clone(), slots).await.expect("key changed after backup");
-        for (engine, peer) in [(&latest_owner, me(&member).id), (&later_member, me(&owner).id)] {
+        latest_owner
+            .replace_key(new_keys.clone(), slots)
+            .await
+            .expect("key changed after backup");
+        for (engine, peer) in [
+            (&latest_owner, me(&member).id),
+            (&later_member, me(&owner).id),
+        ] {
             let contact = engine.key_of(peer).await.expect("lookup").expect("contact");
-            engine.accept_key(peer, &contact.code, true).await.expect("verified contact");
+            engine
+                .accept_key(peer, &contact.code, true)
+                .await
+                .expect("verified contact");
         }
         rename(&latest_owner, garden, "Edited after rotation").await;
         lies::share(&latest_owner, other, "root", &later_member).await;
@@ -141,73 +153,178 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         let shared = lies::space_of(&current, other).await;
         append(&later_member, other, &shared_tasks, "Later shared edit").await;
         later_member.sync().await.expect("shared edit cached");
-        latest_owner.sync().await.expect("shared edit read by owner");
+        latest_owner
+            .sync()
+            .await
+            .expect("shared edit read by owner");
         let owner_private = owner_line.kept(me(&owner).id).await;
         let member_shared = member_line.kept(shared).await;
         assert!(!owner_private.is_empty() && !member_shared.is_empty());
         let next_seen = latest_owner.seen().await;
         let member_seen = later_member.seen().await;
         let member_keys = later_member.keys().await;
-        assert_ne!(old_vault.kid, latest_owner.vault().await.expect("renewed vault").kid);
+        assert_ne!(
+            old_vault.kid,
+            latest_owner.vault().await.expect("renewed vault").kid
+        );
 
         let recovered = DbPool::connect_with(options.database(&snapshot)).await?;
-        // Match the installer: discard session credentials and mark each restored history.
-        sqlx::raw_sql(
-            "BEGIN; DELETE FROM auth.sessions; DELETE FROM auth.access_tokens;
-             UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq;
-             COMMIT;",
-        ).execute(&recovered).await?;
+        restore::end_access(&recovered).await?;
         let restored = server(recovered.clone(), settings).await;
         let owner = login(&restored, "gardener", PASSWORD).await;
         let member = login(&restored, "root", PASSWORD).await;
         let active = if private {
-            Engine::open(line(&restored, &owner, false), me(&owner), old_keys.clone(), None).await
+            Engine::open(
+                line(&restored, &owner, false),
+                me(&owner),
+                old_keys.clone(),
+                None,
+            )
+            .await
         } else {
             Engine::connect(line(&restored, &owner, false), me(&owner), None, None).await
-        }.expect("a device with no later memory opens the snapshot");
+        }
+        .expect("a device with no later memory opens the snapshot");
         assert_eq!(active.vault().await.expect("restored header"), old_vault);
         assert!(active.seen().await.sharing.is_some());
         rename(&active, garden, "Current server version").await;
         append(&active, garden, &tasks, "New task after restore").await;
         let wire = resume(&copies[0], &restored, &owner);
-        let reopened = Engine::connect(wire.clone(), me(&owner), Some(new_keys), Some(next_seen.clone())).await;
+        let reopened = Engine::connect(
+            wire.clone(),
+            me(&owner),
+            Some(new_keys),
+            Some(next_seen.clone()),
+        )
+        .await;
         let reopened = if private {
             assert!(matches!(reopened, Err(Fault::Vault(VaultError::Rollback))));
-            Engine::review_private_restore(wire.clone(), me(&owner), old_keys.clone(), next_seen, &old_vault)
-                .await.expect("owner confirmed the older private vault")
+            Engine::review_private_restore(
+                wire.clone(),
+                me(&owner),
+                old_keys.clone(),
+                next_seen,
+                &old_vault,
+            )
+            .await
+            .expect("owner confirmed the older private vault")
         } else {
             reopened.expect("default access opens again without a key prompt")
         };
 
         let member_wire = resume(&copies[1], &restored, &member);
-        let viewer = Engine::connect(member_wire, me(&member), Some(member_keys), Some(member_seen))
-            .await.expect("the newer member device opens after the restore");
-        assert_eq!(data(&get(&reopened, &format!("{PROJECTS}/{garden}")).await, "title"), "Current server version");
-        assert_eq!(titles(&reopened, &tasks).await, titles(&active, &tasks).await);
-        assert_eq!(titles(&active, &tasks).await, ["Before backup", "New task after restore"]);
+        let viewer = Engine::connect(
+            member_wire,
+            me(&member),
+            Some(member_keys),
+            Some(member_seen),
+        )
+        .await
+        .expect("the newer member device opens after the restore");
+        assert_eq!(
+            data(
+                &get(&reopened, &format!("{PROJECTS}/{garden}")).await,
+                "title"
+            ),
+            "Current server version"
+        );
+        assert_eq!(
+            titles(&reopened, &tasks).await,
+            titles(&active, &tasks).await
+        );
+        assert_eq!(
+            titles(&active, &tasks).await,
+            ["Before backup", "New task after restore"]
+        );
         assert_eq!(owner_line.kept(me(&owner).id).await, owner_private);
         assert_ne!(*wire.identity.borrow(), *owner_line.identity.borrow());
-        assert!(reopened.problems().await.iter().any(|issue| issue.code == "WENT_BACK" && issue.account.is_none()));
+        assert!(
+            reopened
+                .problems()
+                .await
+                .iter()
+                .any(|issue| issue.code == "WENT_BACK" && issue.account.is_none())
+        );
         assert!(reopened.previous_backup().await.is_err());
-        let again = Engine::connect(resume(&copies[0], &restored, &owner), me(&owner), Some(old_keys.clone()), Some(reopened.seen().await))
-            .await.expect("the confirmed history reopens without another prompt");
-        assert!(again.problems().await.iter().any(|issue| issue.code == "WENT_BACK"));
+        let again = Engine::connect(
+            resume(&copies[0], &restored, &owner),
+            me(&owner),
+            Some(old_keys.clone()),
+            Some(reopened.seen().await),
+        )
+        .await
+        .expect("the confirmed history reopens without another prompt");
+        assert!(
+            again
+                .problems()
+                .await
+                .iter()
+                .any(|issue| issue.code == "WENT_BACK")
+        );
         assert_eq!(owner_line.kept(me(&owner).id).await, owner_private);
 
-        let laptop = Engine::open(resume(&offline.copies, &restored, &owner), me(&owner), old_keys, Some(laptop_seen))
-            .await.expect("same-key device recognizes the divergent history");
-        assert_eq!(data(&get(&laptop, &format!("{PROJECTS}/{garden}")).await, "title"), "Current server version");
-        let (earlier, _) = laptop.previous_backup().await.expect("older private copy remains");
-        assert!(earlier.windows(later_title.len()).any(|part| part == later_title.as_bytes()));
+        let laptop = Engine::open(
+            resume(&offline.copies, &restored, &owner),
+            me(&owner),
+            old_keys.clone(),
+            Some(laptop_seen.clone()),
+        )
+        .await;
+        let laptop = if private {
+            assert!(matches!(
+                laptop,
+                Err(Fault::Vault(VaultError::Restored | VaultError::Rollback))
+            ));
+            Engine::review_private_restore(
+                resume(&offline.copies, &restored, &owner),
+                me(&owner),
+                old_keys,
+                laptop_seen,
+                &old_vault,
+            )
+            .await
+            .expect("same-key device confirmed the restored history")
+        } else {
+            laptop.expect("the server-readable vault opens without another prompt")
+        };
+        assert_eq!(
+            data(
+                &get(&laptop, &format!("{PROJECTS}/{garden}")).await,
+                "title"
+            ),
+            "Current server version"
+        );
+        let (earlier, _) = laptop
+            .previous_backup()
+            .await
+            .expect("older private copy remains");
+        assert!(
+            earlier
+                .windows(later_title.len())
+                .any(|part| part == later_title.as_bytes())
+        );
 
-        assert_eq!(try_ask(&viewer, "GET", &shared_tasks, "", Value::Null).await.status, 404);
+        assert_eq!(
+            try_ask(&viewer, "GET", &shared_tasks, "", Value::Null)
+                .await
+                .status,
+            404
+        );
         assert_eq!(member_line.kept(shared).await, member_shared);
-        assert!(viewer.problems().await.iter().any(|issue| issue.code == "WENT_BACK"));
+        assert!(
+            viewer
+                .problems()
+                .await
+                .iter()
+                .any(|issue| issue.code == "WENT_BACK")
+        );
         assert_eq!(titles(&active, &shared_tasks).await, ["Original plan"]);
         assert!(!lies::has_key(&recovered, shared, me(&member).id).await);
         assert!(lies::sealed_in(&recovered, shared).await.is_empty());
         Ok::<(), BoxError>(())
-    }).catch_unwind().await;
+    })
+    .catch_unwind()
+    .await;
     admin
         .execute(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE \"{snapshot}\" WITH (FORCE)"

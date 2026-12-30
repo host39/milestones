@@ -407,7 +407,7 @@ public final class ReaderPlugin extends Plugin {
             LoginOptions options = loginOptions(server);
             encryption.clear();
             store.select(server);
-            return options.guest(server);
+            return options.guest(server, store);
         });
     }
 
@@ -441,12 +441,18 @@ public final class ReaderPlugin extends Plugin {
             if (!password && oidc == null) throw new Server.Failure("SIGN_IN_METHOD");
         }
 
-        JSObject guest(Server server) {
+        JSObject guest(Server server, SessionStore store) throws Exception {
             JSObject guest = origin(server).put("password", password)
                     .put("passwordRecovery", passwordRecovery)
                     .put("administratorPasswordEnrollment", administratorPasswordEnrollment)
                     .put("administratorMfaReset", administratorMfaReset);
-            if (provider != null) guest.put("oidc", provider);
+            if (provider != null) {
+                JSONArray accounts = new JSONArray();
+                for (SessionStore.ProviderAccount account : store.providerAccounts(server)) {
+                    accounts.put(new JSObject().put("id", account.id).put("name", account.name));
+                }
+                guest.put("oidc", provider).put("providerAccounts", accounts);
+            }
             return guest;
         }
     }
@@ -456,9 +462,9 @@ public final class ReaderPlugin extends Plugin {
                 .getJSONObject("data"));
     }
 
-    private static JSObject guest(Server server) {
+    private JSObject guest(Server server) {
         try {
-            return loginOptions(server).guest(server);
+            return loginOptions(server).guest(server, store);
         } catch (Exception unavailable) {
             return origin(server).put("password", false).put("loginUnavailable", true);
         }
@@ -510,7 +516,7 @@ public final class ReaderPlugin extends Plugin {
                     body.toString(), null, 0)).getJSONObject("data");
             Session previous = store.read(server);
             if (previous != null && !previous.owner.equals(data.getJSONObject("user").get("id"))) {
-                revoke(server, newSession(server, data));
+                revoke(server, newSession(server, data, typed));
                 throw new Server.Failure("STALE");
             }
             try {
@@ -528,20 +534,26 @@ public final class ReaderPlugin extends Plugin {
         if (from.has("device")) to.put("device", text(from, "device", 128));
     }
 
-    private static Session newSession(Server server, JSONObject data) throws Exception {
+    private static Session newSession(Server server, JSONObject data, String signInName) throws Exception {
         return new Session(server.origin, data.getJSONObject("user").getString("id"),
-                Session.expiry(data.getString("expiresAt")), data.getString("token"),
-                typed == null ? "oidc" : typed);
+                Session.expiry(data.getString("expiresAt")), data.getString("token"), signInName);
     }
 
     private JSObject saveSession(Server server, JSONObject data, OidcLogin login) throws Exception {
-        Session session = newSession(server, data);
+        Session session = newSession(server, data, login == null ? typed : login.account.place());
         try {
-            if (login != null && Boolean.TRUE.equals(data.getJSONObject("user").opt("pending")))
-                throw new Server.Failure("APPROVAL");
+            if (login != null) {
+                if (Boolean.TRUE.equals(data.getJSONObject("user").opt("pending")))
+                    throw new Server.Failure("APPROVAL");
+                if (!activeOidc(login)) throw new Server.Failure("OIDC");
+                store.checkProvider(server, login.account, session.owner);
+            }
             JSObject answer = account(server, session);
             synchronized (this) {
-                if (login != null && !activeOidc(login)) throw new Server.Failure("OIDC");
+                if (login != null) {
+                    if (!activeOidc(login)) throw new Server.Failure("OIDC");
+                    store.saveProvider(server, login.account, session.owner);
+                }
                 store.save(session);
             }
             return answer;
@@ -621,11 +633,12 @@ public final class ReaderPlugin extends Plugin {
             if (store.read(server) != null) throw new Server.Failure("STALE");
             JSONObject options = loginOptions(server).oidc;
             if (options == null) throw new Server.Failure("SIGN_IN_METHOD");
+            SessionStore.ProviderAccount account = store.selectProvider(server, args);
             pending = null;
             typed = null;
             synchronized (this) {
                 long revision = signInRevision;
-                main.post(() -> launchOidc(invoke, server, options, started, revision));
+                main.post(() -> launchOidc(invoke, server, options, account, started, revision));
             }
             return null;
         });
@@ -650,7 +663,8 @@ public final class ReaderPlugin extends Plugin {
     }
 
     private synchronized void launchOidc(
-            Invoke invoke, Server server, JSONObject options, long started, long revision) {
+            Invoke invoke, Server server, JSONObject options, SessionStore.ProviderAccount account,
+            long started, long revision) {
         Activity activity = presentingActivity(invoke);
         if (oidcLogin != null || picker != null || paused || started != lifecycle
                 || signInRevision != revision || activity == null) {
@@ -658,7 +672,7 @@ public final class ReaderPlugin extends Plugin {
             return;
         }
         try {
-            OidcLogin login = new OidcLogin(invoke, server, activity, options);
+            OidcLogin login = new OidcLogin(invoke, server, activity, options, account);
             oidcLogin = login;
             main.postAtTime(() -> endOidc(login, "OIDC"), login, SystemClock.uptimeMillis() + OidcLogin.LIFETIME);
             login.discover((configuration, failure) -> {
@@ -743,13 +757,19 @@ public final class ReaderPlugin extends Plugin {
     private static final class ActiveSessions {
         final JSONArray items = new JSONArray();
         final String current;
+        final long expires;
 
         ActiveSessions(Server server, Session session) throws Exception {
-            JSONObject response = new JSONObject(server.request(Server.Route.SESSIONS, session, null, null, 0));
+            this(server.request(Server.Route.SESSIONS, session, null, null, 0), session);
+        }
+
+        ActiveSessions(String payload, Session session) throws Exception {
+            JSONObject response = new JSONObject(payload);
             JSONArray rows = response.getJSONArray("items");
             if (rows.length() != response.getInt("total")) throw new Server.Failure("RESPONSE");
             HashSet<String> seen = new HashSet<>();
             String currentId = null;
+            long currentExpiry = 0;
             for (int i = 0; i < rows.length(); ++i) {
                 JSONObject item = rows.getJSONObject(i);
                 String id = Server.id(session.display(text(item, "id", 36)));
@@ -761,6 +781,7 @@ public final class ReaderPlugin extends Plugin {
                 if (Boolean.TRUE.equals(isCurrent)) {
                     if (currentId != null) throw new Server.Failure("RESPONSE");
                     currentId = id;
+                    currentExpiry = Session.expiry(text(item, "expiresAt", 40));
                 }
                 JSObject row = new JSObject().put("id", id).put("current", isCurrent)
                         .put("createdAt", session.display(text(item, "createdAt", 40)))
@@ -771,6 +792,7 @@ public final class ReaderPlugin extends Plugin {
             }
             if (currentId == null) throw new Server.Failure("RESPONSE");
             current = currentId;
+            expires = currentExpiry;
         }
     }
 
@@ -971,7 +993,18 @@ public final class ReaderPlugin extends Plugin {
             pending = null;
             Server server = store.server();
             if (server == null) return new JSObject();
-            Session session = store.read(server);
+            Session session = store.readStored(server);
+            if (session != null && session.expired()) {
+                try {
+                    session = revalidate(server, session);
+                    store.saveExpiry(session);
+                } catch (Server.Failure failed) {
+                    if (!"DENIED".equals(failed.code) && !"SESSIONS_UNAVAILABLE".equals(failed.code))
+                        throw failed;
+                    store.clear();
+                    session = null;
+                }
+            }
             if (session != null) return account(server, session);
             encryption.clear();
             return guest(server);
@@ -1643,7 +1676,7 @@ public final class ReaderPlugin extends Plugin {
             pending = null;
             cancelOidc();
             Server server = store.server();
-            Session session = server == null ? null : store.read(server);
+            Session session = server == null ? null : store.readStored(server);
             typed = null;
             store.clear();
             encryption.clear();
@@ -1653,11 +1686,17 @@ public final class ReaderPlugin extends Plugin {
         });
     }
 
+    private static Session revalidate(Server server, Session session) throws Exception {
+        ActiveSessions active = new ActiveSessions(server.sessionStatus(session), session);
+        return session.renewed(active.expires);
+    }
+
     private static boolean revoke(Server server, Session session) {
         try {
-            server.request(Server.Route.LOGOUT, session, "{}", null, 0);
+            Session current = session.expired() ? revalidate(server, session) : session;
+            server.request(Server.Route.LOGOUT, current, "{}", null, 0);
             return true;
-        } catch (IOException unavailable) {
+        } catch (Exception unavailable) {
             return false;
         }
     }

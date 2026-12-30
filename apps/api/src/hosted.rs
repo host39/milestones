@@ -287,7 +287,10 @@ impl Server for Transport {
 
 impl Transport {
     async fn route(&self, call: Call) -> Result<Response, HttpError> {
-        let (path, query) = call.path.split_once('?').unwrap_or((&call.path, ""));
+        let path = call
+            .path
+            .split_once('?')
+            .map_or(call.path.as_str(), |(path, _)| path);
         let owner = self.principal.user_id.as_uuid();
         let vault = self.auth.vault();
         let sharing = self.auth.sharing();
@@ -315,7 +318,7 @@ impl Transport {
                         })
                     })
                     .collect();
-                Ok(list(items))
+                Ok(axum::Json(json!({"items":items})).into_response())
             }
             ("GET", "/api/auth/sharing") => {
                 let row = sharing.get(user).await?;
@@ -371,10 +374,17 @@ impl Transport {
                     .service
                     .space(owner, id, Role::Owner)
                     .await?;
-                let from = query
-                    .strip_prefix("from=")
-                    .and_then(|epoch| epoch.parse().ok());
-                let view = sharing.group(user, id.into(), from).await?;
+                let uri: Uri = call
+                    .path
+                    .parse()
+                    .map_err(|_| AuthError::validation("query", "Invalid sharing group query."))?;
+                let Query(query) = Query::<rsauth::contracts::SharingGroupQuery>::try_from_uri(
+                    &uri,
+                )
+                .map_err(|_| AuthError::validation("query", "Invalid sharing group query."))?;
+                let view = sharing
+                    .group(user, id.into(), query.from, query.past)
+                    .await?;
                 Ok(data(to_group(&view)))
             }
             ("GET", "/api/v1/sealed/spaces") | ("POST", "/api/v1/sealed/names") => {

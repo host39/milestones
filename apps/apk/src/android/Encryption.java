@@ -115,17 +115,27 @@ final class Encryption {
             if ("ENCRYPTION_STARTED_OVER".equals(failure.code)) return startedOver(session);
             if (!failure.code.matches("ENCRYPTION_LOCKED|ENCRYPTION_ROLLBACK|ONLY_MY_DEVICES|"
                     + "ENCRYPTION_UNPROVEN|SERVER_KEY_LOST|VAULT_CLOSED")) throw failure;
-            if ("ENCRYPTION_UNPROVEN".equals(failure.code)) return state("unproven");
-            JSONObject vault = vault(server, session);
+            boolean unproven = "ENCRYPTION_UNPROVEN".equals(failure.code);
+            JSONObject vault;
+            try {
+                vault = vault(server, session);
+            } catch (Server.Failure missing) {
+                if (unproven && "VAULT_MISSING".equals(missing.code)) return state("unproven");
+                throw missing;
+            }
             Set<String> ways = new HashSet<>();
             JSONArray slots = vault.getJSONArray("slots");
             for (int i = 0; i < slots.length(); i++) {
                 JSONObject slot = slots.getJSONObject(i);
                 String kind = slot.getString("kind");
-                if (!"server".equals(kind) && !slot.optBoolean("stale")) ways.add(kind);
+                if ("server".equals(kind)) {
+                    if (unproven) return state("unproven");
+                } else if (!slot.optBoolean("stale")) {
+                    ways.add(kind);
+                }
             }
             return state("locked").put("ways", new JSONArray(ways))
-                    .put("rollback", "ENCRYPTION_ROLLBACK".equals(failure.code))
+                    .put("rollback", unproven || "ENCRYPTION_ROLLBACK".equals(failure.code))
                     .put("keyLost", "SERVER_KEY_LOST".equals(failure.code))
                     .put("kid", vault.getString("kid")).put("epoch", vault.getLong("epoch"));
         }

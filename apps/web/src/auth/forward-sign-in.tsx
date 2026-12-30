@@ -1,5 +1,7 @@
 import { AuthError, claimForwardSetup, explain, forwardSignIn } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
+import { providerAccountLabel } from "@web/auth/provider-account";
+import { ProviderAccountPicker } from "@web/auth/provider-account-picker";
 import { type SubmitEvent, useState } from "react";
 
 type Props = {
@@ -12,12 +14,14 @@ export function ForwardSignIn({ needsSetup, onSignedIn }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function connect() {
+  async function connect(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
     if (busy) return;
+    const label = providerAccountLabel(event.currentTarget);
     setBusy(true);
     setError("");
     try {
-      const account = await forwardSignIn();
+      const account = await forwardSignIn(label);
       if (needsSetup) setAccount(account);
       else onSignedIn();
     } catch (caught) {
@@ -67,9 +71,14 @@ export function ForwardSignIn({ needsSetup, onSignedIn }: Props) {
           </fieldset>
         </form>
       ) : (
-        <button type="button" className="control" disabled={busy} onClick={() => void connect()}>
-          Sign In with Reverse Proxy
-        </button>
+        <form method="post" className="dialog-form" onSubmit={connect}>
+          <fieldset disabled={busy}>
+            <ProviderAccountPicker method="forward" />
+            <button type="submit" className="control">
+              Sign In with Reverse Proxy
+            </button>
+          </fieldset>
+        </form>
       )}
       {error && <p role="alert">{error}</p>}
     </section>

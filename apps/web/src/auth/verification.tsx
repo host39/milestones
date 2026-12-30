@@ -1,17 +1,25 @@
+import { type AccessTokenChoice, accessTokenChoiceSchema } from "@rsauth/contracts";
 import { AuthError, explain, verify } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import type { Challenge } from "@web/auth/password";
 import { PageTitle } from "@web/components/Layout/PageTitle";
-import { useEffect, useState } from "react";
+import { type SubmitEvent, useEffect, useState } from "react";
 
 type Props = {
   challenge: Challenge;
   administratorMfaReset: boolean;
+  accessTokenChoice: boolean;
   onSignedIn: () => void;
   cancel: (reason: string) => void;
 };
 
-export function Verification({ challenge, administratorMfaReset, onSignedIn, cancel }: Props) {
+export function Verification({
+  challenge,
+  administratorMfaReset,
+  accessTokenChoice,
+  onSignedIn,
+  cancel,
+}: Props) {
   const { step, secret } = challenge;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -24,11 +32,11 @@ export function Verification({ challenge, administratorMfaReset, onSignedIn, can
     return () => window.clearTimeout(timer);
   }, [busy, cancel, step.expiresAt]);
 
-  async function submit(code?: string) {
+  async function submit(code?: string, accessTokens?: AccessTokenChoice) {
     setBusy(true);
     setError("");
     try {
-      await verify(step, code);
+      await verify(step, code, accessTokens);
       challenge.rotate?.();
       onSignedIn();
     } catch (caught) {
@@ -37,6 +45,17 @@ export function Verification({ challenge, administratorMfaReset, onSignedIn, can
       );
       setBusy(false);
     }
+  }
+
+  const chooseTokens = step.status === "mfa_enrollment_required" && accessTokenChoice;
+
+  function submitCode(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const choice = accessTokenChoiceSchema.safeParse(fields.get("accessTokens"));
+    if (chooseTokens && !choice.success) return;
+    event.currentTarget.reset();
+    void submit(String(fields.get("code")), choice.data);
   }
 
   const title = secret ? messages.enroll : messages.verify;
@@ -54,18 +73,13 @@ export function Verification({ challenge, administratorMfaReset, onSignedIn, can
       {secret && (
         <>
           <p>{messages.enrollment}</p>
+          {!chooseTokens && (
+            <p>Enrolling an authenticator ends any existing personal access tokens.</p>
+          )}
           <code>{secret}</code>
         </>
       )}
-      <form
-        method="post"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const code = new FormData(event.currentTarget).get("code");
-          event.currentTarget.reset();
-          void submit(String(code));
-        }}
-      >
+      <form method="post" onSubmit={submitCode}>
         <fieldset disabled={busy}>
           {(totp || recovery) && (
             <>
@@ -79,6 +93,7 @@ export function Verification({ challenge, administratorMfaReset, onSignedIn, can
                   required
                 />
               </label>
+              <TokenChoice offered={chooseTokens} />
               <button type="submit" className="primary">
                 {messages.submit}
               </button>
@@ -98,5 +113,21 @@ export function Verification({ challenge, administratorMfaReset, onSignedIn, can
       </form>
       {administratorMfaReset && !secret && <p>{messages.administratorMfaReset}</p>}
     </>
+  );
+}
+
+function TokenChoice({ offered }: { offered: boolean }) {
+  if (!offered) return null;
+  return (
+    <label>
+      Personal Access Tokens
+      <select name="accessTokens" defaultValue="" required>
+        <option value="" disabled>
+          Choose what happens to existing tokens
+        </option>
+        <option value="end">End Existing Tokens</option>
+        <option value="keep">Keep Existing Tokens</option>
+      </select>
+    </label>
   );
 }

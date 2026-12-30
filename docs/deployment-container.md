@@ -160,7 +160,7 @@ curl -fsS --retry 30 --retry-delay 2 --retry-all-errors https://milestones.examp
 
 ## Startup and Migrations
 
-Run `setup` only on first installation. Subsequent starts reuse the private file and volumes. With the default `AUTO_MIGRATE=true`, the server checks the embedded RSAuth and Milestones migrations against PostgreSQL and applies pending versions before listening. Incompatible migration history stops startup.
+Run `setup` only on first installation. Subsequent starts reuse the private file and volumes. With the default `AUTO_MIGRATE=true`, the server checks the embedded RSAuth and Milestones migrations against PostgreSQL and applies pending versions before listening. Incompatible migration history stops startup. The API container has 30 seconds to finish request shutdown and drain RSAuth’s background mail.
 
 The first release starts with fresh PostgreSQL and attachment volumes. Startup applies the pinned RSAuth schema first, then the Milestones migrations. Use `setup` or provide `AUTH_ENCRYPTION_KEY` in the private environment file, then create the first administrator in the browser.
 
@@ -217,7 +217,7 @@ MILESTONES_API_PORT=13000 MILESTONES_NETWORK_SUBNET=172.31.90.0/24 MILESTONES_NE
 curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:13000/health/ready
 ```
 
-The restore starts PostgreSQL with an empty database and restores the dump and attachment volume before starting the API. Avoid `pg_restore --clean` against a live database because it drops existing objects. A database backup includes the memberships, invitations, sessions, and access tokens that existed when it was taken. The restore command ends restored sessions, access tokens, password enrollment links, and unfinished sign-ins before starting the API. Review restored memberships and invitations, and disconnect clients that should stay disconnected before putting the recovered service back online.
+The restore starts PostgreSQL with an empty database and restores the dump and attachment volume before starting the API. Avoid `pg_restore --clean` against a live database because it drops existing objects. A database backup includes the memberships, invitations, sessions, and access tokens that existed when it was taken. The restore command ends restored sessions, access tokens, password enrollment links, and unfinished sign-ins before starting the API. The restore also invalidates existing credentials for connected apps and devices. Reconnect them after signing in. Review restored memberships and invitations, and disconnect clients that should stay disconnected before putting the recovered service back online.
 
 The restore also starts new histories for RSAuth sharing and each encrypted space. This lets a returning device recognize the restore even after other devices have made changes. When restoring manually, keep the restored API stopped. Run this once against the recovery project after loading the dump to start the new histories and end all restored sessions and tokens.
 
@@ -232,7 +232,7 @@ If the source stack used the Milestones login as its PostgreSQL superuser, use t
 
 ### Upgrading from an earlier pre-release baseline
 
-The always-encrypted release starts with a fresh PostgreSQL baseline and attachment volume. On your existing installation, download planning backups for the accounts you want to move. Keep its volumes, image tag or Git revision, and installation backup together for recovery with that same version.
+The always-encrypted release and the RSAuth `12f1797` upgrade each require a fresh pre-release PostgreSQL baseline and attachment volume. On your existing installation, download planning backups for the accounts you want to move. Keep its volumes, image tag or Git revision, and installation backup together for recovery with that same version.
 
 Start the new release under a fresh Compose project name with unused volumes. Set up and sign in to each account, then import its planning backup from Settings on a device. Check the restored planning records and files, and recreate the sharing invitations they need before routing public traffic to the new stack.
 

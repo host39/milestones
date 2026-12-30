@@ -29,7 +29,7 @@ function cacheCounts(page: Page) {
       });
     }
     return Promise.all([
-      count("rsauth", "kept", "sealed"),
+      count("rsauth-kept", "kept", "sealed"),
       count("milestones-sealed", "records", "record"),
     ]);
   });
@@ -80,6 +80,11 @@ for (const restart of [false, true]) {
             methods: ["password"],
             passwordMinLength: 15,
             passwordRecovery: false,
+            emailCaptcha: false,
+            administratorPasswordEnrollment: false,
+            administratorMfaReset: false,
+            endToEndByDefault: false,
+            accessTokenChoice: false,
           },
         },
       })

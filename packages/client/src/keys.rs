@@ -63,6 +63,21 @@ pub struct Seen {
 }
 
 impl Seen {
+    pub(crate) fn reviewed_restore(&mut self, memory: Memory, keys: &Keys) {
+        if self.memory.epoch() != memory.epoch()
+            || self
+                .sharing
+                .as_ref()
+                .is_some_and(|seen| seen.kid != keys.kid().to_string())
+        {
+            // A different vault key cannot open the previously kept cache.
+            self.restored_at = Some(milestones_core::clock::identifier().to_string());
+        }
+        self.memory = memory;
+        self.sharing = None;
+        self.sealed_groups = None;
+    }
+
     /// Called only after RSAuth has accepted the current header and key.
     pub(crate) fn checked_vault(&mut self, memory: Memory, keys: &Keys) {
         // A server-open account can return to an older key without a prompt. That

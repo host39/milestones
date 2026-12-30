@@ -147,6 +147,11 @@ test("retains an install prompt supplied before the sign-in screen is ready", as
           methods: ["password"],
           passwordMinLength: 15,
           passwordRecovery: false,
+          emailCaptcha: false,
+          administratorPasswordEnrollment: false,
+          administratorMfaReset: false,
+          endToEndByDefault: false,
+          accessTokenChoice: false,
         },
       },
     })

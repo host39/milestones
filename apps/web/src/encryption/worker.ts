@@ -17,7 +17,7 @@ import {
   type Vault,
   type Way,
 } from "@milestones/wasm";
-import { type KeptKeys, keepUnlocked } from "@rsauth/vault/kept";
+import { forgetKept, type KeptKeys, keepUnlocked } from "@rsauth/vault/kept";
 import {
   forgetMemory,
   readMemory,
@@ -81,6 +81,13 @@ async function readBackup(file: File) {
   return read(file);
 }
 
+function watchKept(account: string) {
+  return keepUnlocked(vaultServer, account, () => {
+    unlocked = undefined;
+    post({ kind: "locked" });
+  }).catch(() => undefined);
+}
+
 const calls = {
   async load(module: ArrayBuffer) {
     await load(module);
@@ -100,10 +107,7 @@ const calls = {
     if (owner !== account.id || !kept) {
       kept?.close();
       owner = account.id;
-      kept = await keepUnlocked(vaultServer, account.id, () => {
-        unlocked = undefined;
-        post({ kind: "locked" });
-      }).catch(() => undefined);
+      kept = await watchKept(account.id);
     }
     const session = kept;
     const place = memoryPlace(vaultServer, name);
@@ -119,7 +123,18 @@ const calls = {
         seen,
         reviewRestore
       );
-      await session?.save(await next.keys());
+      if (reviewRestore) {
+        session?.close();
+        kept = undefined;
+        // A reviewed restore can resume a key this browser previously retired.
+        // Leave the account's independent sealed cache and history untouched.
+        const cleared = await forgetKept(vaultServer, account.id).then(
+          () => true,
+          () => false
+        );
+        if (cleared) kept = await watchKept(account.id);
+      }
+      await kept?.save(await next.keys());
       unlocked = next;
     } catch (error) {
       if (

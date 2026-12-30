@@ -254,6 +254,11 @@ export function rememberName(username: string) {
   }
 }
 
+export function rememberProviderName(method: "oidc" | "forward", label: string) {
+  const name = label.trim().toLowerCase();
+  rememberName(name ? `${method}:${name}` : method);
+}
+
 function nameOf(account: Account) {
   if (typedName) return typedName;
   try {

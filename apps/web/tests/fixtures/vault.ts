@@ -132,7 +132,7 @@ export async function encryption(page: Page, server = new VaultServer(), profile
       : route.fulfill({ status: 404, json: { error: "Not found", code: "VAULT_MISSING" } });
   });
   await page.route("**/web/api/auth/vault/retired", (route) =>
-    route.fulfill({ json: { items: server.retired, total: server.retired.length } })
+    route.fulfill({ json: { items: server.retired } })
   );
   await page.route(
     (url) => url.pathname === "/web/api/auth/sharing/groups",

@@ -78,7 +78,7 @@ impl<S: Server> Engine<S> {
         let (header, retired) = vault::read(&Api(&server)).await?;
         let memory = vault::ready(&keys, &seen.memory, header.as_ref(), &retired)?;
         seen.checked_vault(memory, &keys);
-        Self::start(server, me, keys, seen, retired, true).await
+        Self::start(server, me, keys, seen, retired, true, false).await
     }
 
     /// Connects a caller that uses the planning services directly.
@@ -92,7 +92,7 @@ impl<S: Server> Engine<S> {
         let (keys, memory, retired) =
             vault::connect(&Api(&server), me.id, keys, &seen.memory).await?;
         seen.checked_vault(memory, &keys);
-        Self::start(server, me, keys, seen, retired, true).await
+        Self::start(server, me, keys, seen, retired, true, false).await
     }
 
     /// Reopens an explicitly reviewed older private vault. This is separate from ordinary
@@ -105,14 +105,9 @@ impl<S: Server> Engine<S> {
         reviewed: &Header,
     ) -> Result<Self, Fault> {
         let (header, retired) = vault::read(&Api(&server)).await?;
-        seen.memory = vault::review_private_header(&keys, &seen.memory, reviewed, header.as_ref())?;
-        // The confirmed installation also restores its own sharing revision. Only
-        // this review may rebase it. Circle::open verifies the restored sharing
-        // state with the reviewed key and remembers its revision for later opens.
-        seen.sharing = None;
-        seen.sealed_groups = None;
-        seen.restored_at = Some(milestones_core::clock::identifier().to_string());
-        Self::start(server, me, keys, seen, retired, true)
+        let memory = vault::review_private_header(&keys, &seen.memory, reviewed, header.as_ref())?;
+        seen.reviewed_restore(memory, &keys);
+        Self::start(server, me, keys, seen, retired, true, true)
             .await
             .map(Self::with_http)
     }
@@ -129,16 +124,17 @@ impl<S: Server> Engine<S> {
             memory,
             ..Seen::default()
         };
-        Self::start(server, me, keys, seen, retired, false).await
+        Self::start(server, me, keys, seen, retired, false, false).await
     }
 
     async fn start(
         server: S,
         me: Me,
         keys: Keys,
-        seen: Seen,
+        mut seen: Seen,
         retired: Vec<RetiredKey>,
         device: bool,
+        reviewed_restore: bool,
     ) -> Result<Self, Fault> {
         let api = Api(&server);
         let mut ring = Ring::new(keys, &retired)?;
@@ -150,10 +146,21 @@ impl<S: Server> Engine<S> {
         let settled = seen
             .settled
             .filter(|kid| *kid == ring.current.kid().to_string());
-        let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref(), access).await?;
+        let mut circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref(), access).await?;
+        if reviewed_restore {
+            circle.trust.accept_restore();
+            circle.save(&api, &ring).await?;
+        }
         server.bind_cache(&identity);
         let groups = match (access, seen.sealed_groups.as_deref()) {
-            (Access::EndToEnd, Some(sealed)) => ring.checked_groups(me.id, sealed)?,
+            (Access::EndToEnd, Some(sealed)) => match ring.checked_groups(me.id, sealed) {
+                // Older RSAuth rings authenticate, but their member records lack fingerprints.
+                Err(rsauth::vault::VaultError::Seal) => {
+                    seen.sealed_groups = None;
+                    Default::default()
+                }
+                result => result?,
+            },
             (_, sealed) => ring.cached_groups(me.id, sealed),
         };
         if settled.is_some() {

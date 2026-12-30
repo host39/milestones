@@ -42,6 +42,16 @@ final class Session {
         return new Session(origin, owner, expires, token, login, device);
     }
 
+    Session renewed(long expiry) throws Server.Failure {
+        Session refreshed = new Session(origin, owner, expiry, token, login, device);
+        refreshed.check(origin, owner);
+        return refreshed;
+    }
+
+    boolean expired() {
+        return expires <= System.currentTimeMillis();
+    }
+
     // RSAuth serializes UTC timestamps. Round down to seconds on Android API 24+.
     static long expiry(String value) throws ParseException {
         if (!value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z"))
@@ -53,7 +63,7 @@ final class Session {
     }
 
     void check(String server, String user) throws Server.Failure {
-        if (!origin.equals(server) || !owner.equals(user) || expires <= System.currentTimeMillis())
+        if (!origin.equals(server) || !owner.equals(user) || expired())
             throw new Server.Failure("DENIED");
     }
 

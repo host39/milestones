@@ -48,6 +48,7 @@ async function verify() {
     page.setDefaultTimeout(15_000);
 
     await page.goto(origin.href);
+    await page.getByRole("link", { name: "Sign In with Authelia" }).click();
     const authorization = page.waitForRequest((request) => {
       const url = new URL(request.url());
       return url.origin === issuer.origin && url.searchParams.get("response_type") === "code";
@@ -62,7 +63,7 @@ async function verify() {
       authorization,
       token,
       session,
-      page.getByRole("link", { name: "Sign In with Authelia" }).click(),
+      page.getByRole("button", { name: "Continue to Provider" }).click(),
     ]);
     assert.equal(new URL(requested.url()).searchParams.get("code_challenge_method"), "S256");
     assert.equal(exchanged.status(), 200, "Authelia exchanged the authorization code");

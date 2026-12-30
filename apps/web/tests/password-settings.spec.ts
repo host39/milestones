@@ -36,6 +36,11 @@ test("requires a recent factor and changes the password without sending it from 
           registration: "off",
           passwordMinLength: minimum,
           passwordRecovery: false,
+          emailCaptcha: false,
+          administratorPasswordEnrollment: false,
+          administratorMfaReset: false,
+          endToEndByDefault: false,
+          accessTokenChoice: false,
         },
       },
     })

@@ -151,6 +151,7 @@ function PasswordSignIn({ setup, onSignedIn, alternative }: Props & { alternativ
         challenge={challenge}
         onSignedIn={onSignedIn}
         administratorMfaReset={setup.administratorMfaReset}
+        accessTokenChoice={setup.accessTokenChoice}
         cancel={(reason) => {
           setChallenge(undefined);
           setError(reason);

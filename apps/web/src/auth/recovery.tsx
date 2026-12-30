@@ -8,6 +8,8 @@ import {
   startPasswordRecovery,
 } from "@rsauth/contracts";
 import { AuthError, readSetup, recoveryPost } from "@web/auth/api";
+import { solveCaptcha } from "@web/auth/captcha";
+import { emailDevice } from "@web/auth/email-device";
 import { messages } from "@web/auth/messages";
 import { enrollRecoveryPassword } from "@web/auth/password";
 import {
@@ -28,7 +30,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-type Code = { kind: "code"; email: string; expires: number; resend: number };
+type Code = { kind: "code"; email: string; requests: string[]; expires: number; resend: number };
 type Step =
   | { kind: "email" }
   | Code
@@ -36,7 +38,7 @@ type Step =
   | { kind: "password"; token: string; access?: EnrollmentResponse }
   | { kind: "done"; access: PasswordSetResponse };
 
-type Proof = { token: string } | { email: string; code: string };
+type Proof = { token: string } | { email: string; code: string; request: string };
 
 const back = <a href="/">Back to Sign In</a>;
 
@@ -84,6 +86,7 @@ function useSetup(enabled: boolean) {
 
 function recoveryFailure(error: unknown) {
   if (error instanceof AuthError) {
+    if (error.code === "INVALID_CAPTCHA") return "Couldn’t complete the email check. Try again.";
     if (error.code === "INVALID_CODE")
       return "That code or link didn’t work. Request a new email and try again.";
     if (error.code === "VALIDATION_ERROR")
@@ -359,7 +362,21 @@ function RecoveryAttempt({
 async function boundProof(proof: Proof): Promise<Proof | undefined> {
   if ("token" in proof) return proof;
   const code = await codeForServer(location.origin, proof.code);
-  return code ? { email: proof.email, code } : undefined;
+  return code ? { ...proof, code } : undefined;
+}
+
+async function redeemCode(signal: AbortSignal, proof: Proof, requests: string[]) {
+  const post = recoveryPost(signal);
+  if ("token" in proof) return redeemPasswordRecovery(post, proof);
+  for (const request of requests) {
+    signal.throwIfAborted();
+    try {
+      return await redeemPasswordRecovery(post, { ...proof, request });
+    } catch (error) {
+      if (!(error instanceof AuthError && error.code === "INVALID_CODE")) throw error;
+    }
+  }
+  throw new AuthError(401, "The recovery code did not work.", "INVALID_CODE");
 }
 
 async function forgetRecoveredAccount(account: string) {
@@ -398,10 +415,22 @@ function RecoveryFlow({
 
   const send = (email: string) =>
     action.run(async (signal) => {
-      const { expiresInSecs } = await startPasswordRecovery(recoveryPost(signal), email);
+      const captcha = setup.emailCaptcha ? await solveCaptcha(signal) : undefined;
+      const { expiresInSecs, request } = await startPasswordRecovery(recoveryPost(signal), {
+        email,
+        captcha,
+        device: emailDevice(email),
+      });
       if (signal.aborted) return;
       const sent = Date.now();
-      setStep({ kind: "code", email, expires: sent + expiresInSecs * 1000, resend: sent + 30_000 });
+      const earlier = step.kind === "code" && step.email === email ? step.requests : [];
+      setStep({
+        kind: "code",
+        email,
+        requests: [request, ...earlier.filter((item) => item !== request)],
+        expires: sent + expiresInSecs * 1000,
+        resend: sent + 30_000,
+      });
     });
 
   const redeem = (proof: Proof) =>
@@ -411,7 +440,7 @@ function RecoveryFlow({
         action.setError("That code didn’t work. Use the code from your latest email.");
         return;
       }
-      const response = await redeemPasswordRecovery(recoveryPost(signal), input);
+      const response = await redeemCode(signal, input, step.kind === "code" ? step.requests : []);
       if (signal.aborted) return;
       clearRecoveryLanding();
       setStep({ kind: "password", token: response.enrollment, access: response });
@@ -480,7 +509,7 @@ function RecoveryFlow({
             busy={action.busy}
             error={action.error}
             resend={() => void send(step.email)}
-            redeem={(code) => void redeem({ email: step.email, code })}
+            redeem={(code) => void redeem({ email: step.email, code, request: step.requests[0] })}
             reset={reset}
           />
           {back}

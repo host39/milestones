@@ -26,6 +26,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HABITS_WEB_ORIGIN` | No | same as `HABITS_API_ORIGIN` | Exact HTTPS origin of the Habits web app for habit links |
 | `AUTO_MIGRATE` | No | `true` | Apply pending PostgreSQL migrations before listening. Set `false` to require an up-to-date database and migrate manually |
 | `AUTH_ACCESS_TOKENS` | No | `false` | Allow personal access tokens and serve [MCP](./mcp.md) at `/mcp`. With `WEB_ORIGIN`, clients can also sign in with OAuth. Each account still turns MCP on for itself |
+| `AUTH_ACCESS_TOKENS_END_ON_FACTOR_CHANGE` | No | `true` | End personal access tokens when an authenticator or security key changes. With access tokens enabled, set `false` to let each person decide during the change |
 | `AUDIT_RETENTION_DAYS` | No | `90` | Days to keep the security audit and the log of MCP changes, from 1 to 3650 |
 | `TASKIES_REFERENCE_WRITES_ENABLED` | No | `false` | With Taskies links enabled, accept exact-sequence reciprocal references, one-off completion updates, recurring summaries, title and note edits, representable date and priority changes, and imported time for selected tasks and subtasks |
 | `TASKIES_TASK_CREATES_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow creating one explicitly selected Taskies task in the caller's chosen Milestones project |
@@ -141,6 +142,7 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_MFA_REQUIRED_ROLES` | No | none | Comma-separated roles that must enroll a second factor. Confirm that those accounts can use the web flow |
 | `AUTH_MFA_ADMIN_RESET` | No | `false` | Allow an active administrator to reset another account's second factors under RSAuth's configured step-up policy |
 | `AUTH_EMAIL_LINK_URL` | With `email` | none | Trusted email-link destination required by RSAuth's email method |
+| `AUTH_EMAIL_CAPTCHA` | No | `true` | Require an ALTCHA challenge for email sign-in and password-recovery requests |
 | `AUTH_EMAIL_SECRET` | With `email` | none | At least 32 bytes of random text. Keep it in the server secret store and share it across instances |
 | `AUTH_EMAIL_SECRET_PREVIOUS` | No | none | Prior email secret during rotation |
 | `AUTH_PRODUCT_NAME` | No | none | Product name used in messages from RSAuth |
@@ -162,13 +164,15 @@ The self-host image includes RSAuth mail support. For a local server with mail, 
 
 The server refuses to start when an `AUTH_*` setting has no effect, for example one of a sign-in method that is off. The error names it. Without `password`, remove `AUTH_OPAQUE_KEY`, `AUTH_REGISTRATION` and the `AUTH_LOCKOUT_*` settings.
 
+The pinned RSAuth revision changes the pre-release database baseline. Test it with a fresh PostgreSQL database and a fresh storage root. The server verifies the installed migration checksums at startup.
+
 The pinned rsauth provider uses a 15-minute failure window. Account lockouts are shared through PostgreSQL. The two per-IP limits are kept in memory by each API instance, and its native and browser routes share those limits.
 
 `make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. Use development secrets for local work. For a deployment, set `AUTH_PUBLIC_URL` and supply the required auth secrets from your secret store.
 
 Inject deployment secrets from your secret store. Keep the OPAQUE setup and server encryption key identical across API instances and include them in your secure backups. Losing them can prevent password sign-in or make stored display names unreadable. Give the setup token only to the operator who creates the first administrator.
 
-`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
+`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/12f1797cb9300590af40ed2509aa66a38b1f2b4a/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
 
 Set `WEB_ORIGIN` to the web app's public HTTPS origin. Forward that origin to the container's HTTP port. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. It stays after the browser or desktop app closes, for at most `AUTH_SESSION_MAX_DAYS`. Signing out or an expired RSAuth session ends it sooner. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
 

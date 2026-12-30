@@ -93,7 +93,8 @@ async fn browser_with(db: DbPool, settings: AuthConfig, fakes: &Fakes) -> Router
         .cors_allowed_origins
         .push(SITE.parse().expect("CORS rule"));
     // vault_body uses the real RSAuth client, so verify its proof with the matching adapter.
-    let mut ports = fakes.ports().digest(Arc::new(ShaDigest));
+    let mut ports = fakes.ports();
+    ports.vault.digest = Arc::new(ShaDigest);
     ports.tokens = Arc::new(RandomTokens);
     let auth = RsAuth::builder()
         .ports(ports)

@@ -107,10 +107,13 @@ pub(crate) fn assemble_app(dependencies: AppDependencies) -> (Router, AppState) 
     #[cfg(feature = "docs")]
     let router = if state.config.environment.is_local() {
         let mut openapi = openapi;
-        openapi
-            .paths
-            .paths
-            .retain(|path, _| !milestones_middleware::forward_auth_path(path));
+        openapi.paths.paths.retain(|path, _| {
+            !milestones_middleware::forward_auth_path(path)
+                && !matches!(
+                    path.as_str(),
+                    "/api/auth/sharing/changes" | "/api/auth/sharing/invitations"
+                )
+        });
         router.merge(
             routes::docs::router(openapi).route_layer(from_fn(milestones_middleware::deadline)),
         )

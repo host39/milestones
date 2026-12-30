@@ -71,6 +71,7 @@ async fn browser_password_recovery_revokes_access_and_preserves_a_private_projec
     let mailer = Arc::new(FakeMailer::new());
     let email = EmailConfig::builder(format!("{SERVER}/auth/sign-in"), mail_secret.expose())
         .recovery(format!("{SERVER}/auth/recover"))
+        .captcha(false)
         .build()
         .expect("email configuration");
     let auth = RsAuth::builder()
@@ -205,7 +206,14 @@ async fn browser_password_recovery_revokes_access_and_preserves_a_private_projec
     let eligible = submit(&router, browser_post(FORGOT), json!({"email":EMAIL})).await;
     assert_eq!(unknown.status, StatusCode::ACCEPTED);
     assert_eq!(eligible.status, StatusCode::ACCEPTED);
-    assert_eq!(unknown.body["data"], eligible.body["data"]);
+    assert_eq!(
+        unknown.body["data"]["expiresInSecs"],
+        eligible.body["data"]["expiresInSecs"]
+    );
+    assert_ne!(
+        data(&unknown.body, "request"),
+        data(&eligible.body, "request")
+    );
 
     let mail = received(&mailer, true).await;
     assert!(
@@ -234,7 +242,7 @@ async fn browser_password_recovery_revokes_access_and_preserves_a_private_projec
     let replay = submit(
         &router,
         browser_post(RESET),
-        json!({"email":EMAIL,"code":replay_code}),
+        json!({"email":EMAIL,"request":data(&eligible.body, "request"),"code":replay_code}),
     )
     .await;
     assert_eq!(replay.status, StatusCode::UNAUTHORIZED);

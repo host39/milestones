@@ -49,8 +49,26 @@ pub(crate) async fn read<S: Server>(
         Err(fault) if fault.code() == "VAULT_MISSING" => None,
         Err(fault) => return Err(fault),
     };
-    let retired = api.list(format!("{VAULT}/retired")).await?;
-    Ok((header, retired))
+    let mut retired = Vec::new();
+    let mut after = None;
+    loop {
+        let path = match after {
+            Some(epoch) => format!("{VAULT}/retired?after={epoch}"),
+            None => format!("{VAULT}/retired"),
+        };
+        let page: Vec<RetiredKey> = api.list(path).await?;
+        if page.windows(2).any(|pair| pair[0].epoch >= pair[1].epoch)
+            || after.is_some_and(|epoch| page.first().is_some_and(|key| key.epoch <= epoch))
+        {
+            return Err(VaultError::Seal.into());
+        }
+        let done = page.len() < rsauth::RETIRED_KEYS_PAGE as usize;
+        after = page.last().map(|key| key.epoch);
+        retired.extend(page);
+        if done {
+            return Ok((header, retired));
+        }
+    }
 }
 
 /// Reads a complete sharing round, keeping unsuccessful individual reads queued in the key ring.
@@ -85,10 +103,7 @@ pub(crate) async fn read_group_round<S: Server>(
     let mut problems = BTreeMap::new();
     let mut answers = Vec::new();
     for (id, from) in waiting {
-        match api
-            .find::<GroupState>(format!("{GROUPS}/{id}?from={from}"))
-            .await
-        {
+        match read_group(api, &id, from).await {
             Ok(group) => answers.push((id, group)),
             Err(fault) if fault.is_temporary_read() => {
                 problems.insert(id, fault);
@@ -106,6 +121,43 @@ pub(crate) async fn read_group_round<S: Server>(
     *ring = next;
     *trust = checked_trust;
     Ok(problems)
+}
+
+async fn read_group<S: Server>(
+    api: &Api<'_, S>,
+    id: &str,
+    mut from: i64,
+) -> Result<Option<GroupState>, Fault> {
+    let mut whole: Option<GroupState> = None;
+    let mut past = None;
+    loop {
+        let mut path = format!("{GROUPS}/{id}?from={from}");
+        if let Some(past) = past {
+            path.push_str(&format!("&past={past}"));
+        }
+        let Some(page) = api.find::<GroupState>(path).await? else {
+            return Ok(None);
+        };
+        if page.id != id {
+            return Err(VaultError::Seal.into());
+        }
+        let rest = page.rest;
+        match &mut whole {
+            Some(group) => group.extend(page),
+            None => whole = Some(page),
+        }
+        let Some(rest) = rest else {
+            return Ok(whole);
+        };
+        if rest.from < from
+            || rest.past < past.unwrap_or(0)
+            || (rest.from == from && rest.past == past.unwrap_or(0))
+        {
+            return Err(VaultError::Seal.into());
+        }
+        from = rest.from;
+        past = Some(rest.past);
+    }
 }
 
 pub(crate) fn locked() -> Fault {
@@ -133,7 +185,7 @@ pub(crate) fn review_private_header(
 ) -> Result<Memory, Fault> {
     if memory.access() != Some(Access::EndToEnd)
         || reviewed.access() != Access::EndToEnd
-        || reviewed.epoch >= memory.epoch()
+        || reviewed.epoch > memory.epoch()
         || live != Some(reviewed)
     {
         return Err(VaultError::Rollback.into());

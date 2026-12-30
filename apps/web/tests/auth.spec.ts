@@ -25,6 +25,11 @@ const setup = {
   methods: ["password"],
   passwordMinLength: 15,
   passwordRecovery: false,
+  emailCaptcha: false,
+  administratorPasswordEnrollment: false,
+  administratorMfaReset: false,
+  endToEndByDefault: false,
+  accessTokenChoice: false,
 };
 
 async function fill(page: Page, value = password) {
@@ -154,14 +159,20 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
     });
   });
 
-  const start = () =>
-    Promise.all([
+  const start = async () => {
+    await page.getByRole("link", { name: "Sign In with Authelia" }).click();
+    await page
+      .getByRole("combobox", { name: "Account on This Browser", exact: true })
+      .selectOption({ label: "Add Another Account" });
+    await page.getByRole("textbox", { name: "New Account Name" }).fill("Work");
+    await Promise.all([
       page.waitForURL((url) => url.origin === origin && url.pathname === "/auth/callback", {
         waitUntil: "commit",
         timeout: 15000,
       }),
-      page.getByRole("link", { name: "Sign In with Authelia" }).click(),
+      page.getByRole("button", { name: "Continue to Provider" }).click(),
     ]);
+  };
   await page.goto("/");
   await expect(page.getByLabel("Password")).toBeVisible();
   await start();
@@ -183,6 +194,9 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
   await expect(page).toHaveURL(`${origin}/`);
   expect(tokenExchanges).toBe(1);
   expect(sessionExchanges).toBe(1);
+  expect(await page.evaluate(() => localStorage.getItem("milestones.vault.sign-in"))).toBe(
+    "oidc:work"
+  );
 });
 
 test("offers provider sign-in in the connected desktop app", async ({ page, baseURL }) => {
@@ -202,6 +216,7 @@ test("offers provider sign-in in the connected desktop app", async ({ page, base
   await page.goto(origin);
   await page.getByRole("link", { name: "Sign In with Authelia" }).click();
   await expect(page).toHaveURL(`${origin}/auth/oidc`);
+  await page.getByRole("button", { name: "Continue to Provider" }).click();
   // The preview's policy keeps the page from reaching the provider.
   await expect(page.getByRole("alert")).toContainText("Could not complete provider sign-in");
 });
@@ -404,6 +419,14 @@ for (const enrollment of [false, true]) {
       const expiresAt = new Date(Date.now() + 120000).toISOString();
       const status = enrollment ? "mfa_enrollment_required" : "mfa_required";
       const factors = enrollment ? [] : ["totp"];
+      const tokenChoices = new Map(
+        enrollment
+          ? [
+              ["999999", "end"],
+              ["123456", "keep"],
+            ]
+          : []
+      );
       let verified = false;
       let rotating = false;
       let rotated = false;
@@ -415,7 +438,7 @@ for (const enrollment of [false, true]) {
         const reply = (data: object, status = 200) => route.fulfill({ status, json: { data } });
         switch (endpoint) {
           case "setup":
-            return reply(setup);
+            return reply({ ...setup, accessTokenChoice: enrollment });
           case "me":
             return verified ? reply({ ...user, pending: true }) : route.fulfill({ status: 401 });
           case "opaque/login/start": {
@@ -445,6 +468,7 @@ for (const enrollment of [false, true]) {
           case "mfa/verify":
             expect(endpoint).toBe(enrollment ? "mfa/totp/confirm" : "mfa/verify");
             expect(body.challenge).toBe("challenge");
+            expect(body.accessTokens).toBe(tokenChoices.get(body.code));
             if (body.code !== "123456")
               return route.fulfill({
                 status: 401,
@@ -484,12 +508,21 @@ for (const enrollment of [false, true]) {
         ),
         signIn(page),
       ]);
-      if (enrollment) await expect(page.getByText("AUTHENTICATOR", { exact: true })).toBeVisible();
+      const tokens = page.getByRole("combobox", { name: "Personal Access Tokens" });
+      if (enrollment) {
+        await expect(page.getByText("AUTHENTICATOR", { exact: true })).toBeVisible();
+        await expect(tokens).toHaveAttribute("required", "");
+        await expect(tokens).toHaveValue("");
+        await tokens.selectOption("end");
+      } else {
+        await expect(tokens).toHaveCount(0);
+      }
       await page.getByLabel("Verification code").fill("999999");
       await page.getByRole("button", { name: "Verify" }).click();
       await expect(page.getByRole("alert")).toContainText("code didn’t work");
       expect(rotated).toBe(false);
       await expect(page.getByText(user.displayName)).toHaveCount(0);
+      if (enrollment) await tokens.selectOption("keep");
       await page.getByLabel("Verification code").fill("123456");
       await page.getByRole("button", { name: "Verify" }).click();
       await expect(page.getByText(/waiting for an administrator/)).toBeVisible();
@@ -603,11 +636,18 @@ test("uses a proxy session only on demand and shows pending approval", async ({ 
   await expect(page.getByRole("alert")).toHaveText(
     "Sign in through your reverse proxy and try again."
   );
+  await page
+    .getByRole("combobox", { name: "Proxy Account on This Browser" })
+    .selectOption({ label: "Add Another Account" });
+  await page.getByRole("textbox", { name: "New Account Name" }).fill("Work");
   await forward.click();
   await expect(
     page.getByText("Your account is waiting for an administrator’s approval.")
   ).toBeVisible();
   expect(attempts).toBe(2);
+  expect(await page.evaluate(() => localStorage.getItem("milestones.vault.sign-in"))).toBe(
+    "forward:work"
+  );
 });
 
 test("reviews the proxy identity before creating the first administrator", async ({ page }) => {

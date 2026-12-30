@@ -191,6 +191,19 @@ final class Server {
         return send(url(route, project, offset), route, session, body, null).body;
     }
 
+    /** Only the fixed RSAuth session list can revalidate a locally expired session. */
+    String sessionStatus(Session session) throws IOException {
+        if (!origin.equals(session.origin)) throw new Failure("DENIED");
+        HttpsURLConnection http = (HttpsURLConnection) url(Route.SESSIONS, null, 0).openConnection();
+        try {
+            configure(http, null, false);
+            http.setRequestProperty("Authorization", "Bearer " + session.token);
+            return reply(answer(http), Route.SESSIONS, session, null).body;
+        } finally {
+            http.disconnect();
+        }
+    }
+
     void endSession(Session session, String current, String target) throws IOException {
         if (session == null) throw new Failure("INVALID");
         if (id(current).equals(id(target))) throw new Failure("CURRENT_SESSION");
@@ -754,6 +767,7 @@ final class Server {
                 || route == Route.AI_CLEAR_HISTORY || route == Route.END_SESSION || route == Route.END_OTHER_SESSIONS;
         if (noContent && status == 204) return new Reply("", null, null);
         if (route == Route.SESSIONS && status == 404) throw new Failure("SESSIONS_UNAVAILABLE");
+        if (route == Route.VAULT && status == 404) throw new Failure("VAULT_MISSING");
         if (route == Route.END_SESSION && status == 404) throw new Failure("MISSING");
         if (route.planning()) checkPlain(answer);
         boolean created = creation(route);

@@ -1,4 +1,5 @@
 import {
+  type AccessTokenChoice,
   authRoutes,
   bindToServer,
   detailsResponseSchema,
@@ -17,8 +18,10 @@ import {
   webauthnVerifyRequestSchema,
 } from "@rsauth/contracts";
 import { browserFetch, serverFetch } from "@web/api/browser";
+import { keepDevice } from "@web/auth/device";
 import { messages } from "@web/auth/messages";
-import { rememberName } from "@web/encryption/client";
+import { type ProviderMethod, pinProviderAccount } from "@web/auth/provider-account";
+import { rememberProviderName } from "@web/encryption/client";
 
 // The browser transport sets the session cookie and removes the bearer from the response.
 export const sessionBody = detailsResponseSchema(
@@ -44,7 +47,7 @@ export async function request(path: string, body?: object) {
   return checked(await browserFetch(path, { body }));
 }
 
-async function checked(response: Response) {
+export async function checked(response: Response) {
   if (!response.ok) {
     const { data } = errorResponseSchema.safeParse(await response.json().catch(() => null));
     const code = data?.code;
@@ -97,10 +100,19 @@ export async function current(onDenial: () => Promise<boolean>) {
   return { kind: "guest", setup: await readSetup() } as const;
 }
 
-export async function forwardSignIn() {
+export async function completeProviderSignIn(method: ProviderMethod, label: string, owner: string) {
+  if (!pinProviderAccount(method, label, owner)) {
+    await serverFetch(authRoutes.logout, { method: "POST", owner, body: {} });
+    throw new AuthError(409, "Choose the local account name that matches your sign-in.");
+  }
+  rememberProviderName(method, label);
+}
+
+export async function forwardSignIn(accountLabel: string) {
   const response = await checked(await browserFetch(authRoutes.forwardSession, { method: "POST" }));
-  rememberName("forward");
-  return sessionBody.parse(await response.json()).data.user;
+  const { data } = sessionBody.parse(await response.json());
+  await completeProviderSignIn("forward", accountLabel, data.user.id);
+  return data.user;
 }
 
 export async function claimForwardSetup(owner: string, setupToken: string) {
@@ -142,7 +154,11 @@ async function securityKey(challenge: string) {
   return webauthnVerifyRequestSchema.parse({ challenge, credential: credential.toJSON() });
 }
 
-export async function verify(step: MfaChallengeResponse, code?: string) {
+export async function verify(
+  step: MfaChallengeResponse,
+  code?: string,
+  accessTokens?: AccessTokenChoice
+) {
   const { challenge, status } = step;
   const schema = status === "mfa_required" ? mfaVerifyRequestSchema : totpConfirmRequestSchema;
   const response =
@@ -150,8 +166,9 @@ export async function verify(step: MfaChallengeResponse, code?: string) {
       ? await request(authRoutes.webauthnFinish, await securityKey(challenge))
       : await request(
           status === "mfa_required" ? authRoutes.mfaVerify : authRoutes.totpConfirm,
-          schema.parse({ challenge, code })
+          schema.parse({ challenge, code, accessTokens })
         );
   if (response.status !== 200) throw new Error();
-  sessionBody.parse(await response.json());
+  const { data } = sessionBody.parse(await response.json());
+  keepDevice(location.origin, data.user.username, data.device);
 }

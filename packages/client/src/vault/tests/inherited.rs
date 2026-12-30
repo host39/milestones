@@ -110,6 +110,7 @@ fn parented_group(direct: bool, inherited: bool, rotated: bool) -> ParentedGroup
                 accepted: true,
                 open: true,
                 signing: owner_identity.public().signing,
+                fingerprint: owner_identity.public().fingerprint(&owner).unwrap(),
                 vouch: None,
             },
             Person {
@@ -117,10 +118,12 @@ fn parented_group(direct: bool, inherited: bool, rotated: bool) -> ParentedGroup
                 accepted: true,
                 open: false,
                 signing: circle.identity.public().signing,
+                fingerprint: circle.identity.public().fingerprint(&reader).unwrap(),
                 vouch: None,
             },
         ],
         past: Vec::new(),
+        rest: None,
     };
     let page = |keys: &Keys, groups: Vec<GroupState>| GroupPage {
         history: history.clone(),
@@ -171,6 +174,7 @@ fn parented_group(direct: bool, inherited: bool, rotated: bool) -> ParentedGroup
             accepted: true,
             open: false,
             signing: circle.identity.public().signing,
+            fingerprint: circle.identity.public().fingerprint(&reader).unwrap(),
             vouch: None,
         }]
     } else {
@@ -185,6 +189,7 @@ fn parented_group(direct: bool, inherited: bool, rotated: bool) -> ParentedGroup
         accepted: true,
         members,
         past: Vec::new(),
+        rest: None,
     };
     let mut child_keys = plan.group(&child).expect("planned child").keys().clone();
     let mut previous_child_key = None;
