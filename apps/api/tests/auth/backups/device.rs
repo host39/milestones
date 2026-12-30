@@ -56,12 +56,13 @@ async fn a_damaged_project_yields_a_merge_only_archive(pool: DbPool) -> Result<(
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
         .expect("unaffected project still opens");
-    let archive = written(&fresh).await;
+    let (archive, omissions) = fresh.back_up_with_omissions(&EVERYTHING, None).await?;
     let partial = fresh
         .preview_backup(archive.clone(), None)
         .await
         .expect("preview");
     assert_eq!(partial.projects, 1);
+    assert_eq!(omissions, partial.omissions);
     assert_eq!(
         partial.omissions,
         Some(vec![format!("1 missing (project), first ID {lost}")])
@@ -100,6 +101,78 @@ async fn a_damaged_project_yields_a_merge_only_archive(pool: DbPool) -> Result<(
 async fn written(engine: &Engine<Line>) -> Vec<u8> {
     let backup = engine.back_up(&EVERYTHING, None).await;
     backup.expect("the backup is written")
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_damaged_project_with_tasks_keeps_the_healthy_project_and_task(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    let (router, user, admin) = raw_sessions_with_storage(pool.clone(), None).await;
+    let (source, keys) = start(&line(&router, &user, false), &user).await;
+    let projects = "/api/v1/projects";
+    let lost = create(&source, projects, json!({"title":"Beds"})).await;
+    let task = ask(
+        &source,
+        "POST",
+        &format!("{projects}/{lost}/tasks"),
+        "1",
+        json!({"title":"Plant"}),
+    )
+    .await;
+    let task = data(&task, "id");
+    let kept = create(&source, projects, json!({"title":"Paths"})).await;
+    let healthy_tasks = format!("{projects}/{kept}/tasks");
+    ask(
+        &source,
+        "POST",
+        &healthy_tasks,
+        "1",
+        json!({"title":"Sweep"}),
+    )
+    .await;
+    let changed = sqlx::query(
+        "UPDATE sealed_records a SET sealed=b.sealed FROM sealed_records b
+        WHERE a.kind='project' AND b.kind='project' AND a.id=$1 AND b.id=$2",
+    )
+    .bind(Uuid::parse_str(&lost)?)
+    .bind(Uuid::parse_str(&kept)?)
+    .execute(&pool)
+    .await?;
+    assert_eq!(changed.rows_affected(), 1);
+
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None).await?;
+    let assistant = fresh
+        .back_up_for_assistant(Some(&[Uuid::parse_str(&kept)?]), true, None)
+        .await?;
+    assert!(assistant.selected);
+    assert!(!assistant.unavailable_records);
+    let limited = fresh.preview_backup(assistant.file, None).await?;
+    assert_eq!((limited.projects, limited.tasks), (1, 1));
+    assert!(limited.omissions.is_none());
+
+    let archive = written(&fresh).await;
+    let preview = fresh.preview_backup(archive.clone(), None).await?;
+    assert_eq!((preview.projects, preview.tasks), (1, 1));
+    assert_eq!(
+        preview.omissions,
+        Some(vec![
+            format!("1 missing (project), first ID {lost}"),
+            format!("1 work item with missing data, first ID {task}"),
+        ])
+    );
+    assert!(preview.replacement_token.is_none());
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    transfer(&destination, archive).await;
+    let restored = read(&destination, projects).await;
+    assert_eq!(restored["items"].as_array().expect("projects").len(), 1);
+    assert_eq!(restored["items"][0]["title"], "Paths");
+    let restored_id = restored["items"][0]["id"].as_str().expect("project ID");
+    assert_eq!(
+        titles(&destination, &format!("{projects}/{restored_id}/tasks")).await,
+        ["Sweep"]
+    );
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]
@@ -486,9 +559,8 @@ async fn check_fresh_board_backup(
     assert!(preview.replacement_token.is_none());
     let omissions = preview.omissions.expect("partial backup");
     assert_eq!(omissions.len(), 2);
-    for id in [task, board] {
-        assert!(omissions.iter().any(|entry| entry.contains(id)));
-    }
+    assert!(omissions.iter().any(|entry| entry.contains(task)));
+    assert!(omissions.contains(&format!("Missing data from 1 view, first ID {board}")));
 
     let target = register(router, "reader", None).await;
     let (destination, _) = start(&line(router, &target, false), &target).await;

@@ -149,6 +149,13 @@ impl Manifest {
                     item.count, item.first_id
                 );
             }
+            if item.kind == RecordKind::View.as_str() {
+                let views = if item.count == 1 { "view" } else { "views" };
+                return format!(
+                    "Missing data from {} {views}, first ID {}",
+                    item.count, item.first_id
+                );
+            }
             let kind = item.kind.replace('_', " ");
             format!(
                 "{} missing ({kind}), first ID {}",

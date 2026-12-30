@@ -233,10 +233,12 @@ export class Device {
     return this.#engine.removeRetainedGoalAttachment(file.id, file.revision, file.history);
   }
 
-  /** An archive, encrypted if there is a password. */
-  backUp(choice: BackupChoice, password?: string) {
-    const archive = this.#engine.backUp(JSON.stringify(choice), password);
-    return archive as Promise<Uint8Array<ArrayBuffer>>;
+  async backUp(choice: BackupChoice, password?: string) {
+    const [bytes, reported] = (await this.#engine.backUp(
+      JSON.stringify(choice),
+      password
+    )) as unknown as [Uint8Array<ArrayBuffer>, string];
+    return { bytes, omissions: JSON.parse(reported) as string[] | null };
   }
 
   async previewBackup(file: Uint8Array, password?: string): Promise<BackupPreview> {
