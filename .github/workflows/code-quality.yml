@@ -190,6 +190,8 @@ jobs:
           path: packages/wasm/pkg
 
       - name: Build web
+        env:
+          PUBLIC_ACCOUNT_SHARING: "true"
         run: pnpm --filter @milestones/web build
 
       - name: Install Chromium

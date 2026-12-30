@@ -7,6 +7,7 @@ import {
   removeMember,
   type SharedItem,
 } from "@web/api/sharing";
+import { accountSharingVisible } from "@web/config";
 import { explainKey, KeyPrompt, useKeyCheck } from "@web/encryption/people";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { MuteProject } from "@web/planning/inbox";
@@ -35,6 +36,7 @@ const roleNames = { owner: "Owner", editor: "Can Edit", viewer: "Can View" };
 /** Who is in a goal or project. Its owner invites, changes and removes people; the others can leave. */
 export function ShareAction({ disabled, ...props }: Props & { disabled: boolean }) {
   const [open, setOpen] = useState(false);
+  if (!accountSharingVisible && props.role === "owner") return null;
   const { changed } = props;
   const label = props.role === "owner" ? "Share" : "People";
   return (

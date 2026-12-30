@@ -7,6 +7,7 @@ import {
   saveNotificationSettings,
 } from "@web/api/notifications";
 import { listInvitations } from "@web/api/sharing";
+import { accountSharingVisible } from "@web/config";
 import { Invitations } from "@web/planning/invitations";
 import { Pagination, pageSize } from "@web/planning/pagination";
 import { SectionStatus, useSection } from "@web/planning/task-section";
@@ -42,7 +43,7 @@ export function useInboxCount(owner: string, refreshed: unknown) {
     const { signal } = request;
     async function read() {
       const [invitations, any] = await Promise.all([
-        listInvitations({ owner, signal }),
+        accountSharingVisible ? listInvitations({ owner, signal }) : [],
         listNotifications({ limit: 1, offset: 0 }, { owner, signal }),
       ]);
       if (!any.total) return invitations.length || undefined;
@@ -158,7 +159,9 @@ export function Inbox({
   return (
     <Modal title="Inbox" variant="small-dialog" close={close}>
       <div className="dialog-form">
-        <Invitations owner={owner} refreshed={undefined} joined={joined} expire={expire} />
+        {accountSharingVisible && (
+          <Invitations owner={owner} refreshed={undefined} joined={joined} expire={expire} />
+        )}
         {list()}
         {error && <p role="alert">{error}</p>}
         <InboxSettings owner={owner} expire={expire} />

@@ -14,6 +14,7 @@ import { browserAssistant } from "@web/assistant/api";
 import { AssistantPanel, type CreationReview, useProvider } from "@web/assistant/panel";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { accountSharingVisible } from "@web/config";
 import { EncryptionNotices } from "@web/encryption/people";
 import { readAppearance, useAppearance } from "@web/planning/appearance";
 import { usePlanningChanges } from "@web/planning/changes";
@@ -661,6 +662,7 @@ function Page({
           edit={setEditing}
           finish={(task) => void finishTask(task)}
           invitations={
+            accountSharingVisible &&
             verified && (
               <Invitations
                 owner={account.id}
