@@ -24,6 +24,9 @@ import javax.net.ssl.HttpsURLConnection;
 
 /** The native client has no operation for caller-supplied paths, headers or methods. */
 final class Server {
+    static final int MAX_PLANNING_TEXT_BYTES = 64 * 1024;
+    // Match the device task handler's JSON allowance for one description and its metadata.
+    private static final int MAX_DETAIL_JSON_BYTES = 6 * MAX_PLANNING_TEXT_BYTES + 4 * 1024;
     enum Route {
         SETUP("/auth/setup", false, false),
         START("/auth/opaque/login/start", true, false),
@@ -462,7 +465,8 @@ final class Server {
 
     private Reply patch(URL target, Route route, Session session, String revision, String patch) throws IOException {
         if (session == null || (revision == null) != (patch == null)) throw new Failure("INVALID");
-        if (patch != null && patch.getBytes(StandardCharsets.UTF_8).length > 64 * 1024)
+        int limit = session.device == null ? MAX_PLANNING_TEXT_BYTES : MAX_DETAIL_JSON_BYTES;
+        if (patch != null && patch.getBytes(StandardCharsets.UTF_8).length > limit)
             throw new Failure("INVALID");
         return send(target, route, session, patch, revision == null ? null : tag(revision));
     }
@@ -779,6 +783,7 @@ final class Server {
         try (InputStream input = answer.body()) {
             int limit = large ? 2 * 1024 * 1024 : route == Route.AI_HISTORY ? 1024 * 1024
                     : (details && !smallView) || route == Route.VAULT ? 128 * 1024 : 32768;
+            if (route == Route.TASK && session.device != null) limit = MAX_DETAIL_JSON_BYTES;
             return new Reply(read(input, limit), details ? answer.header(header) : null,
                     created ? answer.header("Location") : null);
         }

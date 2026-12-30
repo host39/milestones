@@ -1616,6 +1616,46 @@ test("Android edits all four fields and verifies an uncertain save without repla
   expect(writes).toEqual([{ ...scope, revision: task.revision, patch }]);
 });
 
+test("Android saves a heavily escaped description at the planning text limit", async ({ page }) => {
+  const text = `é${'"'.repeat(64 * 1024 - 2)}`;
+  const expected = { description: text, status: "done" };
+  let writes = 0;
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|task":
+        return details();
+      case "plugin:reader|patch": {
+        writes++;
+        const { patch, ...request } = args;
+        expect(request).toEqual({ ...scope, revision: task.revision });
+        expect(JSON.stringify(patch) === JSON.stringify(expected)).toBe(true);
+        expect(new TextEncoder().encode(JSON.stringify(patch)).byteLength).toBeGreaterThan(
+          128 * 1024
+        );
+        return { ...details(), ...expected, revision: "9007199254740994" };
+      }
+      default:
+        throw new Error(name);
+    }
+  });
+  const { dialog, save } = await openEditor(page);
+  const description = dialog.getByRole("textbox", { name: "Description" });
+  await description.fill(`${text}a`);
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("Use at most 64 KiB of UTF-8 text");
+  expect(writes).toBe(0);
+  await description.fill(text);
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
 test("Android hides an offline snapshot when a cancelled details read clears the session", async ({
   page,
 }) => {
