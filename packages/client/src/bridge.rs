@@ -276,11 +276,14 @@ impl<S: Server> Bridge<S> {
             } => {
                 let engine = self.backup_engine(owner)?;
                 let output = archive::output(file)?;
-                let archive = engine
-                    .back_up(&archive::choice(selection)?, password)
+                let (archive, omissions) = engine
+                    .back_up_with_omissions(&archive::choice(selection)?, password)
                     .await?;
                 archive::write(output, &archive)?;
-                Ok(Value::Null)
+                Ok(match omissions {
+                    Some(omissions) => json!({ "omissions": omissions }),
+                    None => json!({}),
+                })
             }
             #[cfg(target_os = "android")]
             Ask::PreviewBackup {

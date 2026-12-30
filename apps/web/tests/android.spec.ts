@@ -3480,6 +3480,24 @@ test.describe("Android backups", () => {
     ]);
   });
 
+  test("reports omissions after the Android document picker saves a partial backup", async ({
+    page,
+  }) => {
+    const omission = `1 missing (attachment), first ID ${task.id}`;
+    await open(page, "Download", (name, args) => {
+      expect(name).toBe("save");
+      expect(args).toEqual({ ...scope, selection: { includeAttachments: true } });
+      return { omissions: [omission] };
+    });
+    const dialog = page.getByRole("dialog", { name: "Download Backup" });
+    await dialog.getByRole("button", { name: "Next" }).tap();
+    await dialog.getByLabel("Encrypt Download").uncheck();
+    await dialog.getByRole("button", { name: "Download ZIP", exact: true }).tap();
+    await expect(dialog.getByText("Backup saved.")).toBeVisible();
+    const warning = dialog.getByRole("alert").filter({ hasText: "This backup is incomplete." });
+    await expect(warning.getByRole("listitem")).toHaveText(omission);
+  });
+
   for (const [reason, code, message] of [
     [
       "too many records",

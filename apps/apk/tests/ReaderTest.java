@@ -612,7 +612,7 @@ public final class ReaderTest {
                     try (OutputStream output = archive.write()) {
                         output.write(new byte[]{1, 2, 3});
                     }
-                    break;
+                    return "{\"omissions\":[\"One missing attachment\"]}";
                 case "previewBackup":
                     try (InputStream input = archive.read()) {
                         reviewed = input.readAllBytes();
@@ -657,7 +657,8 @@ public final class ReaderTest {
                 .save(directory, selection, null, copy -> copy.copy(output)));
         rejects(() -> new Backup(new Server("https://other.example.com"), unlocked, scratch)
                 .save(directory, selection, null, copy -> copy.copy(output)));
-        backup.save(directory, selection, password, copy -> copy.copy(output));
+        String saved = backup.save(directory, selection, password, copy -> copy.copy(output));
+        assert saved.equals("{\"omissions\":[\"One missing attachment\"]}");
         assert Arrays.equals(output.toByteArray(), new byte[]{1, 2, 3});
         assert selection.equals(device.selection) && password.equals(device.password);
         rejects(() -> backup.preview(directory, new ByteArrayInputStream(new byte[0]), null, receipt));

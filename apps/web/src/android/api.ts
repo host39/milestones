@@ -1050,7 +1050,7 @@ export async function saveBackup(
   selection: ExportRequest,
   password?: string
 ) {
-  z.strictObject({}).parse(
+  return z.strictObject({ omissions: backupPreviewSchema.shape.omissions }).parse(
     await invoke("plugin:reader|backup_save", {
       origin,
       owner,
