@@ -10,10 +10,23 @@ import {
 import { AuthError, readSetup, recoveryPost } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { enrollRecoveryPassword } from "@web/auth/password";
-import { clearRecoveryLanding, recoveryLanding } from "@web/auth/recovery-paths";
+import {
+  clearRecoveryLanding,
+  recoveryLanding,
+  recoveryLandingRevision,
+  subscribeRecoveryLanding,
+} from "@web/auth/recovery-paths";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { endSession, verifiedSessionOwner } from "@web/encryption/storage";
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 type Code = { kind: "code"; email: string; expires: number; resend: number };
 type Step =
@@ -63,9 +76,9 @@ function useSetup(enabled: boolean) {
     );
   }, [enabled]);
   useEffect(() => {
-    retry();
+    if (!setup) retry();
     return () => pending.current?.abort();
-  }, [retry]);
+  }, [retry, setup]);
   return { setup, failed, retry };
 }
 
@@ -87,7 +100,14 @@ function useRecoveryAction() {
   const [retryAt, setRetryAt] = useState(0);
   const [status, setStatus] = useState<number>();
   const [error, setError] = useState("");
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    const abort = () => request.current?.abort();
+    const unsubscribe = subscribeRecoveryLanding(abort);
+    return () => {
+      unsubscribe();
+      abort();
+    };
+  }, []);
   useEffect(() => {
     if (!retryAt) return;
     const timeout = window.setTimeout(
@@ -293,7 +313,7 @@ function initialStep(administrator: boolean): Step {
 }
 
 export default function RecoveryPage({ administrator }: { administrator: boolean }) {
-  const [step, setStep] = useState(() => initialStep(administrator));
+  const revision = useSyncExternalStore(subscribeRecoveryLanding, recoveryLandingRevision);
   const incoming = recoveryLanding();
   const invalid = !!incoming && "invalid" in incoming;
   const { setup, failed, retry } = useSetup(!invalid);
@@ -322,6 +342,17 @@ export default function RecoveryPage({ administrator }: { administrator: boolean
       </Card>
     );
   }
+  return <RecoveryAttempt key={revision} administrator={administrator} setup={setup} />;
+}
+
+function RecoveryAttempt({
+  administrator,
+  setup,
+}: {
+  administrator: boolean;
+  setup: SetupStatusResponse;
+}) {
+  const [step, setStep] = useState(() => initialStep(administrator));
   return <RecoveryFlow administrator={administrator} setup={setup} step={step} setStep={setStep} />;
 }
 

@@ -80,6 +80,20 @@ async function openRecoveryLink(page: Page, link: string) {
   expect(page.url() === `${origin}${recoveryPath}`).toBe(true);
 }
 
+async function typeRecoveryLink(page: Page, link: string) {
+  let authRequests = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/web/api/auth/")) authRequests++;
+  });
+  const chromium = await page.context().newCDPSession(page);
+  const navigation = await chromium.send("Page.navigate", { url: link, transitionType: "typed" });
+  expect(navigation.loaderId).toBeUndefined();
+  await expect(page.getByRole("heading", { name: "Continue Password Recovery" })).toBeVisible();
+  expect(page.url() === `${origin}${recoveryPath}`).toBe(true);
+  expect(authRequests).toBe(0);
+  await chromium.detach();
+}
+
 async function interruptRecoveryLink(page: Page, previousSession: Page, link: string) {
   let resetRequests = 0;
   page.on("request", (request) => {
@@ -207,6 +221,7 @@ test("recovers by mailed code and clean link, revokes old sessions and reopens e
     await requestRecovery(requester);
     const { link } = await nextMail(seen);
     if (!link) throw new Error("Missing recovery link in fixture mail");
+    await typeRecoveryLink(requester, link);
     await requester.close();
 
     const interrupted = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
