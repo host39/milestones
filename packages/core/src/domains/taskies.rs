@@ -22,6 +22,8 @@ pub use time::{TimeEntry, TimeImport};
 pub struct TaskiesFeed {
     pub spaces: std::collections::BTreeMap<Uuid, (Uuid, i64)>,
     pub records: Vec<(String, Uuid, i64)>,
+    /// Only for a selected linked edit, after the write transaction committed.
+    pub committed: Option<(Uuid, i64)>,
 }
 
 pub const MAX_PULL: u32 = 100;

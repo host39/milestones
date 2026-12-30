@@ -31,6 +31,12 @@ For list filters, spaces join clauses with AND, commas join values within a fiel
 
 Send the item's strong quoted `ETag` as `If-Match` for updates and deletions, including assignment removal and attachment rename or deletion. Creating a task requires its project's current `ETag`. Creating a subtask requires its parent task's current `ETag`. Missing, malformed and stale preconditions return `428`, `400` and `412` respectively. Read the parent again after changing its child membership or progress to get its current revision.
 
+## Taskies linked edits
+
+For a selected task’s accepted title, notes, completion, schedule or priority edit, `POST /api/v1/sync` returns the committed task in `accepted[].committed`. Its `kind`, `id` and `seq` match the acknowledgement. Its `data` and `updatedAt` have the same shape as a selected task read. Use this snapshot and sequence as the next edit’s base. The task stays out of the paged `pull` array.
+
+If a response is lost or the snapshot is absent, read the selected task by `taskId` before making another edit. Rejected edits have no committed task.
+
 ## Sharing
 
 An owner shares a goal or a project with other accounts on the same server. Sharing a goal covers every project in it, also the projects added later. Tasks and subtasks follow their project and are never shared one by one.

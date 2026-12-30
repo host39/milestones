@@ -183,6 +183,7 @@ fn delta(current: &AppLinks, desired: AppLinks) -> Option<LinkChange> {
 pub struct Accepted {
     pub id: Uuid,
     pub sequence: i64,
+    pub committed: Option<Box<PullRecord>>,
 }
 
 #[derive(Debug)]

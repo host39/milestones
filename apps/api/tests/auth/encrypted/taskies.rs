@@ -82,9 +82,46 @@ async fn taskies_edits_use_the_owner_vault_and_exact_sequences(pool: DbPool) {
     let updated = accepted(&router, &session, &edit).await;
     let seq = &updated["accepted"][0]["seq"];
     assert_ne!(seq, &row["seq"]);
+    assert_eq!(updated["pull"], json!([]));
+    let first = &updated["accepted"][0]["committed"];
+    assert_eq!(first["kind"], "tasks");
+    assert_eq!(first["id"], task);
+    assert_eq!(&first["seq"], seq);
+    assert_eq!(first["updatedAt"], first["data"]["updatedAt"]);
+    assert_eq!(first["data"]["title"], "Study at the library");
+    assert_eq!(first["data"]["links"], row["data"]["links"]);
     let conflict = sync(&router, &session, &edit).await;
+    assert_eq!(conflict.body["accepted"], json!([]));
     assert_eq!(conflict.body["rejected"][0]["reason"], "conflict");
     assert_eq!(&conflict.body["rejected"][0]["current"]["seq"], seq);
+
+    // Use only the acknowledgement as the next base, without a selected-task read.
+    let mut notes = first["data"].clone();
+    notes["notes"] = json!("Reserve a room");
+    let second = json!({"taskId":task,"cursor":seq,"push":[{
+        "kind":"tasks","id":task,"data":notes,"base":seq,"updatedAt":first["updatedAt"],
+        "notesFor":{"server":SERVER,"id":REMOTE}
+    }]});
+    let mut unrelated = second.clone();
+    unrelated["push"][0]["notesFor"]["id"] = json!("another");
+    let rejected = sync(&router, &session, &unrelated).await;
+    assert_eq!(rejected.body["accepted"], json!([]));
+    assert_eq!(rejected.body["rejected"][0]["reason"], "invalid");
+    let saved = accepted(&router, &session, &second).await;
+    assert_eq!(saved["pull"], json!([]));
+    let committed = &saved["accepted"][0]["committed"];
+    assert_eq!(committed["seq"], saved["accepted"][0]["seq"]);
+    assert_ne!(committed["seq"], *seq);
+    notes["updatedAt"] = committed["updatedAt"].clone();
+    assert_eq!(committed["data"], notes);
+
+    // If the second response was lost, replay cannot edit the task again.
+    let replay = sync(&router, &session, &second).await;
+    assert_eq!(replay.body["accepted"], json!([]));
+    assert_eq!(replay.body["rejected"][0]["reason"], "conflict");
+    let recovered = accepted(&router, &session, &pull).await;
+    assert_eq!(&recovered["pull"][0], committed);
+    let seq = &recovered["pull"][0]["seq"];
     device.sync().await.expect("read the hosted edit");
     let path = format!("/api/v1/projects/{project}/tasks/{task}");
     let opened = ask(&device, "GET", &path, "", Value::Null).await;
@@ -98,6 +135,7 @@ async fn taskies_edits_use_the_owner_vault_and_exact_sequences(pool: DbPool) {
         "deletionFor":{"server":SERVER,"id":REMOTE}
     }]});
     let deleted = accepted(&router, &session, &delete).await;
+    assert!(deleted["accepted"][0].get("committed").is_none());
     let proof = json!({"pairedDeletionState":{"taskId":task,"server":SERVER,"id":REMOTE}});
     let gone = accepted(&router, &session, &proof).await;
     assert_eq!(gone["pull"][0]["seq"], deleted["accepted"][0]["seq"]);

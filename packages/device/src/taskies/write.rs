@@ -23,6 +23,20 @@ pub enum TaskiesChange {
     Push(Vec<ReferencePush>, Option<Uuid>),
 }
 
+impl TaskiesChange {
+    /// A mapped field edit is scoped to exactly one selected, linked task.
+    pub fn selected_edit(&self) -> Option<Uuid> {
+        let Self::Push(changes, Some(id)) = self else {
+            return None;
+        };
+        let [change] = changes.as_slice() else {
+            return None;
+        };
+        (task_id(change) == Some(*id) && scoped(change) && change.deletion_for.is_none())
+            .then_some(*id)
+    }
+}
+
 fn now() -> Timestamp {
     let now = milestones_core::clock::now();
     Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now)

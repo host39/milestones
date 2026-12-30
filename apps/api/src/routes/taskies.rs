@@ -11,6 +11,7 @@ use milestones_core::domains::taskies::{
     ReferencePush, Rejected, SyncPage, cursor,
 };
 use milestones_core::{AppLink, DomainError, LinkApp};
+use milestones_database::repositories::with_taskies_edit;
 use milestones_device::{TaskiesChange, TaskiesScope};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::{Deserialize, Serialize};
@@ -329,6 +330,9 @@ struct WireAccepted {
     kind: &'static str,
     id: Uuid,
     seq: i64,
+    /// A selected linked task after the accepted edit, separate from the pull page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    committed: Option<WireRecord>,
 }
 
 impl WireAccepted {
@@ -337,6 +341,7 @@ impl WireAccepted {
             kind,
             id: value.id,
             seq: value.sequence,
+            committed: value.committed.map(|record| (*record).into()),
         }
     }
 }
@@ -544,19 +549,27 @@ async fn pull(
     };
     hosted
         .run(state, owner, reason, permission, async move |engine| {
-            let outcome = match action {
-                Operation::Read(scope, deletion) => engine.taskies_read(scope, deletion.as_ref()),
+            let (outcome, committed) = match action {
+                Operation::Read(scope, deletion) => {
+                    (engine.taskies_read(scope, deletion.as_ref()), None)
+                }
                 Operation::Write(change) => {
                     let before = encryption.taskies_positions(owner).await?;
-                    match engine.taskies_write(after, &before, &change).await {
-                        Ok(outcome) => outcome,
+                    let write = engine.taskies_write(after, &before, &change);
+                    let (result, committed) = match change.selected_edit() {
+                        Some(id) => with_taskies_edit(owner, id, &before, write).await,
+                        None => (write.await, None),
+                    };
+                    match result {
+                        Ok(outcome) => (outcome, committed),
                         Err(milestones_client::Fault::Domain(error)) => return Err(error.into()),
                         Err(fault) => return Err(hosted_fault(fault).await),
                     }
                 }
             };
             let kind = outcome.accepted_kind();
-            let feed = encryption.taskies_positions(owner).await?;
+            let mut feed = encryption.taskies_positions(owner).await?;
+            feed.committed = committed;
             let sync = engine.taskies_response(after, &feed, outcome).await?;
             Ok(Json(SyncResponse::sync(kind, sync)))
         })
