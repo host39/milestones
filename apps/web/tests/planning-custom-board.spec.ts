@@ -3,6 +3,7 @@ import type {
   IterationDto,
   MoveBoardTaskRequest,
   PatchViewRequest,
+  WipStatusDto,
 } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
 import {
@@ -37,6 +38,55 @@ const nextRevision = (revision: string) => String(BigInt(revision) + 1n);
 function lane(page: Page, name: string) {
   return page.getByRole("region", { name, exact: true });
 }
+
+test("removes a reviewed unavailable option limit and keeps the remaining limits", async ({
+  page,
+}) => {
+  const { server, state } = await setupColumns(page);
+  const path = `${boardPath}/wip-limits`;
+  const entries = [
+    { lane: { kind: "singleSelect", id: holding }, maxItems: 3, count: 0, warning: false },
+    { lane: { kind: "singleSelect", id: past }, maxItems: 1, count: 0, warning: false },
+    { lane: { kind: "singleSelect", id: review }, maxItems: 2, count: 2, warning: false },
+  ] satisfies WipStatusDto[];
+  let limits = entries;
+  const writes: [string, string][] = [];
+  await page.route(path, (route) =>
+    route.fulfill({
+      headers: { ETag: `"${server.revision}"` },
+      json: { items: limits, total: limits.length },
+    })
+  );
+  await page.route(`${path}/options/${holding}`, (route) => {
+    const request = route.request();
+    const headers = request.headers();
+    expect(request.method()).toBe("DELETE");
+    expect(request.postData()).toBeNull();
+    writes.push([headers["if-match"], headers["x-field-revision"]]);
+    if (writes.length === 1) state.fieldRevision = nextRevision(state.fieldRevision);
+    if (headers["x-field-revision"] !== state.fieldRevision) return route.fulfill({ status: 412 });
+    limits = entries.slice(1);
+    server.revision = nextRevision(server.revision);
+    return route.fulfill({ status: 204 });
+  });
+
+  await page.goto(url);
+  const unavailable = page.getByRole("region", { name: "Unavailable Column Limits" });
+  const removed = unavailable.getByRole("listitem").filter({ hasText: holding });
+  await expect(lane(page, "Review").getByRole("heading")).toHaveText("Review 2 / 2");
+  await removed.getByRole("button", { name: "Remove Limit" }).click();
+  await expect(unavailable.getByRole("alert")).toContainText("The Board changed.");
+  await expect(removed).toBeVisible();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await removed.getByRole("button", { name: "Remove Limit" }).click();
+  await expect(removed).toHaveCount(0);
+  await expect(unavailable.getByRole("listitem").filter({ hasText: past })).toBeVisible();
+  await expect(lane(page, "Review").getByRole("heading")).toHaveText("Review 2 / 2");
+  expect(writes).toEqual([
+    [`"${initialRevision}"`, fieldRevision],
+    [`"${initialRevision}"`, nextRevision(fieldRevision)],
+  ]);
+});
 
 function moveRows(rows: BoardTaskDto[], input: MoveBoardTaskRequest) {
   const moved = rows.find((item) => item.task.id === task.id);

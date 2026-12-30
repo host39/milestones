@@ -305,6 +305,23 @@ impl<S: Send + Sync> FromRequestParts<S> for ViewIds {
     }
 }
 
+pub struct ViewOptionIds {
+    pub view: ViewIds,
+    pub option_id: Uuid,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ViewOptionIds {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        Ok(Self {
+            view: ViewIds::parse(&params)?,
+            option_id: strict_id(&params, "optionId")?,
+        })
+    }
+}
+
 pub struct ViewMovePath {
     pub ids: ViewIds,
     pub earlier: bool,

@@ -6,7 +6,14 @@ import {
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import { ConnectionStatus, type PlanningAvailability } from "@web/planning/connection";
-import { sameWipConfig, type usePlanning, type WipData, wipLaneKey } from "@web/planning/data";
+import {
+  type BoardColumns,
+  missingWipLimits,
+  sameWipConfig,
+  type usePlanning,
+  type WipData,
+  wipLaneKey,
+} from "@web/planning/data";
 import type { BoardLaneLimit } from "@web/workspace/board";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, type ReactNode, useState } from "react";
@@ -15,6 +22,7 @@ export type LaneLimit = (lane: WipLaneDto, name: string) => BoardLaneLimit | und
 
 type Props = {
   view: ViewDto;
+  board?: BoardColumns;
   wip?: WipData;
   disabled: boolean;
   availability?: PlanningAvailability;
@@ -47,6 +55,7 @@ function limitValue(snapshot: Draft["snapshot"], lane: WipLaneDto) {
 
 export function BoardLimits({
   view,
+  board,
   wip,
   disabled,
   availability,
@@ -59,7 +68,10 @@ export function BoardLimits({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [review, setReview] = useState(false);
-  const changed = draft && !sameWipConfig(draft.view, draft.snapshot, view, wip);
+  const [repairFailure, setRepairFailure] = useState("");
+  const missing = missingWipLimits(board, wip);
+  const changed =
+    draft && (missing.length > 0 || !sameWipConfig(draft.view, draft.snapshot, view, wip));
   const message = failure || (changed ? stale : "");
   const atCapacity = draft?.snapshot.size === 100 && !draft.snapshot.has(wipLaneKey(draft.lane));
 
@@ -67,15 +79,28 @@ export function BoardLimits({
     if (!wip || wip === "unavailable") return;
     return {
       status: wip.get(wipLaneKey(lane)),
-      edit: archived
-        ? undefined
-        : () => {
-            if (disabled) return;
-            setFailure("");
-            setReview(false);
-            setDraft({ lane, name, view, snapshot: wip, maximum: limitValue(wip, lane) });
-          },
+      edit:
+        archived || missing.length
+          ? undefined
+          : () => {
+              if (disabled) return;
+              setFailure("");
+              setReview(false);
+              setDraft({ lane, name, view, snapshot: wip, maximum: limitValue(wip, lane) });
+            },
     };
+  }
+
+  async function remove(optionId: string) {
+    if (!board || !wip || wip === "unavailable" || busy || disabled || archived) return;
+    setBusy(true);
+    setRepairFailure("");
+    try {
+      const failed = await saveLimits(view, wip, { optionId, fieldRevision: board.fieldRevision });
+      if (failed) setRepairFailure(saveFailure(failed.error));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -138,6 +163,29 @@ export function BoardLimits({
         <p className="empty" role="status">
           Couldn’t load column limits.
         </p>
+      )}
+      {missing.length > 0 && (
+        <section aria-label="Unavailable Column Limits">
+          <p>These limits belong to options that are no longer available.</p>
+          <ul>
+            {missing.map(({ id, maxItems }) => (
+              <li key={id}>
+                Option <bdi>{id}</bdi> · Limit {maxItems}
+                {!archived && (
+                  <button
+                    type="button"
+                    className="control"
+                    disabled={busy || disabled || Boolean(availability)}
+                    onClick={() => remove(id)}
+                  >
+                    Remove Limit
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {repairFailure && <p role="alert">{repairFailure}</p>}
+        </section>
       )}
       {children(limit)}
       {draft && (

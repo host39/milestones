@@ -6,6 +6,12 @@ use crate::{DomainError, DomainResult, TaskStatus};
 pub const MAX_WIP_COLUMNS: usize = 100;
 pub const MAX_WIP_ITEMS: u32 = 100_000;
 
+#[derive(Clone, Copy, Debug)]
+pub struct MissingWipLimit {
+    pub option_id: Uuid,
+    pub field_revision: i64,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum WipLane {
     Status(TaskStatus),

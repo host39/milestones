@@ -35,6 +35,7 @@ import {
   listViews,
   listViewTasks,
   listWipLimits,
+  type MissingWipLimit,
   moveViewColumn,
   moveViewTask,
   OwnerMismatch,
@@ -42,6 +43,7 @@ import {
   patchTask,
   patchTasks,
   patchView,
+  removeUnavailableWipLimit,
   replaceWipLimits,
   setRoadmapTaskDates,
   type TaskSelection,
@@ -100,6 +102,21 @@ export function wipLaneKey(lane: WipLaneDto) {
     default:
       return lane.id;
   }
+}
+
+export function missingWipLimits(board: BoardData | undefined, limits: WipData | undefined) {
+  if (
+    !board ||
+    board === "unsupported" ||
+    board.type !== "singleSelect" ||
+    !limits ||
+    limits === "unavailable"
+  )
+    return [];
+  const available = new Set(board.columns.map(({ id }) => id));
+  return [...limits.values()].flatMap(({ lane, maxItems }) =>
+    lane.kind === "singleSelect" && !available.has(lane.id) ? [{ id: lane.id, maxItems }] : []
+  );
 }
 
 // Offset pagination can skip or repeat rows if another client changes the list.
@@ -517,7 +534,8 @@ async function readWip(
       const { lane } = item;
       const key = wipLaneKey(lane);
       const valid = board
-        ? lane.kind === "unassigned" || (lane.kind === board.type && columns.has(lane.id))
+        ? lane.kind === "unassigned" ||
+          (lane.kind === board.type && (board.type === "singleSelect" || columns.has(lane.id)))
         : lane.kind === "status";
       if (!valid || limits.has(key)) throw new PlanningDataError();
       limits.set(key, item);
@@ -860,7 +878,7 @@ export function usePlanning(
   function saveLimits(
     view: ViewDto,
     snapshot: ReadonlyMap<string, WipStatusDto>,
-    input: ReplaceWipLimitsRequest
+    input: ReplaceWipLimitsRequest | MissingWipLimit
   ) {
     if (
       !canSaveChanges() ||
@@ -871,6 +889,19 @@ export function usePlanning(
       !sameWipConfig(view, snapshot, data.view, data.wip)
     )
       return { error: new PlanningDataError() };
+    const missing = missingWipLimits(data.board, snapshot);
+    if ("optionId" in input) {
+      if (
+        !data.board ||
+        data.board === "unsupported" ||
+        data.board.fieldId !== view.boardColumnFieldId ||
+        data.board.fieldRevision !== input.fieldRevision ||
+        !missing.some(({ id }) => id === input.optionId)
+      )
+        return { error: new PlanningDataError() };
+      return saveChange((signal) => removeUnavailableWipLimit(view, input, signal));
+    }
+    if (missing.length) return { error: new PlanningDataError() };
     return saveChange((signal) => replaceWipLimits(view, input, signal));
   }
 

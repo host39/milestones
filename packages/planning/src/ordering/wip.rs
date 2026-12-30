@@ -6,7 +6,9 @@ use jiff::tz::Offset;
 use milestones_contracts::{
     ErrorResponse, ListResponse, ReplaceWipLimitsRequest, TaskStatusDto, WipLaneDto, WipStatusDto,
 };
-use milestones_core::{DomainError, DomainResult, TaskStatus, ViewFilter, WipLane, WipLimit};
+use milestones_core::{
+    DomainError, DomainResult, MissingWipLimit, TaskStatus, ViewFilter, WipLane, WipLimit,
+};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -14,11 +16,13 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::Planning;
 use crate::access::CanView;
-use crate::input::{IfMatch, ViewIds, record_id};
+use crate::input::{FieldRevision, IfMatch, ViewIds, ViewOptionIds, record_id};
 use crate::tasks;
 
 pub(super) fn router() -> OpenApiRouter<Planning> {
-    OpenApiRouter::new().routes(routes!(get, replace))
+    OpenApiRouter::new()
+        .routes(routes!(get, replace))
+        .routes(routes!(remove_missing))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -145,6 +149,51 @@ async fn replace(
             ids.project_id,
             condition.edit(caller.user_id, ids.view_id),
             limits,
+        )
+        .await?;
+    Ok((StatusCode::NO_CONTENT, [(ETAG, format!("\"{revision}\""))]))
+}
+
+/// Remove a limit whose single-select option is no longer available on the current Board.
+#[utoipa::path(
+    delete, path = "/api/v1/projects/{projectId}/views/{viewId}/wip-limits/options/{optionId}", tag = "views",
+    operation_id = "removeUnavailableBoardWipLimit",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("viewId" = String, Path, format = "uuid"),
+        ("optionId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current view ETag"),
+        ("X-Field-Revision" = String, Header, description = "Current column field revision"),
+    ),
+    responses(
+        (status = 204, description = "Unavailable limit removed", headers(("ETag" = String))),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account cannot edit the view", body = ErrorResponse),
+        (status = 404, description = "View, field or limit not found", body = ErrorResponse),
+        (status = 412, description = "Stale view or field revision", body = ErrorResponse),
+        (status = 422, description = "The Board or column does not allow this repair", body = ErrorResponse),
+        (status = 428, description = "If-Match and X-Field-Revision required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn remove_missing(
+    State(state): State<Planning>,
+    caller: Caller,
+    ids: ViewOptionIds,
+    condition: IfMatch,
+    FieldRevision(field_revision): FieldRevision,
+) -> Result<impl IntoResponse, HttpError> {
+    let revision = state
+        .views
+        .remove_missing_wip(
+            ids.view.project_id,
+            condition.edit(caller.user_id, ids.view.view_id),
+            MissingWipLimit {
+                option_id: ids.option_id,
+                field_revision,
+            },
         )
         .await?;
     Ok((StatusCode::NO_CONTENT, [(ETAG, format!("\"{revision}\""))]))

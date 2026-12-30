@@ -685,6 +685,7 @@ function BoardLayout({
       <BoardLimits
         key={filter}
         view={view}
+        board={custom}
         wip={wip}
         saveLimits={saveLimits}
         archived={!configurable}

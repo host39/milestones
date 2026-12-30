@@ -3,8 +3,9 @@ use uuid::Uuid;
 
 use crate::{
     AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainResult, Edit, IterationProgress,
-    NewView, PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, RoadmapTask, TaskMove,
-    ViewAggregates, ViewChange, ViewFilter, ViewValues, WipLimit, WorkHeader,
+    MissingWipLimit, NewView, PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit,
+    RoadmapTask, TaskMove, ViewAggregates, ViewChange, ViewFilter, ViewValues, WipLimit,
+    WorkHeader,
 };
 
 #[async_trait]
@@ -93,6 +94,13 @@ pub trait ViewRepository: Send + Sync {
         project: Uuid,
         edit: Edit,
         limits: Vec<WipLimit>,
+    ) -> DomainResult<i64>;
+
+    async fn remove_missing_wip(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        missing: MissingWipLimit,
     ) -> DomainResult<i64>;
 
     async fn list(

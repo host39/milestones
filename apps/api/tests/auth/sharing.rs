@@ -528,6 +528,7 @@ async fn every_route_of_a_project_checks_the_role(pool: DbPool) {
         ("subtaskId", &subtask_id),
         ("viewId", view_id),
         ("fieldId", &field_id),
+        ("optionId", MISSING),
         ("accountId", account(&other)),
         ("iterationId", MISSING),
         ("assignmentId", MISSING),
