@@ -67,6 +67,7 @@ type Command =
   | "end_sessions"
   | "password_policy"
   | "password_recovery"
+  | "open_account_management"
   | "password_start"
   | "password_finish"
   | "goals"
@@ -151,6 +152,7 @@ const account = z.strictObject({
   owner: userResponseSchema.shape.id,
   displayName: userResponseSchema.shape.displayName,
   username: userResponseSchema.shape.username,
+  administrator: z.boolean(),
   expires: z.int().positive(),
   encryption: z.discriminatedUnion("state", [
     z.strictObject({
@@ -326,6 +328,10 @@ export function passwordTransport({
 
 export async function openPasswordRecovery(origin: string) {
   await invoke("plugin:reader|password_recovery", { origin });
+}
+
+export async function openAccountManagement({ origin, owner }: Account) {
+  await invoke("plugin:reader|open_account_management", { origin, owner });
 }
 
 export async function signInOidc(origin: string) {

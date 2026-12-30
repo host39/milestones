@@ -21,6 +21,8 @@ make apk
 
 The debug APK for arm64 devices is under `apps/apk/gen/android/app/build/outputs/apk/`. [Native CI](https://github.com/host39/milestones/actions/workflows/native.yml) also uploads it as the `android` artifact when Android build inputs change.
 
+Administrators can choose **Settings → Manage Accounts in Browser**. Android opens the selected server in the system browser. Sign in there and open **Settings → Manage Accounts**. The browser uses its own session and prompts for your second factor when the server requires it.
+
 ## Verify on a Physical Android Phone
 
 This checklist is for a manual run. The Android workflow builds the debug APK. Physical phone verification is still pending.
@@ -32,3 +34,4 @@ This checklist is for a manual run. The Android workflow builds the debug APK. P
 5. In the browser’s **Settings → Encryption**, use **Add Password** if the private vault has no password unlock method. Change the password on the phone via **Settings → Change Password**. Check **Active Sessions** and confirm the previous browser session has ended. Sign in afresh in the browser with the new password and confirm it opens the same data. Change the password in the browser and repeat the check on the phone. Confirm the previous password can no longer sign in.
 6. On the phone, choose **Allow the Server**, then confirm **Allow the Server to Open My Data**. Sign in afresh on both devices and confirm the goal, project, and task open without a separate vault prompt. See [Encryption](../../docs/encryption.md) for both access settings.
 7. Attach a small test file, then use **Settings → Download Backup** to save a password-protected archive through Android’s file picker. In a separate disposable account, open **Settings → Import Backup**, select **Encrypted Backup (.zip.age)**, enter the backup password, and choose the file. Check the preview and complete the import. Open the imported goal, project, and task and compare the attachment with the original.
+8. Sign in on the phone as the administrator and choose **Settings → Manage Accounts in Browser**. Check that the selected HTTPS server opens in the system browser and uses its own sign-in. In web Settings, approve a disposable account, disable it, and re-enable it. Check that the phone does not show the button when signed in as a regular account.

@@ -7,6 +7,7 @@ import {
   code,
   endSessions,
   needsSession,
+  openAccountManagement,
   passwordTransport,
   recoveryKey,
   repairServerKey,
@@ -363,11 +364,45 @@ function AccountSettings({
       backup={openAccount ? backup : undefined}
       password={openAccount ? () => open({ kind: "password", draft }) : undefined}
       sessions={() => open({ kind: "sessions", draft })}
+      expire={expire}
       stay={stay}
       preview={(draft) => open({ kind: "settings", draft })}
       close={close}
       save={save}
     />
+  );
+}
+
+function ManageAccounts({ account, expire }: { account: Account; expire: () => void }) {
+  const [error, setError] = useState<string>();
+  const [opening, setOpening] = useState(false);
+
+  async function open() {
+    setOpening(true);
+    setError(undefined);
+    try {
+      await openAccountManagement(account);
+    } catch (failure) {
+      if (needsSession(failure)) expire();
+      else
+        setError(
+          code(failure) === "FORBIDDEN"
+            ? "You don’t have permission to manage accounts."
+            : "Couldn’t open the browser. Try again."
+        );
+    } finally {
+      setOpening(false);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="control" disabled={opening} onClick={() => void open()}>
+        Manage Accounts in Browser
+      </button>
+      <p>Sign in on the web and open Settings → Manage Accounts.</p>
+      {error && <p role="alert">{error}</p>}
+    </>
   );
 }
 
@@ -378,6 +413,7 @@ function Settings({
   password,
   online,
   sessions,
+  expire,
   stay,
   preview,
   close,
@@ -389,6 +425,7 @@ function Settings({
   password?: () => void;
   online: boolean;
   sessions: () => void;
+  expire: () => void;
   stay: ReturnType<typeof useStay>;
   preview: (appearance: AppearanceSettings) => void;
   close: () => void;
@@ -418,6 +455,7 @@ function Settings({
             Change Password
           </button>
         )}
+        {online && account.administrator && <ManageAccounts account={account} expire={expire} />}
         {online && account.encryption.state === "unlocked" && <VaultAccess account={account} />}
         {stay && (
           <label className="check-row">

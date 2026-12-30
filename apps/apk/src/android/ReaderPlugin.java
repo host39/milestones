@@ -581,6 +581,38 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void open_account_management(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            if (args.length() != 2) throw new Server.Failure("INVALID");
+            Server server = selected(args);
+            Session current = session(server, args);
+            if (!administrator(user(server, current))) throw new Server.Failure("FORBIDDEN");
+            synchronized (this) {
+                long revision = signInRevision;
+                main.post(() -> openAccountManagement(invoke, current, started, revision));
+            }
+            return null;
+        });
+    }
+
+    private synchronized void openAccountManagement(Invoke invoke, Session current, long started, long revision) {
+        Activity activity = presentingActivity(invoke);
+        if (paused || started != lifecycle || signInRevision != revision || activity == null
+                || current.expires <= System.currentTimeMillis()) {
+            invoke.reject("Browser launch interrupted", "CANCELLED");
+            return;
+        }
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(current.origin + "/"))
+                    .addCategory(Intent.CATEGORY_BROWSABLE));
+            invoke.resolve(new JSObject());
+        } catch (Exception unavailable) {
+            invoke.reject("Couldn’t open the browser", "UNAVAILABLE");
+        }
+    }
+
+    @Command
     public void oidc_sign_in(Invoke invoke) {
         long started = lifecycle;
         run(invoke, args -> {
@@ -694,11 +726,16 @@ public final class ReaderPlugin extends Plugin {
         return user;
     }
 
+    private static boolean administrator(JSONObject user) {
+        return "administrator".equals(user.opt("role"));
+    }
+
     private JSObject account(Server server, Session session) throws Exception {
         JSONObject user = user(server, session);
         return origin(server).put("owner", session.owner).put("expires", session.expires)
                 .put("displayName", session.display(text(user, "displayName", 512)))
                 .put("username", session.display(text(user, "username", 256)))
+                .put("administrator", administrator(user))
                 .put("encryption", encryption.state(server, session, user));
     }
 

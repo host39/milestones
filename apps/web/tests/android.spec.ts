@@ -20,6 +20,7 @@ const account = {
   owner,
   username: "casey",
   displayName: "Casey Chen",
+  administrator: false,
   expires: undefined,
   encryption: defaultVault as object,
 };
@@ -277,6 +278,55 @@ test("lists Android sessions and ends only the selected other devices", async ({
   await dialog.getByRole("button", { name: "Back to Settings" }).click();
   await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
 });
+
+for (const administrator of [true, false]) {
+  test(`Android account management uses the selected server browser (${administrator})`, async ({
+    page,
+  }) => {
+    const requests: Record<string, string>[] = [];
+    await bridge(page, (name, args) => {
+      switch (name) {
+        case "plugin:reader|restore":
+          return { ...account, administrator };
+        case "plugin:reader|projects":
+          return { items: [], total: 0 };
+        case "plugin:reader|open_account_management":
+          requests.push(args);
+          return requests.length === 1 ? { code: "FORBIDDEN" } : {};
+        default:
+          throw new Error(name);
+      }
+    });
+
+    await page.goto("/");
+    await accountMenu(page).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    const open = dialog.getByRole("button", { name: "Manage Accounts in Browser" });
+    if (!administrator) {
+      await expect(open).toHaveCount(0);
+      expect(requests).toEqual([]);
+      return;
+    }
+    await expect(
+      dialog.getByText("Sign in on the web and open Settings → Manage Accounts.")
+    ).toBeVisible();
+    await open.click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "You don’t have permission to manage accounts."
+    );
+    await open.click();
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await expect(open).toBeEnabled();
+    expect(requests).toEqual([
+      { origin, owner },
+      { origin, owner },
+    ]);
+    await page.context().setOffline(true);
+    await expect(open).toHaveCount(0);
+    expect(requests).toHaveLength(2);
+  });
+}
 
 test("changes a phone password through the guarded native bridge", async ({ page }) => {
   test.setTimeout(60000);

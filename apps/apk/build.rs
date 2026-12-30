@@ -9,6 +9,7 @@ fn main() {
         "end_sessions",
         "password_policy",
         "password_recovery",
+        "open_account_management",
         "password_start",
         "password_finish",
         "goals",
