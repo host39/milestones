@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -33,6 +35,12 @@ pub struct Account {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BackupRef {
+    pub generation: Uuid,
+    pub protected: bool,
+}
+
 /// The account that this computer is signed in to, and what it knows about its encryption. The
 /// second part outlives signing out, so that a server cannot pass the account off as another kind.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -47,6 +55,10 @@ pub struct Profile {
     pub token: Option<String>,
     pub keys: Option<String>,
     pub access: Access,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups: Option<BackupRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backup_cleanup: Vec<BackupRef>,
 }
 
 impl Profile {
@@ -68,6 +80,7 @@ impl Drop for Profile {
 }
 
 /// Where a profile is kept.
+#[derive(Clone)]
 pub enum Location {
     SecretStore(String),
     File(PathBuf),
@@ -85,7 +98,7 @@ impl Location {
         }
     }
 
-    fn entry(name: &str) -> Result<keyring::Entry> {
+    pub(crate) fn entry(name: &str) -> Result<keyring::Entry> {
         keyring::Entry::new(SERVICE, name).map_err(|error| Error::Store(error.to_string()))
     }
 
@@ -200,6 +213,7 @@ impl Location {
     /// Keeps what a running program saw. Leaves a profile alone that changed in the meantime, so
     /// that it does not bring back a key that the person just removed.
     pub fn save_seen(&self, profile: &mut Profile, seen: Seen) -> Result<()> {
+        let _lock = self.lock_login()?;
         let known = Some(seen);
         if profile.seen == known || self.load()?.as_ref() != Some(&*profile) {
             return Ok(());
@@ -210,6 +224,22 @@ impl Location {
 
     pub fn save(&self, profile: &Profile) -> Result<()> {
         self.write(profile)
+    }
+
+    pub(crate) fn save_backup_state(&self, profile: &Profile) -> Result<()> {
+        self.save(profile)?;
+        if let Self::File(path) = self {
+            sync_parent(path)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn backup_path(&self, id: Uuid, extension: &str) -> Result<PathBuf> {
+        let home = match self {
+            Self::SecretStore(_) => folder()?,
+            Self::File(path) => path.parent().ok_or(Error::Answer)?.to_path_buf(),
+        };
+        Ok(home.join(format!("backups-{id}.{extension}")))
     }
 }
 
@@ -250,4 +280,12 @@ pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&temporary);
     }
     Ok(written?)
+}
+
+pub(crate) fn sync_parent(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(path.parent().ok_or(Error::Answer)?)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }

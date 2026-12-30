@@ -10,7 +10,7 @@ The hosted MCP connector opens an account for a bounded job through RSAuth when 
 
 The local `milestones-mcp` process opens the same records on the user’s computer. It can obtain a permitted server-held key or unlock with a device-only key. Its token and key stay with the local process and its secret store. A Copilot plugin follows the same device-side model. The AI service receives the tool arguments and results used in the conversation.
 
-Backup creation and import remain in device Settings. The hosted connector has no archive jobs or backup tools. AI backup export is tracked in #402.
+The local MCP connector can create and verify backups in the account holder’s chosen private folder after terminal consent. Only project data the connection may read goes into its archive. The connector returns filename and summary metadata. Its password and archive stay on the device. Backup import stays in device Settings, and hosted jobs offer no backup tools.
 
 Taskies initiates each sync. Its native client sends the signed-in owner’s bearer session and `X-Taskies-Link: 1`. The [server settings](../env.md) enable previews, reference writes, task creation and deletion separately. When the owner allows server access, RSAuth opens the account for one bounded job. The device engine checks the peer’s sequence against the encrypted snapshot and applies linked changes through the ordinary task and label writers. A concurrent change can require a fresh pull.
 

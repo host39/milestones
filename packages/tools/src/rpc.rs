@@ -27,6 +27,70 @@ pub trait Connection: Send + Sync {
     fn writable(&self) -> bool;
     /// What the account allows now. Fails while it allows nothing.
     async fn grant(&self) -> Result<McpGrant, RpcError>;
+    fn backups(&self) -> Option<&dyn Backups> {
+        None
+    }
+}
+
+#[async_trait]
+pub trait Backups: Send + Sync {
+    async fn create(&self, include_attachments: bool) -> Result<Value, &'static str>;
+    async fn latest(&self) -> Result<Value, &'static str>;
+}
+
+const CREATE_BACKUP: &str = "create_backup";
+const GET_BACKUP: &str = "get_backup";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateBackup {
+    #[serde(default = "include_files")]
+    include_attachments: bool,
+}
+
+fn include_files() -> bool {
+    true
+}
+
+fn backup_definitions() -> [Value; 2] {
+    [
+        json!({
+            "name": CREATE_BACKUP,
+            "description": "Save a verified backup to the folder the person configured on this computer.",
+            "inputSchema": {"type": "object", "additionalProperties": false,
+                "properties": {"includeAttachments": {"type": "boolean", "default": true}}},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        }),
+        json!({
+            "name": GET_BACKUP,
+            "description": "Read the summary of the newest verified backup for this connection.",
+            "inputSchema": {"type":"object", "additionalProperties":false},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
+        }),
+    ]
+}
+
+async fn backup_answer(backups: &dyn Backups, input: Named) -> Result<Value, RpcError> {
+    let answer = match input.name.as_str() {
+        CREATE_BACKUP => {
+            let options: CreateBackup =
+                serde_json::from_value(input.arguments).map_err(|_| RpcError::params())?;
+            backups.create(options.include_attachments).await
+        }
+        GET_BACKUP
+            if input
+                .arguments
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty) =>
+        {
+            backups.latest().await
+        }
+        _ => return Err(RpcError::params()),
+    };
+    Ok(match answer {
+        Ok(value) => json!({"content": [text(value.to_string())], "isError": false}),
+        Err(message) => json!({"content": [text(message.to_owned())], "isError": true}),
+    })
 }
 
 #[derive(Debug)]
@@ -179,7 +243,7 @@ async fn answer(
         now: milestones_core::clock::now(),
         log: connection.log(),
     };
-    records(&toolbox, method, params).await
+    records(&toolbox, connection.backups(), method, params).await
 }
 
 fn general(method: &str, params: Value) -> Result<Value, RpcError> {
@@ -213,14 +277,27 @@ fn initialize(params: &Value) -> Result<Value, RpcError> {
     }))
 }
 
-async fn records(toolbox: &Toolbox<'_>, method: &str, params: Value) -> Result<Value, RpcError> {
+async fn records(
+    toolbox: &Toolbox<'_>,
+    backups: Option<&dyn Backups>,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
     match method {
         "tools/list" => {
-            let tools: Vec<_> = toolbox.tools().map(|tool| tool.definition()).collect();
+            let mut tools: Vec<_> = toolbox.tools().map(|tool| tool.definition()).collect();
+            if backups.is_some() {
+                tools.extend(backup_definitions());
+            }
             Ok(json!({"tools": tools}))
         }
         "tools/call" => {
             let input = named(params)?;
+            if let Some(backups) = backups
+                && matches!(input.name.as_str(), CREATE_BACKUP | GET_BACKUP)
+            {
+                return backup_answer(backups, input).await;
+            }
             Ok(match call(toolbox, input).await {
                 Ok(answer) => json!({"content": content(answer), "isError": false}),
                 Err(error) => json!({"content": [text(explain(&error))], "isError": true}),

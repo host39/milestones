@@ -3,15 +3,16 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_client::{Engine, Fault, Me, Seen, Server};
-use milestones_core::domains::mcp::McpGrant;
+use milestones_core::domains::mcp::{McpGrant, McpOutcome};
 use milestones_core::{Attachment, DomainError, DomainResult, WorkScope};
-use milestones_tools::rpc::{Connection, Request, RpcError, respond};
+use milestones_tools::rpc::{Backups, Connection, Request, RpcError, respond};
 use milestones_tools::{Access as Kind, ChangeLog, Files, NewFile, Services, Toolbox};
 use rsauth::vault::Keys;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
+use crate::backups::LocalBackups;
 use crate::changes::Session;
 use crate::{Access, Changes, Error, Result};
 
@@ -24,7 +25,11 @@ enum Job {
         NewFile,
         oneshot::Sender<DomainResult<Attachment>>,
     ),
+    CreateBackup(bool, oneshot::Sender<BackupReply>),
+    GetBackup(oneshot::Sender<BackupReply>),
 }
+
+type BackupReply = std::result::Result<Value, &'static str>;
 
 struct Remote(mpsc::UnboundedSender<Job>);
 
@@ -58,8 +63,33 @@ impl Files for Remote {
     }
 }
 
+#[async_trait]
+impl Backups for Remote {
+    async fn create(&self, include_attachments: bool) -> BackupReply {
+        self.backup(|answer| Job::CreateBackup(include_attachments, answer))
+            .await
+    }
+
+    async fn latest(&self) -> BackupReply {
+        self.backup(Job::GetBackup).await
+    }
+}
+
+impl Remote {
+    async fn backup(
+        &self,
+        job: impl FnOnce(oneshot::Sender<BackupReply>) -> Job + Send,
+    ) -> BackupReply {
+        let (sender, answer) = oneshot::channel();
+        const UNAVAILABLE: &str = "Local backups are unavailable.";
+        self.0.send(job(sender)).map_err(|_| UNAVAILABLE)?;
+        answer.await.map_err(|_| UNAVAILABLE)?
+    }
+}
+
 struct Client<'a> {
     services: &'a Services,
+    backups: Option<&'a Remote>,
     owner: Uuid,
     writable: bool,
     grant: McpGrant,
@@ -87,6 +117,10 @@ impl Connection for Client<'_> {
     async fn grant(&self) -> std::result::Result<McpGrant, RpcError> {
         Ok(self.grant.clone())
     }
+
+    fn backups(&self) -> Option<&dyn Backups> {
+        self.backups.map(|remote| remote as &dyn Backups)
+    }
 }
 
 /// An unlocked encrypted account.
@@ -94,6 +128,8 @@ pub struct Device<S> {
     engine: Engine<S>,
     services: Services,
     jobs: Mutex<mpsc::UnboundedReceiver<Job>>,
+    remote: Arc<Remote>,
+    backups: Option<Arc<LocalBackups>>,
     owner: Uuid,
     access: Access,
     changes: Changes,
@@ -140,16 +176,24 @@ impl<S: Server> Device<S> {
         };
         let keys = engine.keys().await;
         let (sender, jobs) = mpsc::unbounded_channel();
-        let services = Services::from_planning(engine.services(), Some(Arc::new(Remote(sender))));
+        let remote = Arc::new(Remote(sender));
+        let services = Services::from_planning(engine.services(), Some(remote.clone()));
         Ok(Self {
             engine,
             services,
             jobs: Mutex::new(jobs),
+            remote,
+            backups: None,
             owner,
             access,
             changes,
             keys,
         })
+    }
+
+    pub(crate) fn with_backups(mut self, backups: Option<LocalBackups>) -> Self {
+        self.backups = backups.map(Arc::new);
+        self
     }
 
     /// Keep this after every answer.
@@ -242,6 +286,7 @@ impl<S: Server> Device<S> {
     fn client<'a>(&'a self, log: &'a Session) -> Client<'a> {
         Client {
             services: &self.services,
+            backups: self.backups.as_ref().map(|_| self.remote.as_ref()),
             owner: self.owner,
             writable: self.access.write,
             grant: self.grant(),
@@ -257,31 +302,102 @@ impl<S: Server> Device<S> {
         loop {
             tokio::select! {
                 answer = &mut answer => return answer,
-                Some(job) = jobs.recv() => run(&self.engine, job).await,
+                Some(job) = jobs.recv() => self.run(job, log).await,
             }
         }
     }
-}
 
-async fn run<S: Server>(engine: &Engine<S>, job: Job) {
-    // The tool that asked waits for the answer.
-    match job {
-        Job::Read(attachment, answer) => {
-            let result = match engine.read_attachment(&attachment).await {
-                Ok(bytes) => Ok(bytes),
-                Err(fault) => Err(as_domain(fault).await),
-            };
-            let _ = answer.send(result);
+    async fn create_backup(&self, include_attachments: bool, log: &Session) -> BackupReply {
+        let backups = Arc::clone(self.backups.as_ref().ok_or("Local backups are off.")?);
+        const LOG_ERROR: &str = "Could not record the local backup in the change log.";
+        let change = log
+            .start("create_backup", None)
+            .await
+            .map_err(|_| LOG_ERROR)?;
+        let result = async {
+            let password = backups.password()?;
+            let prepared = self
+                .engine
+                .back_up_for_assistant(
+                    backups.access(),
+                    include_attachments,
+                    password.as_ref().map(|value| value.to_string()),
+                )
+                .await
+                .map_err(
+                    |_| "Could not prepare a backup of the projects this connection can read.",
+                )?;
+            const INTERRUPTED: &str = "The local backup stopped before it could be verified.";
+            const SCOPE_CHANGED: &str =
+                "The project scope could not be confirmed. Try the backup again.";
+            let writer = Arc::clone(&backups);
+            let pending = tokio::task::spawn_blocking(move || writer.prepare(prepared, password))
+                .await
+                .map_err(|_| INTERRUPTED)??;
+            let (projects, covers_account) = self
+                .engine
+                .current_backup_scope(backups.access())
+                .await
+                .map_err(|_| SCOPE_CHANGED)?;
+            if !pending.matches_scope(&projects, covers_account) {
+                return Err(SCOPE_CHANGED);
+            }
+            tokio::task::spawn_blocking(move || backups.publish(pending))
+                .await
+                .map_err(|_| INTERRUPTED)?
         }
-        Job::Add(scope, file, answer) => {
-            let added = engine
-                .attach_to_task(scope, &file.name, &file.media_type, &file.bytes)
-                .await;
-            let result = match added {
-                Ok(attachment) => Ok(attachment),
-                Err(fault) => Err(as_domain(fault).await),
-            };
-            let _ = answer.send(result);
+        .await;
+        let outcome = if result.is_ok() {
+            McpOutcome::Succeeded
+        } else {
+            McpOutcome::Failed
+        };
+        log.finish(change, None, outcome, None)
+            .await
+            .map_err(|_| LOG_ERROR)?;
+        log.save().map_err(|_| LOG_ERROR)?;
+        result
+    }
+
+    async fn latest_backup(&self) -> BackupReply {
+        let backups = Arc::clone(self.backups.as_ref().ok_or("Local backups are off.")?);
+        let (projects, covers_account) =
+            self.engine
+                .current_backup_scope(backups.access())
+                .await
+                .map_err(|_| "The current backup project scope could not be verified.")?;
+        tokio::task::spawn_blocking(move || backups.latest(&projects, covers_account))
+            .await
+            .map_err(|_| "The newest backup could not be verified.")?
+    }
+
+    async fn run(&self, job: Job, log: &Session) {
+        // The tool that asked waits for the answer.
+        match job {
+            Job::Read(attachment, answer) => {
+                let result = match self.engine.read_attachment(&attachment).await {
+                    Ok(bytes) => Ok(bytes),
+                    Err(fault) => Err(as_domain(fault).await),
+                };
+                let _ = answer.send(result);
+            }
+            Job::Add(scope, file, answer) => {
+                let added = self
+                    .engine
+                    .attach_to_task(scope, &file.name, &file.media_type, &file.bytes)
+                    .await;
+                let result = match added {
+                    Ok(attachment) => Ok(attachment),
+                    Err(fault) => Err(as_domain(fault).await),
+                };
+                let _ = answer.send(result);
+            }
+            Job::CreateBackup(include, answer) => {
+                let _ = answer.send(Box::pin(self.create_backup(include, log)).await);
+            }
+            Job::GetBackup(answer) => {
+                let _ = answer.send(self.latest_backup().await);
+            }
         }
     }
 }

@@ -2,6 +2,7 @@
 //!
 //! It opens encrypted records in this process and runs the planning tools on this computer.
 
+mod backups;
 mod changes;
 pub mod commands;
 mod device;
