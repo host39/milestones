@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::{Router, http::StatusCode};
 use milestones_api::LocalAttachments;
 use milestones_client::{BackupChoice, Call, Engine, Payload};
 use milestones_core::{AttachmentScope, BoxError};
@@ -288,12 +288,7 @@ async fn converted_text_crossing_a_new_value_yields_a_merge_only_backup(
 
     let (destination, _) = start(&line(&router, &admin, false), &admin).await;
     transfer(&destination, archive).await;
-    let projects = read(&destination, "/api/v1/projects").await;
-    let project = projects["items"][0]["id"]
-        .as_str()
-        .expect("restored project");
-    let tasks = read(&destination, &format!("/api/v1/projects/{project}/tasks")).await;
-    assert_eq!(tasks["items"][0]["title"], "Plant");
+    check_converted_text(&destination).await;
     let task_value = ask(
         &first,
         "GET",
@@ -340,11 +335,13 @@ async fn converted_text_crossing_a_new_value_yields_a_merge_only_backup(
     let full = written(&first).await;
     assert_eq!(rows(&full)?, rows(&written(&second).await)?);
     let complete = second
-        .preview_backup(full, None)
+        .preview_backup(full.clone(), None)
         .await
         .expect("complete backup after clearing the earlier text");
     assert!(complete.omissions.is_none());
     assert!(complete.replacement_token.is_some());
+    let restored = transfer_repaired(&router, full).await;
+    check_converted_text(&restored).await;
     let fresh = Engine::connect(line(&router, &user, false), me(&user), None, None)
         .await
         .expect("reopened");
@@ -390,7 +387,8 @@ async fn retired_option_crosses_task_choices_and_board_limits(
     let tasks = format!("{root}/tasks");
     let plant = ask(&first, "POST", &tasks, "2", json!({"title":"Plant"})).await;
     let water = ask(&first, "POST", &tasks, "3", json!({"title":"Water"})).await;
-    let plant = format!("{tasks}/{}", data(&plant, "id"));
+    let plant_id = data(&plant, "id");
+    let plant = format!("{tasks}/{plant_id}");
     let water = format!("{tasks}/{}", data(&water, "id"));
     let views = format!("{root}/views");
     let existing = ask(&first, "GET", &views, "", Value::Null).await;
@@ -400,7 +398,8 @@ async fn retired_option_crosses_task_choices_and_board_limits(
         .iter()
         .find(|view| view["layout"] == "board")
         .expect("Board");
-    let board = format!("{views}/{}", board["id"].as_str().expect("view ID"));
+    let board_id = board["id"].as_str().expect("view ID");
+    let board = format!("{views}/{board_id}");
     ask(
         &first,
         "PATCH",
@@ -446,6 +445,12 @@ async fn retired_option_crosses_task_choices_and_board_limits(
     )
     .await;
     assert_eq!(unknown["data"]["value"], retired["id"]);
+    // The device that saw the old option might stay offline. A fresh device must
+    // still back up the readable data without changing the saved limits.
+    let before = read(&fresh, &limits).await;
+    assert_eq!(before["total"], 2);
+    check_fresh_board_backup(&router, &fresh, plant_id, board_id).await?;
+    assert_eq!(read(&fresh, &limits).await, before);
     second.sync().await.expect("reconcile retired references");
     first.sync().await.expect("see repaired references");
 
@@ -463,6 +468,38 @@ async fn retired_option_crosses_task_choices_and_board_limits(
         .await
         .expect("archive restores");
     assert_eq!(rows(&written(&destination).await)?, expected);
+    Ok(())
+}
+
+async fn check_fresh_board_backup(
+    router: &Router,
+    fresh: &Engine<Line>,
+    task: &str,
+    board: &str,
+) -> Result<(), BoxError> {
+    let archive = written(fresh).await;
+    let preview = fresh
+        .preview_backup(archive.clone(), None)
+        .await
+        .expect("preview before the earlier device syncs");
+    assert_eq!((preview.projects, preview.tasks), (1, 2));
+    assert!(preview.replacement_token.is_none());
+    let omissions = preview.omissions.expect("partial backup");
+    assert_eq!(omissions.len(), 2);
+    for id in [task, board] {
+        assert!(omissions.iter().any(|entry| entry.contains(id)));
+    }
+
+    let target = register(router, "reader", None).await;
+    let (destination, _) = start(&line(router, &target, false), &target).await;
+    transfer(&destination, archive).await;
+    check_restored_choices(&destination).await;
+    let restored = rows(&written(&destination).await)?;
+    let limits = restored["viewWipLimits"].as_array().expect("limits");
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0]["laneKind"], "single_select");
+    assert_eq!(limits[0]["laneId"], restored["fieldOptions"][0]["id"]);
+    assert_eq!(limits[0]["maxItems"], 2);
     Ok(())
 }
 
@@ -632,29 +669,7 @@ async fn option_retirement_crossing_an_editors_choice_yields_a_merge_only_backup
     let target = register(&router, "reader", None).await;
     let (destination, _) = start(&line(&router, &target, false), &target).await;
     transfer(&destination, archive).await;
-    let list = read(&destination, "/api/v1/projects").await;
-    let project = list["items"][0]["id"].as_str().expect("restored project");
-    let root = format!("/api/v1/projects/{project}");
-    let fields = read(&destination, &format!("{root}/fields")).await;
-    let field = fields["items"][0]["id"].as_str().expect("restored field");
-    let options = read(&destination, &format!("{root}/fields/{field}/options")).await;
-    let options = options["data"]["options"]
-        .as_array()
-        .expect("restored options");
-    assert_eq!(options.len(), 1);
-    assert_eq!(options[0]["name"], "Later");
-    let list = read(&destination, &format!("{root}/tasks")).await;
-    let tasks = list["items"].as_array().expect("restored tasks");
-    assert_eq!(tasks.len(), 2);
-    for (name, value) in [("Plant", Value::Null), ("Water", value(&options[0]))] {
-        let task = tasks
-            .iter()
-            .find(|task| task["title"] == name)
-            .expect("restored task");
-        let id = task["id"].as_str().expect("restored task ID");
-        let result = read(&destination, &format!("{root}/tasks/{id}/fields/{field}")).await;
-        assert_eq!(result["data"], value);
-    }
+    check_restored_choices(&destination).await;
     let task = ask(&editor, "GET", &plant_task, "", Value::Null).await;
     let definition = ask(&editor, "GET", &field_path, "", Value::Null).await;
     let cleared = editor
@@ -682,13 +697,16 @@ async fn option_retirement_crossing_an_editors_choice_yields_a_merge_only_backup
             Value::Null
         );
     }
+    let full = written(&owner).await;
     let complete = owner
-        .preview_backup(written(&owner).await, None)
+        .preview_backup(full.clone(), None)
         .await
         .expect("complete backup after the editor clears the earlier choice");
     assert_eq!((complete.projects, complete.tasks), (1, 2));
     assert!(complete.omissions.is_none());
     assert!(complete.replacement_token.is_some());
+    let restored = transfer_repaired(&router, full).await;
+    check_restored_choices(&restored).await;
     Ok(())
 }
 
@@ -962,14 +980,7 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
 
     let (destination, _) = start(&line(&router, &admin, false), &admin).await;
     transfer(&destination, archive).await;
-    let goals = read(&destination, GOALS).await;
-    let goal = goals["items"][0]["id"].as_str().expect("restored goal");
-    let files = format!("{GOALS}/{goal}/attachments");
-    let attachments = read(&destination, &files).await;
-    let file = attachments["items"][0]["id"]
-        .as_str()
-        .expect("restored file");
-    check_file(&destination, &format!("{files}/{file}")).await;
+    check_restored_goal(&destination).await;
     let revision = available[0].revision.parse::<i64>()?;
     let history = available[0].history;
     let active = fresh
@@ -1021,12 +1032,15 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .await
         .expect("unrelated sealed file is unaffected");
     assert!(retained.bytes == IMAGE);
+    let full = written(&fresh).await;
     let complete = fresh
-        .preview_backup(written(&fresh).await, None)
+        .preview_backup(full.clone(), None)
         .await
         .expect("complete backup after removing the retained file");
     assert!(complete.omissions.is_none());
     assert!(complete.replacement_token.is_some());
+    let restored = transfer_repaired(&router, full).await;
+    check_restored_goal(&restored).await;
     let reopened = Engine::connect(line(&router, &user, false), me(&user), None, None)
         .await
         .expect("reopened");
@@ -1181,6 +1195,71 @@ async fn transfer(destination: &Engine<Line>, archive: Vec<u8>) {
         .transfer_backup(archive, None, token)
         .await
         .expect("restored");
+}
+
+// Use an empty recipient so the earlier merge cannot supply any of the restored rows.
+async fn transfer_repaired(router: &Router, archive: Vec<u8>) -> Engine<Line> {
+    let target = register(router, "repaired", None).await;
+    let (destination, _) = start(&line(router, &target, false), &target).await;
+    transfer(&destination, archive).await;
+    destination
+}
+
+async fn check_converted_text(destination: &Engine<Line>) {
+    let projects = read(destination, "/api/v1/projects").await;
+    let project = projects["items"][0]["id"]
+        .as_str()
+        .expect("restored project");
+    let tasks = read(destination, &format!("/api/v1/projects/{project}/tasks")).await;
+    assert_eq!(tasks["items"][0]["title"], "Plant");
+    let task = tasks["items"][0]["id"].as_str().expect("restored task");
+    let fields = read(destination, &format!("/api/v1/projects/{project}/fields")).await;
+    assert_eq!(fields["items"][0]["title"], "Notes");
+    assert_eq!(fields["items"][0]["type"], "singleSelect");
+    let field = fields["items"][0]["id"].as_str().expect("restored field");
+    let path = format!("/api/v1/projects/{project}/tasks/{task}/fields/{field}");
+    assert_eq!(read(destination, &path).await, json!({"data":null}));
+}
+
+async fn check_restored_choices(destination: &Engine<Line>) {
+    let list = read(destination, "/api/v1/projects").await;
+    let project = list["items"][0]["id"].as_str().expect("restored project");
+    let root = format!("/api/v1/projects/{project}");
+    let fields = read(destination, &format!("{root}/fields")).await;
+    let field = fields["items"][0]["id"].as_str().expect("restored field");
+    let options = read(destination, &format!("{root}/fields/{field}/options")).await;
+    let options = options["data"]["options"]
+        .as_array()
+        .expect("restored options");
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0]["name"], "Later");
+    let list = read(destination, &format!("{root}/tasks")).await;
+    let tasks = list["items"].as_array().expect("restored tasks");
+    assert_eq!(tasks.len(), 2);
+    let later = json!({"type":"singleSelect","value":options[0]["id"]});
+    for (name, value) in [("Plant", Value::Null), ("Water", later)] {
+        let task = tasks
+            .iter()
+            .find(|task| task["title"] == name)
+            .expect("restored task");
+        let id = task["id"].as_str().expect("restored task ID");
+        let result = read(destination, &format!("{root}/tasks/{id}/fields/{field}")).await;
+        assert_eq!(result["data"], value);
+    }
+}
+
+async fn check_restored_goal(destination: &Engine<Line>) {
+    let goals = read(destination, GOALS).await;
+    assert_eq!(goals["items"].as_array().expect("goals").len(), 1);
+    assert_eq!(goals["items"][0]["title"], "Summer");
+    let goal = goals["items"][0]["id"].as_str().expect("restored goal");
+    let files = format!("{GOALS}/{goal}/attachments");
+    let attachments = read(destination, &files).await;
+    assert_eq!(attachments["items"].as_array().expect("files").len(), 1);
+    let file = attachments["items"][0]["id"]
+        .as_str()
+        .expect("restored file");
+    check_file(destination, &format!("{files}/{file}")).await;
 }
 
 /// An archive with an attachment on a subtask, and a distinct copy for another account.
