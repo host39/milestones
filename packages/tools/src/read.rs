@@ -1,7 +1,7 @@
 use jiff::tz::Offset;
 use milestones_core::{
-    CommentScope, DomainError, FieldType, GoalFilter, PaginationOptions, ProjectFilter,
-    ProjectScope, Role, Shared, TaskFilter, ViewFilter, WorkParent,
+    CommentScope, DomainError, FieldType, GoalFilter, OpenTaskFilter, PaginationOptions,
+    ProjectFilter, ProjectScope, Role, Shared, TaskFilter, ViewFilter, WorkParent,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -136,11 +136,19 @@ impl Toolbox<'_> {
     }
 
     pub(crate) async fn list_open_tasks(&self, input: args::Paged) -> CallResult {
+        self.open_tasks(input, OpenTaskFilter::All).await
+    }
+
+    pub(crate) async fn open_tasks(
+        &self,
+        input: args::Paged,
+        filter: OpenTaskFilter,
+    ) -> CallResult {
         let page = page(input.limit, input.offset)?;
         let found = self
             .services
             .work
-            .own_open_tasks(self.owner, &self.grant.projects, page)
+            .filtered_own_open_tasks(self.owner, &self.grant.projects, filter, page)
             .await?;
         let items = found
             .items
