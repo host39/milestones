@@ -49,6 +49,11 @@ jq -e '
     and .AUTH_RATE_LIMIT_PER_MINUTE == null
     and .AUTH_SESSION_TTL_DAYS == null
     and .AUTH_SESSION_MAX_DAYS == null
+    and .AUTH_MFA == null
+    and .AUTH_MFA_KEY == null
+    and .AUTH_MFA_KEY_PREVIOUS == null
+    and .AUTH_MFA_REQUIRED_ROLES == null
+    and .AUTH_MFA_ADMIN_RESET == null
     and .AUDIT_RETENTION_DAYS == null
     and .AI_PROVIDER_CONFIG_FILE == null
     and .AUTH_PUBLIC_URL == .WEB_ORIGIN
@@ -67,6 +72,11 @@ AUTH_IP_FAILURE_LIMIT=37
 AUTH_RATE_LIMIT_PER_MINUTE=80
 AUTH_SESSION_TTL_DAYS=12
 AUTH_SESSION_MAX_DAYS=45
+AUTH_MFA=true
+AUTH_MFA_KEY=fixture-mfa-key
+AUTH_MFA_KEY_PREVIOUS=fixture-previous-mfa-key
+AUTH_MFA_REQUIRED_ROLES=administrator
+AUTH_MFA_ADMIN_RESET=true
 AUDIT_RETENTION_DAYS=120
 LOG_LEVEL=warn
 AI_PROVIDER_CONFIG_FILE=/run/secrets/milestones-ai.json
@@ -83,6 +93,11 @@ compose | jq -e '
     and .AUTH_RATE_LIMIT_PER_MINUTE == "80"
     and .AUTH_SESSION_TTL_DAYS == "12"
     and .AUTH_SESSION_MAX_DAYS == "45"
+    and .AUTH_MFA == "true"
+    and .AUTH_MFA_KEY == "fixture-mfa-key"
+    and .AUTH_MFA_KEY_PREVIOUS == "fixture-previous-mfa-key"
+    and .AUTH_MFA_REQUIRED_ROLES == "administrator"
+    and .AUTH_MFA_ADMIN_RESET == "true"
     and .AUDIT_RETENTION_DAYS == "120"
     and .LOG_LEVEL == "warn"
     and .AI_PROVIDER_CONFIG_FILE == "/run/secrets/milestones-ai.json")

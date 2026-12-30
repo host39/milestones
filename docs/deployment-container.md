@@ -171,6 +171,14 @@ docker compose --env-file "$HOME/.config/milestones/.env" \
   -f deploy/compose.yml run --rm api migrate
 ```
 
+## Account Recovery
+
+Set up [RSAuth mail and the trusted recovery URL](./env.md#authentication) to offer password recovery. A person can add a verified recovery address in web Settings, then use **Forgot Password** to receive a code or link. On Android, the recovery action opens the selected server in the system browser. Complete recovery there. If sign-in requires a second factor, use the web sign-in flow. For an Authelia account, recover the provider credentials through Authelia.
+
+An operator who has verified the person's identity can create an enrollment link with RSAuth's native bearer API. An authorized administrator with any required recent verification calls `POST /api/admin/users/{id}/enroll`. Send the returned enrollment value to the account holder once in a trusted link of the form `https://<server>/auth/enroll#token=<enrollment>`. Keep the token out of logs and shared notes. Issuing the link immediately invalidates the old password, previous enrollment links, sessions, tokens, and sign-in passkeys. The page asks the person to set their own password and shows the retained verified address.
+
+If another account has lost its second factors, `DELETE /api/admin/users/{id}/mfa` is a separate operator action. Enable it with `AUTH_MFA=true` and `AUTH_MFA_ADMIN_RESET=true`. Confirm the account holder’s identity and use a recently verified administrator session. RSAuth applies its configured step-up policy. Include `administrator` in `AUTH_MFA_REQUIRED_ROLES` to require enrollment for password sign-in. Enforce MFA for provider or forwarded sign-in through the provider or proxy. These operations restore sign-in access. Opening device-only planning data after recovery requires a saved unlock method or an unlocked device.
+
 ## Active Sessions
 
 Open **Settings** and choose **Active Sessions** in a browser or on Android. Choose **End Session** for one other device, or **End Other Sessions** to keep your current device signed in. Use **Sign Out** to end the current session.
