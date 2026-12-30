@@ -1560,9 +1560,9 @@ public final class ReaderPlugin extends Plugin {
             JSONObject args = invoke.getArgs();
             String password = BackupRequest.password(args);
             if (save) {
-                backup.save(activity.getCacheDir(), BackupRequest.selection(args).toString(), password,
-                        document::write);
-                return new JSObject();
+                String saved = backup.save(activity.getCacheDir(), BackupRequest.selection(args).toString(),
+                        password, document::write);
+                return BackupRequest.saved(new JSONObject(saved));
             }
             try (InputStream input = document.read()) {
                 return backup.preview(activity.getCacheDir(), input, password, (handle, body) ->

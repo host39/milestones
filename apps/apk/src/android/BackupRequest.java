@@ -51,14 +51,28 @@ final class BackupRequest {
         return token;
     }
 
+    static JSObject saved(JSONObject data) throws Exception {
+        JSObject result = new JSObject();
+        if (!data.has("omissions")) return result;
+        JSONArray omissions = data.getJSONArray("omissions");
+        if (omissions.length() == 0 || omissions.length() > 14) throw new Server.Failure("RESPONSE");
+        JSONArray checked = new JSONArray();
+        for (int i = 0; i < omissions.length(); i++) {
+            Object item = omissions.get(i);
+            if (!(item instanceof String) || ((String) item).isEmpty() || ((String) item).length() > 128)
+                throw new Server.Failure("RESPONSE");
+            checked.put(item);
+        }
+        return result.put("omissions", checked);
+    }
+
     static JSObject summary(JSONObject data) throws Exception {
         String created = text(data, "createdAt", 40);
         if (number(data, "version") != 1 || !created.matches("[0-9T:.+-]+Z?")) throw new Server.Failure("RESPONSE");
-        JSObject result = new JSObject().put("version", 1).put("createdAt", created);
+        JSObject result = saved(data).put("version", 1).put("createdAt", created);
         for (String token : new String[]{"replacementToken", "transferToken"}) {
             if (data.has(token)) result.put(token, token(data, token));
         }
-        if (data.has("omissions")) result.put("omissions", data.getJSONArray("omissions"));
         for (String key : new String[]{"projects", "goals", "tasks", "subtasks", "attachments"}) {
             long value = number(data, key);
             if (value < 0 || value > 4294967295L) throw new Server.Failure("RESPONSE");

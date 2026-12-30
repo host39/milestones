@@ -12,6 +12,7 @@ import {
 } from "@web/android/api";
 import { BackupError } from "@web/api/backups";
 import {
+  BackupOmissions,
   Download,
   type Encryption,
   Password,
@@ -35,7 +36,7 @@ type Step =
   | { kind: "export" | "import" }
   | { kind: "save"; choice: ExportRequest }
   | { kind: "merge"; receipt: Receipt; password?: string }
-  | { kind: "done"; message: string }
+  | { kind: "done"; message: string; omissions?: string[] }
   | { kind: "stopped" };
 
 const progress = {
@@ -173,8 +174,8 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
             setEncrypt={setEncrypt}
             save={(password) =>
               run("save", async () => {
-                await saveBackup(account, step.choice, password);
-                return { kind: "done", message: "Backup saved." };
+                const { omissions } = await saveBackup(account, step.choice, password);
+                return { kind: "done", message: "Backup saved.", omissions };
               })
             }
           />
@@ -211,7 +212,12 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
           />
         );
       case "done":
-        return <p role="status">{step.message}</p>;
+        return (
+          <>
+            <p role="status">{step.message}</p>
+            {step.omissions && <BackupOmissions omissions={step.omissions} />}
+          </>
+        );
       case "stopped":
         return null;
     }

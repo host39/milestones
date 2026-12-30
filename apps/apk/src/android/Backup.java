@@ -129,16 +129,17 @@ final class Backup {
         return (Device) session.device;
     }
 
-    void save(File directory, String selection, String password, Destination destination)
+    String save(File directory, String selection, String password, Destination destination)
             throws Exception {
         try (Archive file = scratch.open(directory)) {
-            engine().backup(session, "writeBackup", file, selection, password, null, null);
+            String result = engine().backup(session, "writeBackup", file, selection, password, null, null);
             long length = file.size();
             if (length <= 0 || length > LIMIT) throw new Server.Failure("INVALID_BACKUP");
             check();
             try (InputStream input = file.read()) {
                 destination.write(output -> copy(input, output, (int) length, (int) length));
             }
+            return result;
         }
     }
 
