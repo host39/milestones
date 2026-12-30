@@ -166,18 +166,26 @@ impl LocalAttachments {
         let directory = self.directory.clone();
         blocking(move || {
             // A committed row can briefly precede promotion, including after a lost COMMIT reply.
-            let file = match directory::open(&directory, &format!("{name}.pending")) {
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    directory::open(&directory, &name)?
+            let file = directory::open(&directory, &format!("{name}.pending")).or_else(|error| {
+                if error.kind() == ErrorKind::NotFound {
+                    directory::open(&directory, &name)
+                } else {
+                    Err(error)
                 }
+            });
+            let file = match file {
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
                 other => other?,
             };
             if file.metadata()?.len() != size {
                 return Err(ErrorKind::InvalidData.into());
             }
-            Ok(File::from_std(file))
+            Ok(Some(File::from_std(file)))
         })
-        .await
+        .await?
+        .ok_or_else(|| {
+            DomainError::business_rule("The attachment file is missing.", "FILE_MISSING")
+        })
     }
 
     pub async fn reconcile(&self) -> DomainResult<()> {

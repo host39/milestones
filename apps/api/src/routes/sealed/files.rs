@@ -214,6 +214,7 @@ async fn upload(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 404, description = "No such file", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 422, description = "FILE_MISSING for an accessible attachment", body = ErrorResponse),
         (status = 503, description = "Storage disabled", body = ErrorResponse)
     )
 )]

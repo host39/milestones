@@ -16,7 +16,7 @@ use crate::backups::merge::independent;
 use crate::backups::replace::rows;
 use crate::backups::{IMAGE, PASSPHRASE, put_photo};
 use crate::encrypted::{Line, ask, code, create, line, me, start, titles};
-use crate::resources::raw_sessions_with_storage;
+use crate::resources::{failure, raw_sessions_with_storage};
 use crate::sealed::tables_with;
 use crate::{data, register};
 
@@ -312,6 +312,80 @@ async fn a_damaged_task_keeps_its_subtask_on_the_source_and_exports_other_work(
     let recovered = Engine::open(line(&router, &user, false), me(&user), keys, None).await?;
     assert_eq!(titles(&recovered, &subtasks).await, ["Sow"]);
     check_file(&recovered, &attachment).await;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_missing_attachment_keeps_its_metadata_and_exports_healthy_files(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let folder = tempfile::tempdir()?;
+    let directory = folder.path().join("files");
+    let storage = LocalAttachments::open(&directory, pool.clone()).await?;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1 << 20))).await;
+    let (source, _) = start(&line(&router, &user, false), &user).await;
+    let goal = create(&source, GOALS, json!({"title":"Summer"})).await;
+    let files = format!("{GOALS}/{goal}/attachments");
+    let missing = put_photo(&source, &files, "lost.png", IMAGE).await;
+    let kept = put_photo(&source, &files, "photo.png", IMAGE).await;
+    check_file(&source, &kept).await;
+    assert_eq!(source.download(&missing).await?.bytes, IMAGE);
+    let (_, attachment) = missing.rsplit_once('/').expect("attachment ID");
+    let attachment = Uuid::parse_str(attachment)?;
+    let account = me(&user).id;
+    let inspect = async || {
+        sqlx::query_as::<_, (Uuid, i64, i64, String)>(
+            "SELECT file_id, version, seq, sealed FROM sealed_records
+             WHERE space_id=$1 AND kind='attachment' AND id=$2 AND NOT removed",
+        )
+        .bind(account)
+        .bind(attachment)
+        .fetch_one(&pool)
+        .await
+    };
+    let before = inspect().await?;
+    let file = directory.join(format!("{account}.{}", before.0));
+    let known = format!("/api/v1/sealed/files/{}", before.0);
+    let unknown = format!("/api/v1/sealed/files/{}", Uuid::now_v7());
+    let cipher = tokio::fs::read(&file).await?;
+    tokio::fs::write(&file, &cipher[..1]).await?;
+    assert_eq!(
+        code(source.back_up(&EVERYTHING, None).await),
+        "INTERNAL_ERROR"
+    );
+    let mut damaged = cipher;
+    let last = damaged.last_mut().expect("sealed bytes");
+    *last ^= 1;
+    tokio::fs::write(&file, damaged).await?;
+    assert_eq!(
+        code(source.back_up(&EVERYTHING, None).await),
+        "ENCRYPTION_FAILED"
+    );
+    tokio::fs::remove_file(&file).await?;
+
+    let (archive, omissions) = source.back_up_with_omissions(&EVERYTHING, None).await?;
+    let preview = source.preview_backup(archive.clone(), None).await?;
+    assert_eq!((preview.goals, preview.attachments), (1, 1));
+    assert!(preview.replacement_token.is_none());
+    assert_eq!(omissions, preview.omissions);
+    assert_eq!(
+        preview.omissions,
+        Some(vec![format!(
+            "1 missing (attachment), first ID {attachment}"
+        )])
+    );
+    assert_eq!(inspect().await?, before);
+    assert_eq!(code(source.download(&missing).await), "FILE_MISSING");
+    for path in [&known, &unknown] {
+        let reply = crate::read(&router, path, Some(data(&admin, "token"))).await;
+        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    }
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    transfer(&destination, archive).await;
+    check_restored_goal(&destination).await;
     Ok(())
 }
 

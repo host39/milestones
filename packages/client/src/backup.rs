@@ -371,8 +371,10 @@ impl<S: Server> Engine<S> {
         for (item, row) in backup.files.iter().zip(attachments) {
             let file = match self.read_attachment(item).await {
                 Err(error)
-                    if mode == BackupWriter::Assistant
-                        && matches!(error.code().as_str(), "FILE_MISSING" | "NOT_FOUND") =>
+                    if matches!(&error, Fault::Refused(reply)
+                        if reply.status == 422 && reply.code() == Some("FILE_MISSING"))
+                        || (mode == BackupWriter::Assistant
+                            && matches!(error.code().as_str(), "FILE_MISSING" | "NOT_FOUND")) =>
                 {
                     writer.omit(RecordKind::Attachment, item.id());
                     continue;
