@@ -60,6 +60,92 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 }
 
 #[test]
+fn vault_standing_reads_every_retired_key_page() {
+    struct Pages;
+
+    #[async_trait::async_trait(?Send)]
+    impl Server for Pages {
+        async fn send(&self, call: Call) -> Option<Reply> {
+            let epochs = match call.path.as_str() {
+                VAULT => return Some(Reply::error(404, "No vault".to_owned(), "VAULT_MISSING")),
+                "/api/auth/vault/retired" => 1..=100,
+                "/api/auth/vault/retired?after=100" => 101..=102,
+                path => panic!("unexpected retired-key read {path}"),
+            };
+            let items: Vec<_> = epochs
+                .map(|epoch| json!({"epoch":epoch,"kid":"retired"}))
+                .collect();
+            Some(Reply::json(200, &json!({"items":items})))
+        }
+    }
+
+    let (header, keys) = run(read(&Api(&Pages))).unwrap();
+    assert!(header.is_none());
+    assert_eq!(keys.len(), 102);
+    assert_eq!(keys.last().unwrap().epoch, 102);
+}
+
+#[test]
+fn a_group_detail_follows_past_key_pages_and_refuses_a_repeated_cursor() {
+    struct Pages {
+        id: String,
+        repeat: bool,
+        count: Cell<u8>,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl Server for Pages {
+        async fn send(&self, call: Call) -> Option<Reply> {
+            let count = self.count.get();
+            self.count.set(count + 1);
+            let rest = match count {
+                0 => {
+                    assert_eq!(call.path, format!("{GROUPS}/{}?from=1", self.id));
+                    Some(json!({"from": 2, "past": 3}))
+                }
+                1 => {
+                    assert_eq!(call.path, format!("{GROUPS}/{}?from=2&past=3", self.id));
+                    self.repeat.then(|| json!({"from": 2, "past": 3}))
+                }
+                _ => panic!("a repeated cursor must stop the read"),
+            };
+            Some(Reply::json(
+                200,
+                &json!({"data": {
+                    "id": self.id,
+                    "headers": [],
+                    "past": [{"kid": count.to_string(), "nextKid": "next", "wrap": "sealed"}],
+                    "members": [],
+                    "rest": rest
+                }}),
+            ))
+        }
+    }
+
+    let id = Uuid::from_u128(2).to_string();
+    let mut pages = Pages {
+        id: id.clone(),
+        repeat: false,
+        count: Cell::new(0),
+    };
+    let group = run(read_group(&Api(&pages), &id, 1)).unwrap().unwrap();
+    assert_eq!(
+        group
+            .past
+            .iter()
+            .map(|key| key.kid.as_str())
+            .collect::<Vec<_>>(),
+        ["0", "1"]
+    );
+    pages.repeat = true;
+    pages.count.set(0);
+    assert!(matches!(
+        run(read_group(&Api(&pages), &id, 1)),
+        Err(Fault::Vault(VaultError::Seal))
+    ));
+}
+
+#[test]
 fn a_busy_group_detail_is_retried_after_the_completed_page() {
     struct SharingServer {
         id: String,
@@ -90,6 +176,7 @@ fn a_busy_group_detail_is_retried_after_the_completed_page() {
                     past: Vec::new(),
                     accepted: true,
                     members: Vec::new(),
+                    rest: None,
                 }]
             } else {
                 assert_eq!(call.path, format!("{GROUPS}?since=1"));
@@ -279,6 +366,9 @@ fn explicit_review_requires_the_exact_older_private_header_and_its_key() {
         .expect("explicitly reviewed private key");
     assert_eq!(recovered.access(), Some(Access::EndToEnd));
     assert_eq!(recovered.epoch(), 1);
+    let unchanged = review_private_header(&keys, &memory, &latest, Some(&latest))
+        .expect("the same vault can have restored sharing history");
+    assert_eq!(unchanged.epoch(), 2);
 }
 
 #[test]

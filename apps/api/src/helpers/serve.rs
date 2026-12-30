@@ -60,7 +60,6 @@ impl Default for Limits {
             idle: Duration::from_secs(30),
             per_address: 64,
             trusted_proxies: Arc::default(),
-            // Below the 10 seconds `docker stop` waits before it kills the process.
             shutdown: Duration::from_secs(8),
         }
     }

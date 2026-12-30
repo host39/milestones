@@ -512,7 +512,9 @@ function VaultAccess({ account }: { account: Account }) {
           ? "Finish reviewing your saved copy before changing who can open your data."
           : problem === "SHARING_UNAVAILABLE"
             ? "Finish updating shared spaces before changing who can open your data."
-            : "Could not update vault access. Refresh your account and try again."
+            : problem === "REAUTH_REQUIRED"
+              ? "Sign out and sign in again before changing who can open your data."
+              : "Could not update vault access. Refresh your account and try again."
       );
     } finally {
       setBusy(false);

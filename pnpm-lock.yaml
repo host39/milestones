@@ -78,17 +78,20 @@ importers:
         specifier: workspace:*
         version: link:../../packages/wasm
       '@rsauth/contracts':
-        specifier: github:atb00ker/rsauth#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc&path:packages/contracts
-        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#path:packages/contracts(zod@4.6.7)
+        specifier: github:atb00ker/rsauth#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/contracts
+        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/contracts(zod@4.6.7)
       '@rsauth/vault':
-        specifier: github:atb00ker/rsauth#8a9bf23d790d3cffe1d76754bcb9e326219d3cbc&path:packages/vault
-        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#path:packages/vault
+        specifier: github:atb00ker/rsauth#12f1797cb9300590af40ed2509aa66a38b1f2b4a&path:packages/vault
+        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/vault
       '@serenity-kit/opaque':
         specifier: 1.1.0
         version: 1.1.0
       '@tailwindcss/postcss':
         specifier: ^4.3.5
         version: 4.3.5
+      altcha:
+        specifier: 3.9.2
+        version: 3.9.2
       lucide-react:
         specifier: ^1.96.0
         version: 1.96.0(@types/react@19.3.4)(react@19.3.1)
@@ -759,14 +762,14 @@ packages:
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
 
-  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#path:packages/contracts':
-    resolution: {path: packages/contracts, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc}
+  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/contracts':
+    resolution: {path: packages/contracts, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a}
     version: 0.1.0
     peerDependencies:
       zod: ^4.0.0
 
-  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#path:packages/vault':
-    resolution: {path: packages/vault, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc}
+  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/vault':
+    resolution: {path: packages/vault, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a}
     version: 0.1.0
 
   '@rsbuild/core@2.3.10':
@@ -1436,6 +1439,9 @@ packages:
   ajv@8.20.0:
     resolution: {integrity: sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==}
 
+  altcha@3.9.2:
+    resolution: {integrity: sha512-zF6e/qYxk4X8DvMmifFIG8ah6ZFNg/9861K9YGEqKL3/bKQCFSaU4JBwJ4JktIUmN4YUnOW1NvMiKdd8qC0MDA==}
+
   ansi-regex@5.0.1:
     resolution: {integrity: sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ==}
     engines: {node: '>=8'}
@@ -2019,6 +2025,9 @@ packages:
   has-tostringtag@1.0.2:
     resolution: {integrity: sha512-NqADB8VjPFLM2V0VvHUewwwsw0ZWBaIdgo+ieHtK3hasLz4qeCRjYcqfB6AQrBggRKppKF8L52/VqdVsO47Dlw==}
     engines: {node: '>= 0.4'}
+
+  hash-wasm@4.13.0:
+    resolution: {integrity: sha512-GrWl7wsV46fKIXQZB5ebskLZLAmKL6d9RS0fspCxDeQyjoNu1AfTJTMLPOJyfzaQm0ldFiwFN21/w+sE/kgEFQ==}
 
   hasown@2.0.4:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
@@ -4148,11 +4157,11 @@ snapshots:
 
   '@protobufjs/utf8@1.1.2': {}
 
-  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#path:packages/contracts(zod@4.6.7)':
+  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/contracts(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
-  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/8a9bf23d790d3cffe1d76754bcb9e326219d3cbc#path:packages/vault': {}
+  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/12f1797cb9300590af40ed2509aa66a38b1f2b4a#path:packages/vault': {}
 
   '@rsbuild/core@2.3.10':
     dependencies:
@@ -4676,7 +4685,7 @@ snapshots:
       '@usebruno/js': 0.56.0(debug@4.4.3)
       '@usebruno/lang': 0.42.0
       '@usebruno/requests': 0.23.0
-      aws4-axios: 3.4.0(axios@1.21.0)
+      aws4-axios: 3.4.0(axios@1.21.0(debug@4.4.3))
       axios: 1.21.0(debug@4.4.3)
       axios-ntlm: 1.4.6(debug@4.4.3)
       chai: 4.5.0
@@ -4842,6 +4851,10 @@ snapshots:
       json-schema-traverse: 1.0.0
       require-from-string: 2.0.2
 
+  altcha@3.9.2:
+    dependencies:
+      hash-wasm: 4.13.0
+
   ansi-regex@5.0.1: {}
 
   ansi-regex@6.6.0: {}
@@ -4872,7 +4885,7 @@ snapshots:
 
   atob@2.1.2: {}
 
-  aws4-axios@3.4.0(axios@1.21.0):
+  aws4-axios@3.4.0(axios@1.21.0(debug@4.4.3)):
     dependencies:
       '@aws-sdk/client-sts': 3.1191.0
       aws4: 1.13.2
@@ -5438,6 +5451,8 @@ snapshots:
   has-tostringtag@1.0.2:
     dependencies:
       has-symbols: 1.1.0
+
+  hash-wasm@4.13.0: {}
 
   hasown@2.0.4:
     dependencies:

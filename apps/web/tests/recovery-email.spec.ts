@@ -35,6 +35,11 @@ test("verifies a recovery address after confirming the current account password"
           registration: "off",
           passwordMinLength: 15,
           passwordRecovery: true,
+          emailCaptcha: false,
+          administratorPasswordEnrollment: false,
+          administratorMfaReset: false,
+          endToEndByDefault: false,
+          accessTokenChoice: false,
         },
       },
     })
@@ -103,6 +108,13 @@ test("verifies a recovery address after confirming the current account password"
       },
     });
   });
+  await page.route(`${api}/email/device`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["x-milestones-owner"]).toBe(signedInOwner);
+    return route.fulfill({
+      json: { data: { device: "known-email-device", expiresAt: "2099-12-31T23:59:59Z" } },
+    });
+  });
   await openPlanning(page, () => page.goto("/"));
   await page.getByRole("button", { name: "Casey Chen menu" }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -121,6 +133,14 @@ test("verifies a recovery address after confirming the current account password"
   await dialog.getByLabel("Email Verification Code").fill(`${code}-${tag}`);
   await dialog.getByRole("button", { name: "Verify Email" }).click();
   await expect(dialog.getByRole("status")).toContainText(`${email} is verified`);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (email) => localStorage.getItem(`milestones.email-device:${location.origin}:${email}`),
+        email
+      )
+    )
+    .toContain("known-email-device");
   await dialog.getByRole("button", { name: "Back to Settings" }).click();
   await expect(page.getByRole("dialog", { name: "Settings" }).getByText(email)).toBeVisible();
 });

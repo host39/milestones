@@ -29,6 +29,7 @@ final class OidcLogin {
     private static OidcLogin browserLogin;
     final Invoke invoke;
     final Server server;
+    final SessionStore.ProviderAccount account;
     private final String issuer;
     private final Server authority;
     private final String client;
@@ -38,9 +39,11 @@ final class OidcLogin {
     private AuthorizationRequest request;
     private boolean exchanged;
 
-    OidcLogin(Invoke invoke, Server server, Activity activity, JSONObject oidc) throws Exception {
+    OidcLogin(Invoke invoke, Server server, Activity activity, JSONObject oidc, SessionStore.ProviderAccount account)
+            throws Exception {
         this.invoke = invoke;
         this.server = server;
+        this.account = account;
         issuer = ReaderPlugin.text(oidc, "issuer", 512);
         authority = authority(issuer);
         if (new URI(issuer).getRawQuery() != null) throw new Server.Failure("OIDC");
@@ -65,7 +68,7 @@ final class OidcLogin {
         endpoint(configuration.tokenEndpoint);
         request = new AuthorizationRequest.Builder(configuration, client, ResponseTypeValues.CODE,
                 Uri.parse(server.origin + CALLBACK)).setScope("openid profile email")
-                .setNonce(bound(nonce)).build();
+                .setPrompt("login").setNonce(bound(nonce)).build();
         if (!"S256".equals(request.codeVerifierChallengeMethod)) throw new Server.Failure("OIDC");
         Intent intent = service.getAuthorizationRequestIntent(request);
         browserLogin = this;

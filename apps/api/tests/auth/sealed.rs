@@ -252,14 +252,14 @@ impl<'a> Device<'a> {
             .client
             .write(
                 "POST",
-                "/api/auth/sharing/changes",
+                "/api/v1/sealed/changes",
                 None,
-                json!(plan.request()),
+                json!({"changes":[],"sharing":{"accountHistory":self.history().await,"groups":plan.request()}}),
             )
             .await;
         assert!(reply.status.is_success(), "{}", reply.body);
         let receipt: Changed =
-            serde_json::from_value(reply.body["data"].clone()).expect("group receipt");
+            serde_json::from_value(reply.body["data"]["groups"].clone()).expect("group receipt");
         self.ring.done(&mut self.trust, *plan, &receipt);
         self.ring.group(id).expect("group saved").clone()
     }
@@ -773,7 +773,11 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             routes += 1;
         }
     }
-    assert_eq!(routes, 18);
+    assert_eq!(routes, 19);
+    assert_eq!(
+        paths["/api/v1/sealed/invitations"]["delete"]["operationId"],
+        "declineAllSpaces"
+    );
     for (method, path) in [
         ("GET", SEALED),
         ("GET", "/api/v1/sealed/plain"),

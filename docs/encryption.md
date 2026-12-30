@@ -27,7 +27,7 @@ The [local AI connector](./mcp.md#backups) can also save a checked backup on you
 
 ### After an Installation Restore
 
-A server restore may bring back older records, keys or shares. An account the server can open opens automatically. If this browser remembers a newer private vault, ask the administrator to confirm the restore before reviewing and unlocking the older vault. The device still needs one of that vault’s unlock methods.
+A server restore may bring back older records, keys or shares. An account the server can open opens automatically. When a private account sees older vault information or sharing history, ask the administrator to confirm the restore before accepting it. The device still needs one of the restored vault’s unlock methods. Review the current members before sharing again, since a restored copy can bring back earlier members.
 
 When the app reports missing work or conflicts, review the server’s current records. You can save the available earlier private planning copy from the recovery notice. Earlier shared copies can stay on the device for recovery work. This release offers no automatic shared replay and no way to open or export an earlier shared copy. **Signing out clears the copies kept by this browser.** Read the recovery notice before signing out or clearing site data.
 

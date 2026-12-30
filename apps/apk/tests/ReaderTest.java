@@ -73,6 +73,44 @@ public final class ReaderTest {
         }
     }
 
+    private static void sessionRenewal(Server server) throws Exception {
+        Session expired = new Session(ORIGIN, OWNER, 1, TOKEN);
+        rejects(() -> server.request(Server.Route.ME, expired, null, null, 0));
+        rejects(() -> new Server("https://other.example.com").sessionStatus(expired));
+        assert server.sessionStatus(expired).equals("{}");
+        assert connection.getURL().toString().equals(ORIGIN + "/api/auth/sessions");
+        assert connection.getRequestMethod().equals("GET");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+        status = 401;
+        rejects(() -> server.sessionStatus(expired));
+        status = 200;
+        rejects(() -> expired.renewed(1));
+        Session renewed = expired.renewed(Long.MAX_VALUE);
+        renewed.check(ORIGIN, OWNER);
+        assert renewed.token.equals(TOKEN);
+
+        status = 204;
+        assert server.request(Server.Route.LOGOUT, renewed, "{}", null, 0).isEmpty();
+        assert connection.getURL().toString().equals(ORIGIN + "/api/auth/logout");
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert !connection.getInstanceFollowRedirects();
+        status = 200;
+    }
+
+    private static void missingVault(Server server, Session session) throws Exception {
+        status = 404;
+        try {
+            server.request(Server.Route.VAULT, session, null, null, 0);
+            throw new AssertionError("an absent vault should not be opened");
+        } catch (Server.Failure absent) {
+            assert absent.code.equals("VAULT_MISSING");
+        } finally {
+            status = 200;
+        }
+    }
+
     private static void sessionRequests(Server server, Session session) throws Exception {
         // An encrypted device must still reach RSAuth for all three operations.
         Session locked = session.with(Server.LOCKED);
@@ -1026,6 +1064,8 @@ public final class ReaderTest {
             assert !connection.getURL().toString().contains(TOKEN);
         }
         sessionRequests(server, session);
+        sessionRenewal(server);
+        missingVault(server, session);
         passwordRequests(server, session);
         taskRequests(server, session, id);
         planning(server, session, id);

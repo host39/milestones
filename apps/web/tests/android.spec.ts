@@ -850,6 +850,46 @@ test("Android signs into an OIDC-only server through the native sign-in command"
   await expect(accountMenu(page)).toBeVisible();
 });
 
+test("Android picks a remembered provider account or names a separate one", async ({ page }) => {
+  const office = { id: "oidc", name: "First account" };
+  const study = { id: "01994860-38b2-7123-8316-78234be12231", name: "Study" };
+  const provider = { origin, password: false, oidc: "Authelia", providerAccounts: [office, study] };
+  const choices: object[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return provider;
+      case "plugin:reader|oidc_sign_in":
+        choices.push(args);
+        return choices.length === 1 ? { code: "PROVIDER_ACCOUNT" } : account;
+      case "plugin:reader|projects":
+      case "plugin:reader|goals":
+        return { items: [], total: 0 };
+      case "plugin:reader|ai_provider":
+        return { data: null };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  const pick = page.getByLabel("Account on this device");
+  const signIn = page.getByRole("button", { name: "Sign In With Authelia" });
+  await pick.selectOption(study.id);
+  await signIn.click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Choose the matching account on the provider’s sign-in page."
+  );
+  await pick.selectOption("new");
+  await expect(signIn).toBeDisabled();
+  await page.getByLabel("Name for this account on this device").fill("Personal");
+  await signIn.click();
+  await expect(accountMenu(page)).toBeVisible();
+  expect(choices).toEqual([
+    { origin, account: study.id },
+    { origin, name: "Personal" },
+  ]);
+});
+
 test("Android signs in with the password worker and reads projects and tasks only over IPC", async ({
   page,
 }) => {
@@ -1038,6 +1078,61 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
   await expect.poll(() => unlocked, { timeout: 15000 }).toBe(true);
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toHaveCount(0);
+});
+
+test("Android requires explicit restore review before opening an unproven private vault", async ({
+  page,
+}) => {
+  const calls: string[] = [];
+  await bridge(page, (name, args) => {
+    calls.push(name);
+    switch (name) {
+      case "plugin:reader|restore":
+        return { ...account, encryption: { ...lockedVault(["recovery_key"]), rollback: true } };
+      case "plugin:reader|unlock":
+        expect(args).toEqual({
+          origin,
+          owner,
+          secret: { kind: "recovery_key", key: "AAAA-BBBB" },
+          stay: true,
+          reviewedKey: kid,
+          reviewedEpoch: 1,
+        });
+        return { ...account, encryption: privateVault };
+      case "plugin:reader|problems":
+        return { items: [] };
+      case "plugin:reader|sync":
+        return {};
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      default:
+        throw new Error(name);
+    }
+  });
+
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "The Server Is Behind" })).toBeVisible();
+  expect(calls).toEqual(["plugin:reader|restore"]);
+  await page.getByRole("button", { name: "A Backup Was Restored" }).click();
+  await page.getByLabel("Recovery Key").fill("AAAA-BBBB");
+  expect(calls).toEqual(["plugin:reader|restore"]);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+});
+
+test("Android keeps refusing an unproven vault that cannot be privately reviewed", async ({
+  page,
+}) => {
+  const calls: string[] = [];
+  await bridge(page, (name) => {
+    calls.push(name);
+    if (name === "plugin:reader|restore") return { ...account, encryption: { state: "unproven" } };
+    throw new Error(name);
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Vault Could Not Be Verified" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "A Backup Was Restored" })).toHaveCount(0);
+  expect(calls).toEqual(["plugin:reader|restore"]);
 });
 
 test("Android asks to unlock an encrypted account and reads nothing before", async ({ page }) => {

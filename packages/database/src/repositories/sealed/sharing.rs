@@ -24,7 +24,7 @@ const LOCK_OWNERS: &str = "SELECT owner_id FROM sealed_accounts
 
 const INSERT_PLACEMENT: &str =
     "INSERT INTO sealed_spaces (id, owner_id, record_id, goal_id, kind, history)
-     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING";
+     VALUES ($1, $2, $3, $4, $5, $6)";
 
 const MOVE_PLACEMENT: &str = "UPDATE sealed_spaces SET goal_id = $4
      WHERE id = $1 AND owner_id = $2 AND record_id = $3 AND kind = $5 AND history = $6";
@@ -35,6 +35,28 @@ const RESERVATIONS: &str = "SELECT id, owner_id, kind FROM record_reservations
 impl PgSealedRepository {
     pub async fn begin_sharing_write(&self) -> DomainResult<Transaction<'static, Postgres>> {
         self.pool.begin_session_write().await
+    }
+
+    pub async fn check_new_groups(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        groups: &[Uuid],
+    ) -> DomainResult<()> {
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let reused: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM sealed_spaces WHERE id = ANY($1) OR record_id = ANY($1))
+                 OR EXISTS (SELECT FROM retired_groups WHERE id = ANY($1))",
+        )
+        .bind(groups)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(failed)?;
+        if reused {
+            return Err(conflict());
+        }
+        Ok(())
     }
 
     pub async fn accept_sharing_invitation(
@@ -65,6 +87,27 @@ impl PgSealedRepository {
         space: Uuid,
     ) -> DomainResult<bool> {
         Self::answer_on(tx, DECLINE, account, space).await
+    }
+
+    pub async fn decline_all_sharing_invitations(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account: ObservedAccount,
+    ) -> DomainResult<()> {
+        Self::lock_observed(tx, account, account.id).await?;
+        let owners: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM sealed_members m USING sealed_spaces s
+             WHERE m.account_id = $1 AND m.accepted_at IS NULL AND s.id = m.space_id
+             RETURNING s.owner_id",
+        )
+        .bind(account.id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(failed)?;
+        for owner in owners.into_iter().collect::<BTreeSet<_>>() {
+            notify(tx, owner).await?;
+        }
+        Ok(())
     }
 
     pub async fn leave_sharing_space(
@@ -311,7 +354,16 @@ impl PgSealedRepository {
                 .bind(history)
                 .execute(&mut **tx)
                 .await
-                .map_err(failed)?
+                .map_err(|error| {
+                    if error
+                        .as_database_error()
+                        .is_some_and(|db| db.is_unique_violation())
+                    {
+                        conflict()
+                    } else {
+                        failed(error)
+                    }
+                })?
                 .rows_affected()
                 != 1
             {

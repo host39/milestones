@@ -1,12 +1,13 @@
 import {
   authRoutes,
   codeForServer,
+  emailChangeBodySchema,
+  emailChangeRequestSchema,
   emailConfirmRequestSchema,
-  emailStartBodySchema,
-  emailStartRequestSchema,
   userBodySchema,
 } from "@rsauth/contracts";
 import { AuthError, ownerPost } from "@web/auth/api";
+import { rememberEmailDevice } from "@web/auth/email-device";
 import { confirmPassword } from "@web/auth/password";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, useState } from "react";
@@ -50,9 +51,9 @@ export function RecoveryEmail({
 
   async function send(email: string) {
     try {
-      const body = emailStartRequestSchema.parse({ email });
+      const body = emailChangeRequestSchema.parse({ email });
       const response = await ownerPost(account.id, authRoutes.emailChange, body);
-      emailStartBodySchema.parse(await response.json());
+      emailChangeBodySchema.parse(await response.json());
       setStage({ kind: "code", email });
     } catch (failure) {
       if (
@@ -79,6 +80,7 @@ export function RecoveryEmail({
     if (data.id !== account.id || !data.email) throw new Error();
     setConfirmed(data.email);
     verified(data.email);
+    void rememberEmailDevice(account.id, data.email);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {

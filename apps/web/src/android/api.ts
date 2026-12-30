@@ -145,6 +145,7 @@ const guest = z.strictObject({
   administratorPasswordEnrollment: z.boolean().optional(),
   administratorMfaReset: z.boolean().optional(),
   oidc: z.string().optional(),
+  providerAccounts: z.array(z.strictObject({ id: z.string(), name: z.string() })).optional(),
   loginUnavailable: z.boolean().optional(),
 });
 const account = z.strictObject({
@@ -334,8 +335,8 @@ export async function openAccountManagement({ origin, owner }: Account) {
   await invoke("plugin:reader|open_account_management", { origin, owner });
 }
 
-export async function signInOidc(origin: string) {
-  return account.parse(await invoke("plugin:reader|oidc_sign_in", { origin }));
+export async function signInOidc(origin: string, choice?: { account: string } | { name: string }) {
+  return account.parse(await invoke("plugin:reader|oidc_sign_in", { origin, ...choice }));
 }
 
 /** `owner` signs in again to an account that is open. */
@@ -1131,6 +1132,12 @@ export function message(error: unknown, passwordRecovery = false, administratorM
       return "Couldn’t open password recovery. Try again on the web.";
     case "OIDC":
       return "Couldn’t complete single sign-on. Try again.";
+    case "PROVIDER_ACCOUNT":
+      return "Choose the matching account on the provider’s sign-in page.";
+    case "PROVIDER_LIMIT":
+      return "This device has reached its limit for remembered accounts on this server.";
+    case "PROVIDER_NAME":
+      return "Choose a different name for this account on this device.";
     case "APPROVAL":
       return "Your account needs approval from a Milestones administrator.";
     case "CANCELLED":

@@ -125,6 +125,7 @@ impl ApiContext {
 
     /// Releases resources. Call once the server has stopped accepting requests.
     pub async fn close(self) {
+        self.auth.drain(Duration::from_secs(10)).await;
         self.db.close().await;
     }
 }

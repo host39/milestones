@@ -4,9 +4,8 @@ import {
   oidcSessionRequestSchema,
   setupStatusBodySchema,
 } from "@rsauth/contracts";
-import { request, sessionBody } from "@web/auth/api";
+import { completeProviderSignIn, request, sessionBody } from "@web/auth/api";
 import { oidcCallback } from "@web/auth/oidc-paths";
-import { rememberName } from "@web/encryption/client";
 import * as oauth from "oauth4webapi";
 import { z } from "zod";
 
@@ -26,6 +25,7 @@ const flowSchema = z.object({
   nonce: z.string().min(1),
   verifier: z.string().min(43).max(128),
   startedAt: z.number().int(),
+  accountLabel: z.string().max(32),
 });
 
 async function provider() {
@@ -64,7 +64,7 @@ const transport = {
 
 const redirectUri = () => new URL(oidcCallback, location.origin).href;
 
-export async function startOidc() {
+export async function startOidc(accountLabel: string) {
   sessionStorage.removeItem(storageKey);
   const { issuer, clientId } = await provider();
   const issuerUrl = new URL(issuer);
@@ -78,6 +78,7 @@ export async function startOidc() {
     nonce: oauth.generateRandomNonce(),
     verifier: oauth.generateRandomCodeVerifier(),
     startedAt: Date.now(),
+    accountLabel,
   };
   const target = new URL(server.authorization_endpoint);
   target.search = new URLSearchParams({
@@ -127,7 +128,7 @@ export async function finishOidc() {
   const body = oidcSessionRequestSchema.parse({ idToken, nonce: flow.nonce });
   const session = await request(authRoutes.oidcSession, body);
   if (session.status !== 200) throw new Error("OIDC sign-in failed.");
-  sessionBody.parse(await session.json());
-  rememberName("oidc");
+  const { data } = sessionBody.parse(await session.json());
+  await completeProviderSignIn("oidc", flow.accountLabel, data.user.id);
   location.replace("/");
 }

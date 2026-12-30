@@ -1,4 +1,5 @@
 import { AuthError, current, logout } from "@web/auth/api";
+import { rememberEmailDevice } from "@web/auth/email-device";
 import { messages } from "@web/auth/messages";
 import { discardExportKey } from "@web/auth/password";
 import { SignIn } from "@web/auth/sign-in";
@@ -44,18 +45,20 @@ function failedSession(
   return { kind: "error", message: sessionError(error) };
 }
 
-// Drop the retired plaintext Home cache. Never create, read or migrate it.
-function discardRetiredHome() {
-  try {
-    indexedDB.deleteDatabase("milestones-home");
-  } catch {
-    // Browsers can deny storage. Session checks must still run.
+// RSAuth now keeps keys in rsauth-kept. The Milestones record and history stores stay in place.
+function discardRetiredCaches() {
+  for (const name of ["milestones-home", "rsauth"]) {
+    try {
+      indexedDB.deleteDatabase(name);
+    } catch {
+      // Browsers can deny storage. Session checks must still run.
+    }
   }
 }
 
 function closeWorkspace() {
   lock();
-  discardRetiredHome();
+  discardRetiredCaches();
 }
 
 export function Session() {
@@ -65,6 +68,15 @@ export function Session() {
   const [cached, setCached] = useState(false);
   const [cleanupFailed, setCleanupFailed] = useState(false);
   const [deniedOwner, setDeniedOwner] = useState<string>();
+  const account =
+    state.kind === "account" && !state.user.pending && !state.user.disabled
+      ? state.user
+      : undefined;
+  const ownerId = account?.id;
+  const email = account?.email;
+  useEffect(() => {
+    if (ownerId && email) void rememberEmailDevice(ownerId, email);
+  }, [ownerId, email]);
   const verifiedOwner = useRef<string | undefined>(undefined);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
@@ -193,7 +205,7 @@ export function Session() {
   }, [changeConnection, refresh]);
 
   useEffect(() => {
-    discardRetiredHome();
+    discardRetiredCaches();
     const events = new BroadcastChannel("milestones.session");
     channel.current = events;
     events.onmessage = ({ data }) => {

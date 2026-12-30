@@ -33,6 +33,9 @@ async function setup(page: Page, options = {}) {
           passwordRecovery: true,
           administratorPasswordEnrollment: true,
           administratorMfaReset: false,
+          emailCaptcha: false,
+          endToEndByDefault: false,
+          accessTokenChoice: false,
           ...options,
         },
       },
@@ -51,15 +54,32 @@ test("requests recovery neutrally and rejects a code for another server before s
   page,
 }) => {
   await setup(page);
+  await page.addInitScript((email) => {
+    localStorage.setItem(
+      `milestones.email-device:${location.origin}:${email}`,
+      JSON.stringify({ data: { device: "known-email-device", expiresAt: "2099-12-31T23:59:59Z" } })
+    );
+  }, email);
   const receipts: string[] = [];
   let resets = 0;
   await page.route(`${api}/password/forgot`, (route) => {
     expect(route.request().headers()["x-milestones-csrf"]).toBe("1");
-    receipts.push(route.request().postDataJSON().email);
-    return route.fulfill({ status: 202, json: { data: { expiresInSecs: 600 } } });
+    const received = route.request().postDataJSON();
+    expect(received).toEqual(
+      received.email === email ? { email, device: "known-email-device" } : { email: otherEmail }
+    );
+    receipts.push(received.email);
+    return route.fulfill({
+      status: 202,
+      json: { data: { expiresInSecs: 600, request: "fixture-request" } },
+    });
   });
   await page.route(`${api}/password/reset`, (route) => {
-    expect(route.request().postDataJSON()).toEqual({ email, code: "23456789" });
+    expect(route.request().postDataJSON()).toEqual({
+      email,
+      code: "23456789",
+      request: "fixture-request",
+    });
     resets++;
     return route.fulfill({
       status: 403,
@@ -88,6 +108,44 @@ test("requests recovery neutrally and rejects a code for another server before s
   expect(resets).toBe(1);
 });
 
+test("sends a bundled CAPTCHA answer when recovery requires one", async ({ page }) => {
+  await setup(page, { emailCaptcha: true });
+  const challenge = {
+    parameters: {
+      algorithm: "PBKDF2/SHA-256",
+      cost: 5000,
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+      keyLength: 32,
+      keyPrefix: "00",
+      nonce: "56e66766314a962a2edc90f0d7df9860",
+      salt: "feffab6fe096dce5752d907aee94b222",
+    },
+    signature: "1".repeat(64),
+  };
+  let challenges = 0;
+  await page.route(`${api}/email/captcha`, (route) => {
+    expect(route.request().method()).toBe("GET");
+    challenges++;
+    return route.fulfill({ json: challenge });
+  });
+  await page.route(`${api}/password/forgot`, (route) => {
+    expect(challenges).toBe(1);
+    const input = route.request().postDataJSON();
+    expect(input.email).toBe(email);
+    expect(JSON.parse(Buffer.from(input.captcha, "base64").toString("utf8")).challenge).toEqual(
+      challenge
+    );
+    return route.fulfill({
+      status: 202,
+      json: { data: { expiresInSecs: 600, request: "captcha-request" } },
+    });
+  });
+  await page.goto(recovery);
+  await page.getByLabel("Email Address").fill(email);
+  await page.getByRole("button", { name: "Send Recovery Email" }).click();
+  await expect(page.getByRole("heading", { name: "Check Your Email" })).toBeVisible();
+});
+
 for (const proof of ["email link", "email code", "administrator link"]) {
   test(`completes OPAQUE enrollment from a clean ${proof}`, async ({ page }) => {
     const administrator = proof === "administrator link";
@@ -104,12 +162,15 @@ for (const proof of ["email link", "email code", "administrator link"]) {
     });
     const password = "a local replacement password";
     await page.route(`${api}/password/forgot`, (route) =>
-      route.fulfill({ status: 202, json: { data: { expiresInSecs: 600 } } })
+      route.fulfill({
+        status: 202,
+        json: { data: { expiresInSecs: 600, request: "fixture-request" } },
+      })
     );
     await page.route(`${api}/password/reset`, (route) => {
       resetCalls++;
       expect(route.request().postDataJSON()).toEqual(
-        byCode ? { email, code: "23456789" } : { token }
+        byCode ? { email, code: "23456789", request: "fixture-request" } : { token }
       );
       if (resetCalls > 1)
         return route.fulfill({ status: 401, json: { error: "Proof used", code: "INVALID_CODE" } });

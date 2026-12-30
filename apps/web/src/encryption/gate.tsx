@@ -77,6 +77,20 @@ async function askLocked(account: Account, exportKey?: string): Promise<State> {
   return { kind: "locked", vault };
 }
 
+function needsRestoreReview(error: unknown): error is EncryptionError {
+  return (
+    error instanceof EncryptionError &&
+    (error.code === "ENCRYPTION_ROLLBACK" || error.code === "ENCRYPTION_UNPROVEN")
+  );
+}
+
+async function reviewVault(error: EncryptionError): Promise<State> {
+  const { data: vault } = vaultResponseSchema.safeParse(await readVault().catch(() => undefined));
+  return vault && !vault.slots.some(({ kind }) => kind === "server")
+    ? { kind: "older", vault }
+    : { kind: "failed", message: explain(error) };
+}
+
 async function ask(account: Account): Promise<State> {
   const exportKey = takeExportKey(account.username);
   try {
@@ -90,18 +104,13 @@ async function ask(account: Account): Promise<State> {
           return await recoverServerKey();
         case "ENCRYPTION_LOCKED":
           return await askLocked(account, exportKey);
-        case "ENCRYPTION_ROLLBACK": {
-          const vault = await readVault();
-          if (vault && !vault.slots.some(({ kind }) => kind === "server"))
-            return { kind: "older", vault };
-          break;
-        }
       }
       throw error;
     }
   } catch (error) {
     if (error instanceof EncryptionError && error.code === "ENCRYPTION_STARTED_OVER")
       return { kind: "startedOver" };
+    if (needsRestoreReview(error)) return reviewVault(error);
     return { kind: "failed", message: explain(error) };
   }
 }
@@ -174,6 +183,7 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
               account={account}
               vault={state.vault}
               opened={() => setState({ kind: "open" })}
+              review={async (error) => setState(await reviewVault(error))}
             />
           ))}
         {state.kind === "startedOver" && (
@@ -211,8 +221,8 @@ export function Gate({ account, signOut, recheck, logoutFailed, children }: Prop
             <PageTitle page="Review Restored Data" />
             <h1>Review Restored Data</h1>
             <p>
-              This server sent an older vault. Confirm with its administrator that a backup was
-              restored before unlocking it.
+              This browser couldn’t verify the server’s vault or sharing history. Confirm with the
+              administrator that a backup was restored before unlocking it.
             </p>
             <p>
               The older database may be missing later work and shares. This browser keeps its
@@ -281,12 +291,14 @@ export function UnlockForm({
   vault,
   opened,
   reviewRestore = false,
+  review,
   children,
 }: {
   account: Account;
   vault: Vault;
   opened: () => void;
   reviewRestore?: boolean;
+  review?: (error: EncryptionError) => Promise<void>;
   children?: ReactNode;
 }) {
   const usable = (kind: string) => vault.slots.some((slot) => slot.kind === kind && !slot.stale);
@@ -302,7 +314,8 @@ export function UnlockForm({
       await unlock(account, vault, await secret(), reviewRestore);
       opened();
     } catch (failure) {
-      setError(explain(failure));
+      if (review && needsRestoreReview(failure)) await review(failure);
+      else setError(explain(failure));
     } finally {
       setBusy(false);
     }
@@ -407,7 +420,12 @@ function ConfirmStartOver({
   );
 }
 
-function Unlock(props: { account: Account; vault: Vault; opened: () => void }) {
+function Unlock(props: {
+  account: Account;
+  vault: Vault;
+  opened: () => void;
+  review: (error: EncryptionError) => Promise<void>;
+}) {
   return (
     <>
       <PageTitle page="Unlock Your Data" />

@@ -337,7 +337,9 @@ async function checkRecoveryReceipt(page: Page) {
   await requestRecovery(page);
   const response = await receipt;
   expect(response.status()).toBe(202);
-  expect(await response.json()).toEqual({ data: { expiresInSecs: 60 } });
+  expect(await response.json()).toEqual({
+    data: { expiresInSecs: 60, request: expect.any(String) },
+  });
 }
 
 async function mailboxCount() {

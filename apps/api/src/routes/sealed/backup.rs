@@ -143,7 +143,7 @@ async fn scratch(state: &AppState) -> DomainResult<(File, File)> {
     Ok((File::from_std(file), File::from_std(reader)))
 }
 
-async fn stage(request: Request, state: &AppState) -> Result<Request, HttpError> {
+async fn stage(request: Request, state: &AppState) -> Result<(Request, usize), HttpError> {
     if request
         .headers()
         .get(CONTENT_LENGTH)
@@ -163,17 +163,20 @@ async fn stage(request: Request, state: &AppState) -> Result<Request, HttpError>
     }
     writer.flush().await.map_err(storage_error)?;
     reader.rewind().await.map_err(storage_error)?;
-    Ok(Request::from_parts(parts, body(reader)))
+    Ok((
+        Request::from_parts(parts, body(reader)),
+        MAX_BODY - remaining,
+    ))
 }
 
 pub(super) async fn receive<T: DeserializeOwned>(
     request: Request,
     state: &AppState,
     caller: Caller,
-) -> Result<(T, Arc<Work>), HttpError> {
+) -> Result<(T, Arc<Work>, rsauth::HeldBody), HttpError> {
     let queue = &state.encryption.restores;
     let turn = queue.reserve(caller.user_id).await?;
-    let request = tokio::time::timeout(RECEIVE, stage(request, state))
+    let (request, bytes) = tokio::time::timeout(RECEIVE, stage(request, state))
         .await
         .map_err(|_| HttpError::Status {
             status: StatusCode::REQUEST_TIMEOUT,
@@ -181,8 +184,14 @@ pub(super) async fn receive<T: DeserializeOwned>(
             code: "REQUEST_TIMEOUT",
         })??;
     let permit = Arc::new(queue.start(turn).await);
+    let mut held = state
+        .encryption
+        .auth
+        .service()
+        .hold_body(caller.user_id.into());
+    held.take(bytes)?;
     let JsonBody(input) = JsonBody::<T>::from_request(request, state).await?;
-    Ok((input, permit))
+    Ok((input, permit, held))
 }
 
 /// Saves a large edit or a restored backup, all of it or none. The request has a byte limit
@@ -221,7 +230,7 @@ async fn restore(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| peer.ip());
     let user = request.extensions().get::<AuthUser>().cloned();
-    let (input, _permit) = receive::<SaveSealedRequest>(request, &state, caller).await?;
+    let (input, _permit, _held) = receive::<SaveSealedRequest>(request, &state, caller).await?;
     if input.sharing.is_some() {
         let user = user.as_ref().ok_or_else(crate::hosted::write_required)?;
         return sharing_save(

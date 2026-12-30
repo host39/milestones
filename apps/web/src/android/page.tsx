@@ -27,6 +27,75 @@ function session(connection?: Connection) {
   return connection && "owner" in connection ? { account: connection } : { guest: connection };
 }
 
+function ProviderSignIn({
+  origin,
+  provider,
+  accounts = [],
+  busy,
+  password,
+  update,
+}: {
+  origin: string;
+  provider: string;
+  accounts?: { id: string; name: string }[];
+  busy: boolean;
+  password: boolean;
+  update: (action: () => Promise<Account>) => Promise<void>;
+}) {
+  const [providerAccount, setProviderAccount] = useState("");
+  const [providerName, setProviderName] = useState("");
+  const selectedProvider =
+    providerAccount === "new" || accounts.some(({ id }) => id === providerAccount)
+      ? providerAccount
+      : accounts[0]?.id;
+  return (
+    <>
+      {accounts.length > 0 && (
+        <label>
+          Account on this device
+          <select
+            value={selectedProvider}
+            onChange={(event) => setProviderAccount(event.currentTarget.value)}
+          >
+            {accounts.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+            <option value="new">Add Another Account</option>
+          </select>
+        </label>
+      )}
+      {selectedProvider === "new" && (
+        <label>
+          Name for this account on this device
+          <input
+            value={providerName}
+            maxLength={64}
+            onChange={(event) => setProviderName(event.currentTarget.value)}
+          />
+        </label>
+      )}
+      <button
+        type="button"
+        className={password ? "control" : "primary"}
+        disabled={selectedProvider === "new" && !providerName.trim()}
+        onClick={() => {
+          const choice =
+            selectedProvider === "new"
+              ? { name: providerName.trim() }
+              : selectedProvider
+                ? { account: selectedProvider }
+                : undefined;
+          void update(() => signInOidc(origin, choice));
+        }}
+      >
+        {busy ? messages.working : `Sign In With ${provider}`}
+      </button>
+    </>
+  );
+}
+
 function SignInForm({
   title,
   guest,
@@ -133,16 +202,15 @@ function SignInForm({
           )}
           {recoveryError && <p role="alert">{recoveryError}</p>}
           {guest.origin && guest.oidc && (
-            <button
-              type="button"
-              className={password ? "control" : "primary"}
-              onClick={() => {
-                const origin = guest.origin;
-                if (origin) void update(() => signInOidc(origin));
-              }}
-            >
-              {busy ? messages.working : `Sign In With ${guest.oidc}`}
-            </button>
+            <ProviderSignIn
+              key={guest.origin}
+              origin={guest.origin}
+              provider={guest.oidc}
+              accounts={guest.providerAccounts}
+              busy={busy}
+              password={password}
+              update={update}
+            />
           )}
           {guest.origin && (
             <button type="button" className="text-button" onClick={changeServer}>
@@ -216,7 +284,8 @@ export default function Android() {
     const visible = () => {
       if (document.hidden) return hide();
       // Coming back with a copied passphrase must not start the unlock screen over.
-      if (account && !locked) verify();
+      if (account && Date.now() >= account.expires) recheck();
+      else if (account && !locked) verify();
       setHidden(false);
     };
     const show = (event: PageTransitionEvent) => {
@@ -224,7 +293,10 @@ export default function Android() {
     };
     const timer =
       account && !hidden
-        ? window.setTimeout(verify, Math.min(2147483647, Math.max(0, account.expires - Date.now())))
+        ? window.setTimeout(
+            () => (Date.now() >= account.expires ? recheck() : verify()),
+            Math.min(2147483647, Math.max(0, account.expires - Date.now()))
+          )
         : undefined;
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("pagehide", hide);
@@ -235,7 +307,7 @@ export default function Android() {
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", show);
     };
-  }, [account, hidden, locked, verify]);
+  }, [account, hidden, locked, recheck, verify]);
 
   const signOut = () => {
     navigate("/", { replace: true });

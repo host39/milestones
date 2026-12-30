@@ -78,27 +78,9 @@ impl Encryption {
         asker: SharingAsker<'_>,
         rows: &SpaceChanges,
         changes: &[SealedChange],
-        batch: Option<rsauth::vault::SharingChanges>,
+        batch: Option<rsauth::contracts::SharingChangesRequest>,
     ) -> Result<SavedRecordsDto, HttpError> {
-        let actor = match &asker {
-            SharingAsker::Person(person) => person.user_id.as_uuid(),
-            SharingAsker::Job(job) => job.user().as_uuid(),
-        };
-        if actor != account {
-            return Err(AuthError::Unauthorized.into());
-        }
-        if matches!(&asker, SharingAsker::Job(_))
-            && (!rows.invited.is_empty()
-                || !rows.removed.is_empty()
-                || !rows.ended.is_empty()
-                || batch.as_ref().is_some_and(|batch| !batch.delete.is_empty()))
-        {
-            return Err(HttpError::Status {
-                status: axum::http::StatusCode::FORBIDDEN,
-                message: "This operation needs an unlocked device.",
-                code: "HOSTED_OPERATION_UNAVAILABLE",
-            });
-        }
+        authorize_sharing_write(account, &asker, rows, batch.as_ref())?;
         rows.check(account, changes, batch.is_some())?;
         for (_, member, title) in &rows.invited {
             self.service
@@ -106,11 +88,13 @@ impl Encryption {
         }
         let mut ids = Vec::new();
         let mut affected = Vec::new();
+        let mut new_groups = Vec::new();
         let mut deleted = Vec::new();
         if let Some(batch) = &batch {
             for group in &batch.groups {
                 let id = GroupId::parse(&group.id, "groups")?;
                 ids.push(id);
+                new_groups.extend(group.new.then_some(id.as_uuid()));
                 affected.push(id.as_uuid());
             }
             for group in &batch.delete {
@@ -157,7 +141,7 @@ impl Encryption {
         let mut tx = self.records.begin_sharing_write().await?;
         let mut sharing = self.auth.sharing_on(&mut tx);
         let groups = if let Some(batch) = batch {
-            let input = rsauth::vault::to_changes(batch);
+            let input = batch.into();
             let changed = match &asker {
                 SharingAsker::Person(person) => sharing.change_groups(person, &input).await?,
                 SharingAsker::Job(job) => sharing.change_groups_for(job, &input).await?,
@@ -178,6 +162,7 @@ impl Encryption {
                 admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
             }
         }
+        self.records.check_new_groups(&mut tx, &new_groups).await?;
         let spaces = self
             .records
             .save_sharing_rows(&mut tx, account, rows, changes, &places, &affected)
@@ -302,9 +287,37 @@ pub(crate) fn refused(refusal: Refusal) -> HttpError {
     DomainError::business_rule(refusal.to_string(), refusal.code()).into()
 }
 
+fn authorize_sharing_write(
+    account: Uuid,
+    asker: &SharingAsker<'_>,
+    rows: &SpaceChanges,
+    batch: Option<&rsauth::contracts::SharingChangesRequest>,
+) -> Result<(), HttpError> {
+    let actor = match asker {
+        SharingAsker::Person(person) => person.user_id.as_uuid(),
+        SharingAsker::Job(job) => job.user().as_uuid(),
+    };
+    if actor != account {
+        return Err(AuthError::Unauthorized.into());
+    }
+    if matches!(asker, SharingAsker::Job(_))
+        && (!rows.invited.is_empty()
+            || !rows.removed.is_empty()
+            || !rows.ended.is_empty()
+            || batch.is_some_and(|batch| !batch.delete.is_empty()))
+    {
+        return Err(HttpError::Status {
+            status: axum::http::StatusCode::FORBIDDEN,
+            message: "This operation needs an unlocked device.",
+            code: "HOSTED_OPERATION_UNAVAILABLE",
+        });
+    }
+    Ok(())
+}
+
 fn check_group_edits(
     rows: &SpaceChanges,
-    batch: &rsauth::vault::SharingChanges,
+    batch: &rsauth::contracts::SharingChangesRequest,
 ) -> Result<(), HttpError> {
     for edit in &batch.groups {
         let group = GroupId::parse(&edit.id, "groups")?.as_uuid();
@@ -365,6 +378,11 @@ pub(crate) async fn guard_provider_writes(
         .get::<OriginalUri>()
         .map_or_else(|| request.uri().path(), |uri| uri.0.path());
     let path = path.strip_prefix("/web").unwrap_or(path);
+    if (path == "/api/auth/sharing/changes" && request.method() == Method::POST)
+        || (path == "/api/auth/sharing/invitations" && request.method() == Method::DELETE)
+    {
+        return Err(AuthError::not_found("Route").into());
+    }
     let Some(target) = provider_write(path, request.method()) else {
         return Ok(next.run(request).await);
     };
@@ -408,7 +426,14 @@ fn provider_write(path: &str, method: &Method) -> Option<Option<Uuid>> {
         | "vault/server"
         | "vault/start-over"
         | "opaque/password/finish" => Some(None),
-        token if *method == Method::DELETE && token.starts_with("tokens/") => Some(None),
+        route
+            if *method == Method::DELETE
+                && (route == "mfa/totp"
+                    || route.starts_with("mfa/webauthn/")
+                    || route.starts_with("tokens/")) =>
+        {
+            Some(None)
+        }
         _ => None,
     }
 }
