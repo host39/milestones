@@ -92,8 +92,10 @@ async fn thirty_senders_cannot_fill_disk_or_leak_slots(pool: DbPool) {
 
     // No Content-Length. Grow the charge as each frame arrives and release
     // the whole rejected reservation before a retry at the exact limit.
+    let rejected =
+        upload_after_cancellation(&owner, &path, fixture(vec![0; 20_001 - overhead])).await;
     failure(
-        &upload(&owner, &path, fixture(vec![0; 20_001 - overhead])).await,
+        &rejected,
         StatusCode::UNPROCESSABLE_ENTITY,
         "ATTACHMENT_QUOTA_EXCEEDED",
     );
@@ -106,6 +108,22 @@ async fn thirty_senders_cannot_fill_disk_or_leak_slots(pool: DbPool) {
     );
     assert_eq!(reserved(&pool).await, (0, 0));
     tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+async fn upload_after_cancellation(device: &Device<'_>, path: &str, bytes: Vec<u8>) -> Reply {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let reply = upload(device, path, bytes.clone()).await;
+            if reply.status != StatusCode::TOO_MANY_REQUESTS || reply.body["code"] != "UPLOAD_BUSY"
+            {
+                return reply;
+            }
+            // Cancellation releases the caller slot after removing its pending file.
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("cancelled uploads released their slots")
 }
 
 async fn upload(device: &Device<'_>, path: &str, bytes: Vec<u8>) -> Reply {
