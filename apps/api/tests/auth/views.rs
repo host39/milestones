@@ -4,10 +4,13 @@ mod limits;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
+use milestones_client::Engine;
 use milestones_database::DbPool;
 use milestones_middleware::VIEW_REVISION_HEADER;
 use serde_json::{Value, json};
 
+use crate::backups::preview_after;
+use crate::encrypted::{Line, line, start};
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
 use crate::tasks::{
     FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project,
@@ -304,6 +307,13 @@ async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(p
     assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
     assert_eq!(moved.headers[ETAG], SECOND);
     assert_view_order(&owner, &board, [front, card]).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    assert_eq!(
+        preview_after(&device, "reordering a board card")
+            .await
+            .tasks,
+        2
+    );
 
     let lane = json!({"kind":"status","status":"todo"});
     let limits = owner
@@ -316,6 +326,7 @@ async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(p
         .await;
     assert_eq!(limits.status, StatusCode::NO_CONTENT, "{}", limits.body);
     assert_eq!(limits.headers[ETAG], THIRD);
+    preview_after(&device, "setting a board limit").await;
     let sort = json!([{"field":"priority","direction":"desc"}]);
     let field_id = data(&field, "id");
     let saved = owner
@@ -363,6 +374,7 @@ async fn duplicate_view_preserves_settings_and_requires_a_current_owned_source(p
         .write("POST", &command, Some(FOURTH), Value::Null)
         .await;
     assert_eq!(result.status, StatusCode::CREATED);
+    preview_after(&device, "duplicating a configured board").await;
     let copy_id = data(&result.body, "id");
     assert_ne!(copy_id, board_id);
     let location = format!("{list}/{copy_id}");
@@ -872,6 +884,7 @@ async fn assert_custom_board_write_guards(
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn roadmap_date_sources_patch_independently(pool: DbPool) {
     let (router, user, admin) = sessions(pool).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -925,7 +938,7 @@ async fn roadmap_date_sources_patch_independently(pool: DbPool) {
     assert_eq!(selected.headers[ETAG], SECOND);
     assert_eq!(selected.body["data"]["roadmapStartFieldId"], start);
     assert_eq!(selected.body["data"]["roadmapEndFieldId"], end);
-    edit_roadmap_dates(&owner, &project, &path, start, end).await;
+    edit_roadmap_dates(&device, &owner, &project, &path, start, end).await;
     failure(
         &other.get(&format!("{path}/roadmap-tasks")).await,
         StatusCode::NOT_FOUND,
@@ -1049,7 +1062,8 @@ async fn custom_board_column_move_updates_order_and_field_without_changing_statu
     );
     assert_board_read_scope(&owner, &other, &board, board_id).await;
     assert_board_pages(&owner, &board, &created["data"], field_id, choices).await;
-    assert_column_move(&owner, &board, &task, task_id, field_id, option).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    assert_column_move(&device, &owner, &board, &task, task_id, field_id, option).await;
     assert_archived_board_read(&owner, &project, &board, task_id).await;
 }
 
@@ -1130,6 +1144,7 @@ async fn assert_archived_board_read(owner: &Client<'_>, project: &str, board: &s
 }
 
 async fn assert_column_move(
+    device: &Engine<Line>,
     owner: &Client<'_>,
     board: &str,
     task: &str,
@@ -1175,6 +1190,7 @@ async fn assert_column_move(
         page.body["data"]["items"],
         json!([{"task":item.body["data"],"columnId":option}])
     );
+    preview_after(device, "moving a card into a custom column").await;
     failure(
         &owner.write("POST", &path, Some(THIRD), input.clone()).await,
         StatusCode::PRECONDITION_FAILED,
@@ -1188,6 +1204,7 @@ async fn assert_column_move(
     let selected = owner.get(&format!("{task}/fields/{field_id}")).await;
     assert_eq!(selected.headers[ETAG], THIRD);
     assert!(selected.body["data"].is_null());
+    preview_after(device, "moving a card into the unassigned column").await;
 }
 
 struct IterationBoard {
@@ -1366,7 +1383,14 @@ async fn assert_iteration_move(owner: &Client<'_>, board: &IterationBoard, forei
     assert_eq!(page["items"][0]["columnId"], Value::Null);
 }
 
-async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start: &str, end: &str) {
+async fn edit_roadmap_dates(
+    device: &Engine<Line>,
+    owner: &Client<'_>,
+    project: &str,
+    view: &str,
+    start: &str,
+    end: &str,
+) {
     let (task, created) = create_item(
         owner,
         &format!("{project}/tasks"),
@@ -1388,6 +1412,7 @@ async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start
         assert_eq!(value.body["data"]["value"], input[key]);
     }
     assert_effective_roadmap_dates(owner, view, &task, &input).await;
+    preview_after(device, "setting custom roadmap dates").await;
     failure(
         &owner.write("PUT", &path, Some(SECOND), input).await,
         StatusCode::PRECONDITION_FAILED,
@@ -1403,6 +1428,7 @@ async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start
     assert_eq!(row["start"], Value::Null);
     assert_eq!(row["end"], Value::Null);
     assert_eq!(row["task"]["revision"], "3");
+    preview_after(device, "clearing custom roadmap dates").await;
 }
 
 async fn reject_invalid_roadmap_dates(owner: &Client<'_>, path: &str, field: &str, input: &Value) {

@@ -21,6 +21,7 @@ use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use milestones_api::LocalAttachments;
 use milestones_client::{BackupChoice, Engine};
+use milestones_contracts::BackupPreviewDto;
 use milestones_core::{BoxError, LinkApp, MAX_BACKUP_ATTACHMENTS};
 use milestones_database::{DbPool, operations::migrate};
 use serde_json::{Value, json};
@@ -683,6 +684,23 @@ const FULL: BackupChoice = BackupChoice {
     projects: None,
     include_attachments: true,
 };
+
+pub async fn preview_after(device: &Engine<Line>, mutation: &str) -> BackupPreviewDto {
+    let bytes = device
+        .back_up(&FULL, None)
+        .await
+        .unwrap_or_else(|fault| panic!("export after {mutation}: {}", fault.code()));
+    let preview = device
+        .preview_backup(bytes, None)
+        .await
+        .unwrap_or_else(|fault| panic!("preview after {mutation}: {}", fault.code()));
+    assert!(preview.omissions.is_none(), "omissions after {mutation}");
+    assert!(
+        preview.replacement_token.is_some(),
+        "full preview after {mutation}"
+    );
+    preview
+}
 
 async fn put_photo(device: &Engine<Line>, path: &str, name: &str, bytes: &[u8]) -> String {
     let photo = device.upload(path, name, "image/png", bytes).await;

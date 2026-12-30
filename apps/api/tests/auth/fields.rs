@@ -4,6 +4,7 @@ use axum::http::header::ETAG;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
+use crate::backups::preview_after;
 use crate::encrypted::{line, start};
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
 use crate::tasks::{
@@ -621,6 +622,14 @@ async fn option_order_and_task_selection_have_separate_revisions(pool: DbPool) {
     let selected = owner.get(&value_path).await;
     assert_eq!(selected.headers[ETAG], SECOND);
     assert_eq!(selected.body, json!({"data":value}));
+    let remaining = json!({"options":[red]});
+    let removed = owner
+        .write("PUT", &path, Some(THIRD), remaining.clone())
+        .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    assert_eq!(removed.body, json!({"data":remaining}));
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    preview_after(&device, "removing an unused select option").await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -1216,6 +1225,7 @@ async fn retired_and_disabled_calendars_do_not_generate(pool: DbPool) {
                     .status,
                 StatusCode::NO_CONTENT
             );
+            preview_after(&device, "retiring an iteration calendar").await;
         } else {
             assert_eq!(
                 owner

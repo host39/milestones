@@ -8,7 +8,9 @@ use axum::http::header::{ETAG, LOCATION};
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
+use crate::backups::preview_after;
 use crate::data;
+use crate::encrypted::{line, start};
 use crate::resources::{Client, FIRST, failure, sessions};
 use crate::sharing::{account, join};
 use crate::tasks::project;
@@ -247,6 +249,12 @@ async fn a_project_is_copied_with_and_without_its_tasks(pool: DbPool) {
 
     let plain = owner.write("POST", &action, None, copy(false)).await;
     assert_eq!(plain.status, StatusCode::CREATED, "{}", plain.body);
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    let preview = preview_after(&device, "copying a project without tasks").await;
+    assert_eq!(
+        (preview.projects, preview.tasks, preview.subtasks),
+        (2, 1, 1)
+    );
     let plain = plain.headers[LOCATION].to_str().expect("project URL");
     assert_eq!(owner.get(&privacy(plain)).await.body["data"], excluded);
     let listed = owner.get(&format!("{plain}/tasks")).await.body;
@@ -254,6 +262,11 @@ async fn a_project_is_copied_with_and_without_its_tasks(pool: DbPool) {
 
     let created = owner.write("POST", &action, None, copy(true)).await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let preview = preview_after(&device, "copying a project with tasks").await;
+    assert_eq!(
+        (preview.projects, preview.tasks, preview.subtasks),
+        (3, 2, 2)
+    );
     let copied = &created.body["data"];
     assert_eq!(
         [

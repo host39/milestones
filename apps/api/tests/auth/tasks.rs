@@ -1,10 +1,13 @@
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
 use axum::{Router, body::Body};
+use milestones_client::Engine;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::backups::preview_after;
+use crate::encrypted::{Line, line, start};
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
 use crate::sealed::work_tombstone;
 use crate::{data, projects, read, request, send, unauthorized};
@@ -327,7 +330,13 @@ async fn plan(client: &Client<'_>, path: &str) {
     assert_eq!(client.get(path).await.body, changed.body);
 }
 
-async fn completion(client: &Client<'_>, project: &str, collection: &str, path: &str) {
+async fn completion(
+    client: &Client<'_>,
+    device: &Engine<Line>,
+    project: &str,
+    collection: &str,
+    path: &str,
+) {
     let cleared =
         json!({"start":null,"end":null,"estimate":null,"trackedMinutes":null,"status":"done"});
     let done = client.write("PATCH", path, Some(SECOND), cleared).await;
@@ -341,6 +350,7 @@ async fn completion(client: &Client<'_>, project: &str, collection: &str, path: 
     let completed = client.get(project).await;
     assert_eq!(completed.headers[ETAG], THIRD);
     assert_eq!(completed.body["data"]["status"], "completed");
+    preview_after(device, "completing a task and clearing its dates").await;
     for filter in ["is:done", "status:done"] {
         let reply = client
             .get(&format!("/api/v1/projects?filter={filter}"))
@@ -359,6 +369,7 @@ async fn completion(client: &Client<'_>, project: &str, collection: &str, path: 
         .write("PATCH", path, Some(THIRD), json!({"status":"todo"}))
         .await;
     assert_eq!(todo.headers[ETAG], FOURTH);
+    preview_after(device, "reopening a task").await;
 }
 
 async fn paging(client: &Client<'_>, collection: &str, path: &str) {
@@ -415,6 +426,8 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
         json!({"items":[],"total":0})
     );
     let path = create(&owner, &collection, project_id).await;
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    assert_eq!(preview_after(&device, "creating a task").await.tasks, 1);
     let id = path.rsplit('/').next().expect("task ID");
     unavailable(&other, &collection).await;
     unavailable(&owner, COLLECTION).await;
@@ -425,13 +438,15 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
     assert_eq!(owner.get(&format!("{wrong}/tasks")).await.body["total"], 0);
     assert_eq!(owner.get(&parent).await.headers[ETAG], SECOND);
     plan(&owner, &path).await;
+    preview_after(&device, "planning a task").await;
     assert_eq!(owner.get(&parent).await.headers[ETAG], SECOND);
-    completion(&owner, &parent, &collection, &path).await;
+    completion(&owner, &device, &parent, &collection, &path).await;
     let deleted = owner
         .write("DELETE", &path, Some(FOURTH), Value::Null)
         .await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     assert!(deleted.body.is_null());
+    assert_eq!(preview_after(&device, "deleting a task").await.tasks, 1);
     hidden(&owner, &path).await;
     assert_eq!(owner.get(&collection).await.body["total"], 1);
     assert_eq!(owner.get(&parent).await.headers[ETAG], "\"6\"");
@@ -451,8 +466,13 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
         .write("DELETE", &parent, Some("\"6\""), Value::Null)
         .await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    assert_eq!(preview_after(&device, "deleting a project").await.tasks, 0);
     unavailable(&owner, &collection).await;
     batch(&owner, &other).await;
+    assert_eq!(
+        preview_after(&device, "bulk task completion").await.tasks,
+        2
+    );
 }
 
 #[sqlx::test(migrations = false)]
