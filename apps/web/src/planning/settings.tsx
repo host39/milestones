@@ -1,4 +1,5 @@
 import type { UserResponse } from "@rsauth/contracts";
+import { AdminAccountSettings } from "@web/auth/admin-accounts";
 import { readSetup } from "@web/auth/api";
 import { PasswordSettings } from "@web/auth/password-settings";
 import { RecoveryEmail } from "@web/auth/recovery-email";
@@ -43,6 +44,7 @@ function AccountDetails({ account }: { account: Account }) {
 
 export function Settings({
   account,
+  administrator,
   appearance,
   setAppearance,
   backup,
@@ -50,6 +52,7 @@ export function Settings({
   close,
 }: {
   account: Account;
+  administrator?: boolean;
   appearance: AppearanceSettings;
   setAppearance: (settings: AppearanceSettings) => void;
   backup: BackupAccess;
@@ -57,7 +60,14 @@ export function Settings({
   close: () => void;
 }) {
   const [screen, setScreen] = useState<
-    "export" | "import" | "apps" | "encryption" | "sessions" | "password" | "recovery-email"
+    | "export"
+    | "import"
+    | "apps"
+    | "encryption"
+    | "sessions"
+    | "password"
+    | "recovery-email"
+    | "admin-accounts"
   >();
   const verified = backup.connection.phase === "verified";
   const [verifiedEmail, setVerifiedEmail] = useState<string>();
@@ -73,6 +83,8 @@ export function Settings({
     return () => controller.abort();
   }, [verified]);
   const back = () => setScreen(undefined);
+  if (screen === "admin-accounts" && administrator && verified)
+    return <AdminAccountSettings owner={account.id} expire={backup.expire} close={back} />;
   if (screen === "sessions")
     return <SessionSettings owner={account.id} expire={backup.expire} close={back} />;
   if (screen === "password")
@@ -112,19 +124,18 @@ export function Settings({
         close={back}
       />
     );
-  if (screen) return <Backup {...backup} username={account.username} mode={screen} close={back} />;
+  if (screen && screen !== "admin-accounts")
+    return <Backup {...backup} username={account.username} mode={screen} close={back} />;
   return (
     <Modal title="Settings" variant="small-dialog" close={close}>
       <div className="dialog-form">
         {verified && <AccountDetails account={{ ...account, email }} />}
         <Appearance data={appearance} save={setAppearance} />
         {verified && (
-          <button type="button" className="control" onClick={() => setScreen("encryption")}>
-            Encryption
-          </button>
-        )}
-        {verified && (
           <>
+            <button type="button" className="control" onClick={() => setScreen("encryption")}>
+              Encryption
+            </button>
             <button type="button" className="control" onClick={() => setScreen("password")}>
               Change Password
             </button>
@@ -136,13 +147,14 @@ export function Settings({
             <button type="button" className="control" onClick={() => setScreen("apps")}>
               Connected AI Apps
             </button>
-          </>
-        )}
-        {verified && (
-          <>
             <button type="button" className="control" onClick={() => setScreen("sessions")}>
               Active Sessions
             </button>
+            {administrator && (
+              <button type="button" className="control" onClick={() => setScreen("admin-accounts")}>
+                Manage Accounts
+              </button>
+            )}
             <button type="button" className="control" onClick={() => setScreen("export")}>
               Download Backup
             </button>

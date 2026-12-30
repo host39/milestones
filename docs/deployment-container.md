@@ -93,7 +93,7 @@ identity_providers:
         id_token_signed_response_alg: 'RS256'
 ```
 
-A person's first provider sign-in creates a separate Milestones account pending approval unless you set `AUTH_OIDC_NEW_ACCOUNTS=active`. An administrator with an authenticated API session can approve a pending account using `POST /api/admin/users/{id}/approve`. Signing out in Milestones ends its own session. Disable the account in Milestones as well if you revoke access at the provider.
+A person's first provider sign-in creates a separate Milestones account pending approval unless you set `AUTH_OIDC_NEW_ACCOUNTS=active`. An administrator can approve a pending account in **Settings → Manage Accounts** in a browser. This panel also disables or re-enables access. Disabling ends the account’s active sessions. Complete any second-factor check required by the server before managing accounts. Signing out in Milestones ends its own session. Disable the account in Milestones as well if you revoke access at the provider.
 
 RSAuth identifies accounts by the issuer and subject in the ID token. With the Authelia configuration above, Milestones uses a name based on the provider subject and creates the account without an email address. Authelia serves profile and email claims through its UserInfo endpoint. Milestones currently reads profile hints from the ID token during first sign-in.
 

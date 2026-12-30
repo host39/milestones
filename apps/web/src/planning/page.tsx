@@ -1,4 +1,5 @@
 import type { GoalDto, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
+import type { UserResponse } from "@rsauth/contracts";
 import { ApiError } from "@web/api/errors";
 import {
   getTask,
@@ -77,7 +78,7 @@ import { Link, useLocation, useMatch, useNavigate, useSearchParams } from "react
 type Dialog = "inbox" | "settings" | "help" | "picker" | "search" | "assistant" | "new";
 
 type Props = {
-  account: Account;
+  account: Account & Pick<UserResponse, "role">;
   logoutFailed: boolean;
   signOut: () => void;
   recheck: () => void;
@@ -807,6 +808,7 @@ function Page({
       {dialog === "settings" && (
         <Settings
           account={account}
+          administrator={account.role === "administrator"}
           refreshAccount={recheckStream}
           appearance={appearance}
           setAppearance={setAppearance}
