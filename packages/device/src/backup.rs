@@ -107,6 +107,7 @@ struct Reader<'a> {
     rows: BTreeMap<&'static str, Vec<String>>,
     files: Vec<Attachment>,
     omissions: BTreeSet<(RecordKind, Uuid)>,
+    omitted_work: BTreeSet<Uuid>,
 }
 
 impl<'a> Reader<'a> {
@@ -144,9 +145,37 @@ impl<'a> Reader<'a> {
     }
 
     fn work(&self) -> Vec<&'a WorkRow> {
-        let rows = self.data.work.values();
-        rows.filter(|row| self.has(row.record(), row.parent.project_id()))
+        self.data
+            .work
+            .iter()
+            .filter(|(id, row)| {
+                !self.omitted_work.contains(id) && self.has(row.record(), row.parent.project_id())
+            })
+            .map(|(_, row)| row)
             .collect()
+    }
+
+    fn omits_work_target(&self, id: Uuid, task: bool) -> DomainResult<bool> {
+        if !self.omitted_work.contains(&id) {
+            return Ok(false);
+        }
+        if self
+            .data
+            .work
+            .get(id)
+            .is_some_and(|row| row.is_task() != task)
+        {
+            return Err(inconsistent_parent());
+        }
+        Ok(true)
+    }
+
+    fn omits_endpoint(&self, target: DependencyId) -> DomainResult<bool> {
+        match target {
+            DependencyId::Project(_) => Ok(false),
+            DependencyId::Task(id) => self.omits_work_target(id, true),
+            DependencyId::Subtask(id) => self.omits_work_target(id, false),
+        }
     }
 
     /// The database orders what belongs to a field by project and field.
@@ -171,7 +200,7 @@ impl<'a> Reader<'a> {
         history.extend(self.read_work()?);
         self.read_fields()?;
         self.read_views()?;
-        self.read_links();
+        self.read_links()?;
         if self.selected.is_none() {
             history.extend(self.read_tombstones());
         }
@@ -442,17 +471,32 @@ impl<'a> Reader<'a> {
     }
 
     /// Labels, dependencies and attachments.
-    fn read_links(&mut self) {
+    fn read_links(&mut self) -> DomainResult<()> {
         let data = self.data;
+        let owner = self.owner;
         let work: HashMap<Uuid, &WorkRow> =
             self.work().into_iter().map(|row| (row.id(), row)).collect();
-        let assignments: Vec<_> = data
+        let mut assignments = Vec::new();
+        for assignment in data
             .assignments
             .values()
-            .filter(|row| {
-                is_live(row.record(), self.owner) && work.contains_key(&row.scope().item_id)
-            })
-            .collect();
+            .filter(|row| is_live(row.record(), owner))
+        {
+            let scope = assignment.scope();
+            if self.omits_work_target(scope.item_id, scope.parent.task_id().is_none())? {
+                if data
+                    .work
+                    .get(scope.item_id)
+                    .is_some_and(|row| row.parent != scope.parent)
+                {
+                    return Err(inconsistent_parent());
+                }
+                self.omissions
+                    .insert((RecordKind::LabelAssignment, assignment.id()));
+            } else if work.contains_key(&scope.item_id) {
+                assignments.push(assignment);
+            }
+        }
         let assigned: BTreeSet<Uuid> = assignments.iter().map(|row| row.label_id()).collect();
         for label in data.labels.values() {
             let project = label.scope().project_id();
@@ -489,11 +533,22 @@ impl<'a> Reader<'a> {
             self.push_record("labelAssignments", assignment.record(), row);
         }
         let projects: BTreeSet<Uuid> = self.projects().iter().map(|row| row.id()).collect();
-        for dependency in data.dependencies.values() {
+        for dependency in data
+            .dependencies
+            .values()
+            .filter(|row| is_live(row.record(), owner))
+        {
+            let blocker_omitted = self.omits_endpoint(dependency.blocker())?;
+            let blocked_omitted = self.omits_endpoint(dependency.blocked())?;
+            if blocker_omitted || blocked_omitted {
+                self.omissions
+                    .insert((RecordKind::Dependency, dependency.record().id()));
+                continue;
+            }
             let [(blocker, blocker_kind), (blocked, blocked_kind)] =
                 [dependency.blocker(), dependency.blocked()].map(endpoint);
             let is_here = |id| work.contains_key(&id) || projects.contains(&id);
-            if is_live(dependency.record(), self.owner) && is_here(blocker) && is_here(blocked) {
+            if is_here(blocker) && is_here(blocked) {
                 let row = json!({
                     "blockerId": blocker,
                     "blockerKind": blocker_kind,
@@ -503,15 +558,29 @@ impl<'a> Reader<'a> {
                 self.push_record("dependencies", dependency.record(), row);
             }
         }
+        self.read_attachments(&work)
+    }
+
+    fn read_attachments(&mut self, work: &HashMap<Uuid, &WorkRow>) -> DomainResult<()> {
         if !self.include_attachments {
-            return;
+            return Ok(());
         }
+        let data = self.data;
         for AttachmentRow { item, .. } in data.attachments.values() {
             if !is_live(item.record(), self.owner) {
                 continue;
             }
-            let target = target_id(item.target());
-            let (goal, work) = match item.target() {
+            let target = item.target();
+            let omitted = match target {
+                AttachmentTarget::Goal(_) => false,
+                AttachmentTarget::Task(id) => self.omits_work_target(id, true)?,
+                AttachmentTarget::Subtask(id) => self.omits_work_target(id, false)?,
+            };
+            if omitted {
+                self.omissions.insert((RecordKind::Attachment, item.id()));
+                continue;
+            }
+            let (goal, work) = match target {
                 // The server leaves the files of goals out of a selection.
                 AttachmentTarget::Goal(id) if self.selected.is_none() => {
                     if data.retained_goal_attachment(self.owner, item) {
@@ -523,7 +592,7 @@ impl<'a> Reader<'a> {
                     (Some(id), None)
                 }
                 AttachmentTarget::Goal(_) => continue,
-                _ => (None, work.get(&target)),
+                _ => (None, work.get(&target_id(target))),
             };
             if goal.is_none() && work.is_none() {
                 continue;
@@ -540,18 +609,29 @@ impl<'a> Reader<'a> {
             self.push_record("attachments", item.record(), row);
             self.files.push(item.clone());
         }
+        Ok(())
     }
 
     /// Deleted records keep their history, without what they said.
     fn read_tombstones(&mut self) -> Vec<Uuid> {
         let data = self.data;
-        let goals = data.goals.values().map(|row| (row.record(), "goal", None));
-        let projects = data.projects.values();
-        let projects = projects.map(|row| (row.record(), "project", None));
-        let work = data.work.values();
-        let work = work.map(|row| (row.record(), kind_of(row), Some(row.parent)));
+        let goals = data
+            .goals
+            .iter()
+            .map(|(id, row)| (id, row.record(), "goal", None));
+        let projects = data
+            .projects
+            .iter()
+            .map(|(id, row)| (id, row.record(), "project", None));
+        let work = data
+            .work
+            .iter()
+            .map(|(id, row)| (id, row.record(), kind_of(row), Some(row.parent)));
         let mut ids = Vec::new();
-        for (record, kind, parent) in goals.chain(projects).chain(work) {
+        for (id, record, kind, parent) in goals.chain(projects).chain(work) {
+            if parent.is_some() && self.omitted_work.contains(&id) {
+                continue;
+            }
             let Some(deleted) = record.deleted_at().filter(|_| record.owner() == self.owner) else {
                 continue;
             };
@@ -877,6 +957,55 @@ impl Writer<'_> {
     }
 }
 
+fn inconsistent_parent() -> DomainError {
+    DomainError::business_rule(
+        "Some work has inconsistent parent references. Try again after synchronizing.",
+        "BACKUP_INCOMPLETE",
+    )
+}
+
+fn omitted_work(
+    data: &Data,
+    owner: Uuid,
+    unreadable: Option<&BTreeSet<(RecordKind, Uuid)>>,
+) -> BTreeSet<Uuid> {
+    let Some(unreadable) = unreadable else {
+        return BTreeSet::new();
+    };
+    let absent = |id| unreadable.contains(&(RecordKind::Work, id)) && !data.work.contains(id);
+    let mut omitted: BTreeSet<_> = unreadable
+        .iter()
+        .filter_map(|&(kind, id)| (kind == RecordKind::Work && absent(id)).then_some(id))
+        .collect();
+    if omitted.is_empty() {
+        return omitted;
+    }
+    for (id, row) in data.work.iter() {
+        let WorkParent::Task {
+            project_id,
+            task_id,
+        } = row.parent
+        else {
+            continue;
+        };
+        if row.id() != id || row.record().owner() != owner || !absent(task_id) {
+            continue;
+        }
+        let project_matches = match data.projects.get(project_id) {
+            Some(project) => {
+                project.id() == project_id
+                    && project.record().owner() == owner
+                    && (!row.is_live() || !project.record().is_deleted())
+            }
+            None => !row.is_live() && unreadable.contains(&(RecordKind::Project, project_id)),
+        };
+        if project_matches {
+            omitted.insert(id);
+        }
+    }
+    omitted
+}
+
 fn work_without_project(data: &Data, owner: Uuid) -> impl Iterator<Item = &WorkRow> {
     data.work.values().filter(move |row| {
         is_live(row.record(), owner) && data.live_project(owner, row.parent.project_id()).is_none()
@@ -904,7 +1033,16 @@ impl Store {
         selected: Option<&BTreeSet<Uuid>>,
         include_attachments: bool,
     ) -> DomainResult<Backup> {
-        self.read_backup(owner, selected, include_attachments, true)
+        self.read_backup(owner, selected, include_attachments, true, None)
+    }
+
+    pub fn back_up_with_unreadable_work(
+        &self,
+        owner: Uuid,
+        include_attachments: bool,
+        unreadable: &BTreeSet<(RecordKind, Uuid)>,
+    ) -> DomainResult<Backup> {
+        self.read_backup(owner, None, include_attachments, true, Some(unreadable))
     }
 
     /// The project selection of an AI connection excludes its projects' parent goals.
@@ -914,7 +1052,13 @@ impl Store {
         selected: Option<&BTreeSet<Uuid>>,
         include_attachments: bool,
     ) -> DomainResult<Backup> {
-        self.read_backup(owner, selected, include_attachments, selected.is_none())
+        self.read_backup(
+            owner,
+            selected,
+            include_attachments,
+            selected.is_none(),
+            None,
+        )
     }
 
     fn read_backup(
@@ -923,6 +1067,7 @@ impl Store {
         selected: Option<&BTreeSet<Uuid>>,
         include_attachments: bool,
         include_linked_goals: bool,
+        unreadable: Option<&BTreeSet<(RecordKind, Uuid)>>,
     ) -> DomainResult<Backup> {
         self.read(|data| {
             for project in selected.into_iter().flatten() {
@@ -935,6 +1080,18 @@ impl Store {
             for events in history.values_mut() {
                 events.sort_by_key(|event| event.revision);
             }
+            let omitted_work = omitted_work(data, owner, unreadable);
+            let mut omissions = BTreeSet::new();
+            for id in &omitted_work {
+                omissions.insert((RecordKind::Work, *id));
+                if data
+                    .work_links
+                    .get(*id)
+                    .is_some_and(|links| !links.links.as_slice().is_empty())
+                {
+                    omissions.insert((RecordKind::WorkLinks, *id));
+                }
+            }
             let mut reader = Reader {
                 data,
                 owner,
@@ -944,7 +1101,8 @@ impl Store {
                 history,
                 rows: BTreeMap::new(),
                 files: Vec::new(),
-                omissions: BTreeSet::new(),
+                omissions,
+                omitted_work,
             };
             reader.read_all()?;
             Ok(Backup {

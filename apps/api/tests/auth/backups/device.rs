@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::backups::merge::independent;
 use crate::backups::replace::rows;
-use crate::backups::{IMAGE, PASSPHRASE};
+use crate::backups::{IMAGE, PASSPHRASE, put_photo};
 use crate::encrypted::{Line, ask, code, create, line, me, start, titles};
 use crate::resources::raw_sessions_with_storage;
 use crate::sealed::tables_with;
@@ -172,6 +172,146 @@ async fn a_damaged_project_with_tasks_keeps_the_healthy_project_and_task(
         titles(&destination, &format!("{projects}/{restored_id}/tasks")).await,
         ["Sweep"]
     );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_damaged_task_keeps_its_subtask_on_the_source_and_exports_other_work(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) =
+        raw_sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (source, keys) = start(&line(&router, &user, false), &user).await;
+    let projects = "/api/v1/projects";
+    let project = create(&source, projects, json!({"title":"Beds"})).await;
+    let tasks = format!("{projects}/{project}/tasks");
+    let parent = ask(&source, "POST", &tasks, "1", json!({"title":"Plant"})).await;
+    let parent = Uuid::parse_str(data(&parent, "id"))?;
+    let kept = ask(&source, "POST", &tasks, "2", json!({"title":"Water"})).await;
+    let kept = Uuid::parse_str(data(&kept, "id"))?;
+    let subtasks = format!("{tasks}/{parent}/subtasks");
+    let child = ask(&source, "POST", &subtasks, "1", json!({"title":"Sow"})).await;
+    let child = Uuid::parse_str(data(&child, "id"))?;
+    let child_path = format!("{subtasks}/{child}");
+    let deleted = ask(&source, "POST", &subtasks, "2", json!({"title":"Old plan"})).await;
+    let deleted = Uuid::parse_str(data(&deleted, "id"))?;
+    ask(
+        &source,
+        "DELETE",
+        &format!("{subtasks}/{deleted}"),
+        "1",
+        Value::Null,
+    )
+    .await;
+    ask(
+        &source,
+        "POST",
+        &format!("{child_path}/links"),
+        "1",
+        json!({"app":"habits","server":"https://peer.example","id":"sow"}),
+    )
+    .await;
+    let label = create(
+        &source,
+        "/api/v1/labels",
+        json!({"name":"Seeds","color":[0,1,2]}),
+    )
+    .await;
+    let assignment = create(
+        &source,
+        &format!("{child_path}/label-assignments"),
+        json!({"labelId":label}),
+    )
+    .await;
+    let dependency = create(
+        &source,
+        "/api/v1/dependencies",
+        json!({
+            "blocker":{"kind":"subtask","projectId":project,"taskId":parent,"subtaskId":child},
+            "blocked":{"kind":"task","projectId":project,"taskId":kept},
+        }),
+    )
+    .await;
+    let attachment = put_photo(
+        &source,
+        &format!("{child_path}/attachments"),
+        "photo.png",
+        IMAGE,
+    )
+    .await;
+    let (_, attachment_id) = attachment.rsplit_once('/').expect("attachment ID");
+    let original: String =
+        sqlx::query_scalar("SELECT sealed FROM sealed_records WHERE kind='work' AND id=$1")
+            .bind(parent)
+            .fetch_one(&pool)
+            .await?;
+    let changed = sqlx::query(
+        "UPDATE sealed_records a SET sealed=b.sealed FROM sealed_records b
+        WHERE a.kind='work' AND b.kind='work' AND a.id=$1 AND b.id=$2",
+    )
+    .bind(parent)
+    .bind(kept)
+    .execute(&pool)
+    .await?;
+    assert_eq!(changed.rows_affected(), 1);
+
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None).await?;
+    assert_eq!(titles(&fresh, &tasks).await, ["Water"]);
+    let selection = BackupChoice {
+        projects: Some([Uuid::parse_str(&project)?].into()),
+        include_attachments: true,
+    };
+    assert_eq!(
+        code(fresh.back_up(&selection, None).await),
+        "BACKUP_INCOMPLETE"
+    );
+    let (archive, omissions) = fresh.back_up_with_omissions(&EVERYTHING, None).await?;
+    let preview = fresh.preview_backup(archive.clone(), None).await?;
+    assert_eq!(
+        (
+            preview.projects,
+            preview.tasks,
+            preview.subtasks,
+            preview.attachments
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(omissions, preview.omissions);
+    assert_eq!(
+        preview.omissions,
+        Some(vec![
+            format!(
+                "3 work items with missing data, first ID {}",
+                parent.min(child).min(deleted)
+            ),
+            format!("1 missing (work links), first ID {child}"),
+            format!("1 missing (label assignment), first ID {assignment}"),
+            format!("1 missing (dependency), first ID {dependency}"),
+            format!("1 missing (attachment), first ID {attachment_id}"),
+        ])
+    );
+    assert!(preview.replacement_token.is_none());
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    transfer(&destination, archive).await;
+    let restored = read(&destination, projects).await;
+    let restored_id = restored["items"][0]["id"].as_str().expect("project ID");
+    assert_eq!(
+        titles(&destination, &format!("{projects}/{restored_id}/tasks")).await,
+        ["Water"]
+    );
+
+    let repaired = sqlx::query("UPDATE sealed_records SET sealed=$1 WHERE kind='work' AND id=$2")
+        .bind(original)
+        .bind(parent)
+        .execute(&pool)
+        .await?;
+    assert_eq!(repaired.rows_affected(), 1);
+    let recovered = Engine::open(line(&router, &user, false), me(&user), keys, None).await?;
+    assert_eq!(titles(&recovered, &subtasks).await, ["Sow"]);
+    check_file(&recovered, &attachment).await;
     Ok(())
 }
 

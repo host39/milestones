@@ -266,7 +266,10 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         let mut missing: BTreeSet<_> = state.backup_omissions().collect();
-        if choice.projects.is_none() {
+        let mut backup = if let Some(projects) = &choice.projects {
+            self.store
+                .back_up(self.account(), Some(projects), choice.include_attachments)?
+        } else {
             for (work, project) in self.store.orphaned_work(self.account()) {
                 if !missing.contains(&(RecordKind::Project, project)) {
                     return Err(Fault::rule(
@@ -276,12 +279,12 @@ impl<S: Server> Engine<S> {
                 }
                 missing.insert((RecordKind::Work, work));
             }
-        }
-        let mut backup = self.store.back_up(
-            self.account(),
-            choice.projects.as_ref(),
-            choice.include_attachments,
-        )?;
+            self.store.back_up_with_unreadable_work(
+                self.account(),
+                choice.include_attachments,
+                &missing,
+            )?
+        };
         backup.omissions.extend(missing);
         self.write_backup(state, choice, password, backup, BackupWriter::Account)
             .await
