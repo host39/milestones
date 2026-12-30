@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+use crate::backups::preview_after;
 use crate::encrypted::{line, me, start};
 use crate::resources::Client;
 use crate::sealed::storage;
@@ -707,11 +708,23 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(
 
     let task = json!({"projectId":project, "title":"Notes"});
     let task = call(&app, &clients[0], "create_task", task).await.unwrap();
+    assert_eq!(
+        preview_after(&device, "creating a task over MCP")
+            .await
+            .tasks,
+        1
+    );
     let text = "a\n".repeat(512 * 1024);
     let file = json!({"taskId":task["id"], "fileName":"notes.txt", "text":text});
     let file = call(&app, &clients[0], "add_attachment", file)
         .await
         .unwrap();
+    assert_eq!(
+        preview_after(&device, "uploading an attachment over MCP")
+            .await
+            .attachments,
+        1
+    );
     let wanted = json!({"name":"read_attachment", "arguments":{"taskId":task["id"], "attachmentId":file["id"]}});
     let found = rpc(
         &app,
@@ -724,6 +737,7 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(
     assert_eq!(found.body["result"]["content"][1]["text"], text);
 
     let first = json!({"changeId": rename("First").await});
+    preview_after(&device, "renaming a project over MCP").await;
     let refused = "This change cannot be undone, or it already was.";
     let foreign = call(&app, &clients[1], "undo_change", first.clone()).await;
     assert_eq!(foreign.unwrap_err(), refused);
@@ -731,6 +745,7 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(
         .await
         .unwrap();
     assert_eq!(title().await, "Launch");
+    preview_after(&device, "undoing a project rename over MCP").await;
     let again = call(&app, &clients[0], "undo_change", first).await;
     assert_eq!(again.unwrap_err(), refused);
 

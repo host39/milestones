@@ -4,6 +4,8 @@ use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
+use crate::backups::preview_after;
+use crate::encrypted::{line, start};
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
 use crate::tasks::project;
 use crate::{data, read, unauthorized};
@@ -259,6 +261,8 @@ async fn scopes_labels_and_available_choices_to_real_sessions(pool: DbPool) {
     edits(&owner, &path, id).await;
     assert_eq!(owner.get(&available).await.body, shared_only);
     assert_eq!(owner.get(&scoped).await.body, json!({"items":[],"total":0}));
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    preview_after(&device, "deleting a project label").await;
 
     let deleted = owner
         .write("DELETE", &second, Some(FIRST), Value::Null)

@@ -11,6 +11,7 @@ use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::backups::preview_after;
 use crate::encrypted::{ask, create, line, me, start, try_ask};
 use crate::resources::raw_sessions_with_config;
 use crate::sealed::Device;
@@ -185,6 +186,12 @@ async fn taskies_paired_creation_and_deletion_survive_published_backup_restore(
         .as_str()
         .expect("paired task")
         .parse()?;
+    assert_eq!(
+        preview_after(&owner, "creating a linked task from Taskies")
+            .await
+            .tasks,
+        1
+    );
     let push = |current: &Value, data: Value, operation: &str| {
         json!({"taskId":task,"push":[{
             "kind":"tasks","id":task,"base":current["seq"],"updatedAt":current["updatedAt"],

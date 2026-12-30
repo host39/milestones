@@ -4,6 +4,8 @@ use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
+use crate::backups::preview_after;
+use crate::encrypted::{line, start};
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
 use crate::tasks::{SECOND, THIRD, create_item, project};
 use crate::{Reply, data, read, unauthorized};
@@ -371,6 +373,8 @@ async fn edits_directed_dependencies_within_one_account(pool: DbPool) {
         owner.get(COLLECTION).await.body,
         json!({"items":[second],"total":1})
     );
+    let (device, _) = start(&line(&router, &user, false), &user).await;
+    preview_after(&device, "deleting a dependency").await;
     let (replacement, _) = create(&owner, &market, &subtask).await;
     assert_ne!(replacement, first_url);
     assert_eq!(
