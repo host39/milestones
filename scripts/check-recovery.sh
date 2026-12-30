@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+if [[ $# -gt 1 || ($# -eq 1 && "$1" != --mail-policy) ]]; then
+  echo 'Usage: bash scripts/check-recovery.sh [--mail-policy]' >&2
+  exit 1
+fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 api="${RECOVERY_TEST_API:-target/debug/server}"
@@ -96,7 +100,11 @@ start_api() {
   fi
 }
 
-start_api password,email AUTH_EMAIL_LINK_URL="$origin/auth/email" \
+mail_policy=()
+if [[ ${1:-} == --mail-policy ]]; then
+  mail_policy=(AUTH_EMAIL_TTL_MINUTES=1 AUTH_EMAIL_PER_HOUR=2)
+fi
+start_api password,email "${mail_policy[@]}" AUTH_EMAIL_LINK_URL="$origin/auth/email" \
   AUTH_PASSWORD_RECOVERY_URL="$origin/auth/recover" AUTH_EMAIL_SECRET="$(openssl rand -hex 32)" \
   AUTH_SMTP_FROM="milestones@example.test" AUTH_SMTP_URL="smtp://127.0.0.1:$smtp_port" \
   AUTH_SMTP_ALLOW_PLAIN=true AUTH_SMTP_CHECK=true
@@ -139,10 +147,14 @@ run_case() {
   MILESTONES_RECOVERY_CERTIFICATE="$certificate_pin" MILESTONES_RECOVERY_ORIGIN="$origin" \
     MILESTONES_RECOVERY_MAILBOX="$mailbox" MILESTONES_RECOVERY_SETUP="$setup" \
     pnpm --filter @milestones/web exec playwright test --config playwright.recovery.config.ts \
-    --output "$work/test-results" "$1"
+    --output "$work/test-results" "$@"
 }
 
-run_case recovery.live.ts
+if [[ ${1:-} == --mail-policy ]]; then
+  run_case recovery.live.ts --grep @mail-policy
+  exit
+fi
+run_case recovery.live.ts --grep-invert @mail-policy
 kill "$api_pid"
 wait "$api_pid"
 api_pid=

@@ -17,4 +17,6 @@ The check also issues an administrator enrollment for a distinct member through 
 
 The mail cases verify a recovery address and create a goal through the encrypted write path. A mailed code restores sign-in to the default server-readable vault. A clean link restores sign-in to a device-only vault with an old password slot. The existing recovery key still opens the goal. Both resets revoke the previous session and password. Reloading before link confirmation leaves the proof unspent, and replay after recovery is denied. A separate password-only server run checks that the setup response and UI disable recovery mail and the forgot endpoint returns HTTP 404.
 
-This check covers Chromium and loopback SMTP. Native recovery handoff, external SMTP and TLS, MFA, mail expiration, and rate limits require separate scenarios.
+This check covers Chromium and loopback SMTP. Native recovery handoff, external SMTP and TLS, MFA and per-IP rate limits require separate scenarios.
+
+Run `bash scripts/check-recovery.sh --mail-policy` to check a one-minute mail lifetime and a two-delivery per-mailbox limit. The address verification and first recovery mail consume that allowance. Two further requests still receive the neutral receipt without delivering another email. After the lifetime passes, RSAuth rejects the recovery link without starting password enrollment. The previous session and password still open the encrypted goal.

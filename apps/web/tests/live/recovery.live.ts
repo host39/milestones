@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { EnrollmentResponse, InviteUserRequest } from "@rsauth/contracts";
 
@@ -278,18 +279,22 @@ async function administratorRecovery(browser: Browser, admin: Page) {
   await fresh.close();
 }
 
+async function registerAdministrator(page: Page, password: string, token: string) {
+  await page.goto("/");
+  await page.getByLabel("Display name").fill("Recovery Tester");
+  await page.getByLabel("Setup token").fill(token);
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Create Administrator Account" }).click();
+  await expect(page.getByRole("button", { name: "Recovery Tester menu" })).toBeVisible();
+}
+
 test("recovers by mailed code and clean link, revokes old sessions and reopens encrypted records", async ({
   browser,
   page,
 }) => {
   const password = randomUUID();
-  await page.goto("/");
-  await page.getByLabel("Display name").fill("Recovery Tester");
-  await page.getByLabel("Setup token").fill(setupToken);
-  await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Create Administrator Account" }).click();
-  await expect(page.getByRole("button", { name: "Recovery Tester menu" })).toBeVisible();
+  await registerAdministrator(page, password, setupToken);
   await test.step("reset a member through the administrator enrollment route", () =>
     administratorRecovery(browser, page));
 
@@ -325,4 +330,65 @@ test("recovers by mailed code and clean link, revokes old sessions and reopens e
     await recovering.close();
   });
   await codePage.close();
+});
+
+async function checkRecoveryReceipt(page: Page) {
+  const receipt = page.waitForResponse("**/web/api/auth/password/forgot");
+  await requestRecovery(page);
+  const response = await receipt;
+  expect(response.status()).toBe(202);
+  expect(await response.json()).toEqual({ data: { expiresInSecs: 60 } });
+}
+
+async function mailboxCount() {
+  const response = await fetch(`${mailbox}/api/v1/messages`);
+  if (!response.ok) throw new Error("Could not list fixture mail");
+  const { messages }: { messages: MailSummary[] } = await response.json();
+  return messages.filter(({ To }) => To.some((to) => to.Address === email)).length;
+}
+
+test("expired recovery and mailbox limits preserve existing account access @mail-policy", async ({
+  browser,
+  page,
+}) => {
+  test.setTimeout(130_000);
+  const password = randomUUID();
+  await registerAdministrator(page, password, setupToken);
+  const seen = new Set<string>();
+  await verifyAddress(page, password, seen);
+  const goalUrl = await createEncryptedGoal(page, goal);
+
+  const requester = await browser.newPage({ baseURL: origin, serviceWorkers: "block" });
+  await checkRecoveryReceipt(requester);
+  const { link } = await nextMail(seen);
+  if (!link) throw new Error("Missing fixture recovery link");
+  const elapsed = wait(65_000);
+  await checkRecoveryReceipt(requester);
+  await checkRecoveryReceipt(requester);
+  await elapsed;
+  expect(await mailboxCount()).toBe(2);
+
+  await requester.goto("/");
+  await openRecoveryLink(requester, link);
+  let enrollmentRequests = 0;
+  requester.on("request", (request) => {
+    if (new URL(request.url()).pathname.includes("/opaque/enroll/")) enrollmentRequests++;
+  });
+  const reset = requester.waitForResponse("**/web/api/auth/password/reset");
+  await requester.getByRole("button", { name: "Continue" }).click();
+  const denied = await reset;
+  expect(denied.status()).toBe(401);
+  expect((await denied.json()).code).toBe("INVALID_CODE");
+  await expect(requester.getByRole("alert")).toContainText("Request a new email and try again");
+  await expect(requester.getByRole("heading", { name: "Choose a New Password" })).toHaveCount(0);
+  expect(enrollmentRequests).toBe(0);
+  expect(await sessionStatus(page)).toBe(200);
+  await page.goto(goalUrl);
+  await expect(page.getByRole("heading", { name: goal })).toBeVisible();
+  await requester.goto("/");
+  await signIn(requester, password);
+  await expect(requester.getByRole("button", { name: "Recovery Tester menu" })).toBeVisible();
+  await requester.goto(goalUrl);
+  await expect(requester.getByRole("heading", { name: goal })).toBeVisible();
+  await requester.close();
 });
