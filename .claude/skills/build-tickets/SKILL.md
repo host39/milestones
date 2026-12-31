@@ -79,12 +79,13 @@ When using a roadmap issue, start it with a line that says it tracks the order o
 
 1. Keep one ticket active. Take one branch and one pull request for each ticket. Small fixes with the same cause may share one, with one commit for each issue.
 2. Write the code by the [code quality rules](../code-quality/SKILL.md) from the first line, with the rules of its language and the [performance checks](../code-quality/PERFORMANCE.md) that fit the change. The review uses the same rules, so what you skip comes back as an issue.
-3. Build and test the behavior first. Add the documents that the change needs to the same pull request.
-4. Let the formatters and linters fix what they can. Then run the [local checks](../run-checks/SKILL.md).
-5. Open the pull request by [ship a change](../ship-change/SKILL.md), with `Closes #<number>` when it fulfills the whole ticket. When a part stays open, write down what is left and keep the ticket open.
-6. Get the pull request [reviewed](../review-project/SKILL.md) by an agent that did not write it, and fix the findings. The second and the third round look only at the open findings and the lines that changed since. When a finding of Medium or above is still open after the third round, do not merge. Label the ticket `human-blocked`, say what is open and go on with the next one. After the owner has decided, or a person asked for changes, the rounds start again at one and look only at that.
-7. Merge it when the [mode](#know-the-mode) allows it. Verify the result on the default branch and update the roadmap issue if one is in use. When it does not hold there, open the ticket again and fix that first.
-8. Before the next ticket, read its new comments, labels and pull requests and compare it with the merged code.
+3. When the ticket fixes a broken rule, fix the rule and not only the case in the ticket. List every path that has to keep it, check it in one place that they all pass through, and add a test that fails for a path without the check. When one place is not possible, check each path and test each. Put the list of paths into the pull request.
+4. Build and test the behavior first. Add the documents that the change needs to the same pull request.
+5. Let the formatters and linters fix what they can. Then run the [local checks](../run-checks/SKILL.md).
+6. Open the pull request by [ship a change](../ship-change/SKILL.md), with `Closes #<number>` when it fulfills the whole ticket. When a part stays open, write down what is left and keep the ticket open.
+7. Get the pull request [reviewed](../review-project/SKILL.md) by an agent that did not write it, and fix the findings. The second and the third round look only at the open findings and the lines that changed since. When a finding of Medium or above is still open after the third round, do not merge. Label the ticket `human-blocked`, say what is open and go on with the next one. After the owner has decided, or a person asked for changes, the rounds start again at one and look only at that.
+8. Merge it when the [mode](#know-the-mode) allows it. Verify the result on the default branch and update the roadmap issue if one is in use. When it does not hold there, open the ticket again and fix that first.
+9. Before the next ticket, read its new comments, labels and pull requests and compare it with the merged code.
 
 When a ticket turns out to be wrong or too big, say so in a comment. Split it when the parts are clear. Ask the owner when the outcome itself is in question. Work that you discover on the way becomes a new ticket in the [ticket format](../create-tickets/TICKET.md), unless the current one cannot be finished without it. Check first that no issue or pull request covers it.
 

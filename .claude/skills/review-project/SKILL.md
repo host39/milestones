@@ -104,6 +104,14 @@ Security uses the [severities of the security check](../security-check/SKILL.md#
 
 Rate what happens today and not what may happen one day. Between two levels, take the lower one and say why.
 
+### Whom the Repository Defends Against
+
+The repository states this once, in its security or architecture document. It names the attackers it defends against, what each of them already holds, and the limits it accepts.
+
+Medium or above needs a case that happens in normal use or that one of these attackers can cause. Every other finding is Low. An accepted limit is no finding. A promise in a document that the code breaks for nobody on that list is at most Low, and correcting the sentence can be the fix.
+
+When the repository has no such statement, count a stranger on the network, a signed-in account acting against another and a stolen session, plus every attacker that its documents name. Say in the report that the statement is missing and propose its text. The owner decides what it says.
+
 ## File the Issues
 
 File every Critical, High and Medium finding. File a Low one only when all three points hold. It is a one-time job, it breaks a written rule or a named recommendation, and someone would notice the difference. Leave out the rest and give only their number in the report.
@@ -118,7 +126,7 @@ File every Critical, High and Medium finding. File a Low one only when all three
 
 ## Follow Up
 
-Read each filed issue that has a fix and the diff of that fix, and run its "Done When". An issue without a fix gets one line in the report. The owner turned it down, it is blocked or nobody has built it yet, so leave it and its labels alone. It is no open point. Comment on the issue with the number of the follow-up, such as "Follow-up 1 of 2", the result and the proof. Open an issue again when it is not resolved. Do not look for new problems. Report one only when a fix caused it and it is Critical or High. The one exception is a Critical problem that you happen to see.
+Read each filed issue that has a fix and the diff of that fix, and run its "Done When". When the issue is about a broken rule, check every path that has to keep the rule, not only the case in the issue. An issue without a fix gets one line in the report. The owner turned it down, it is blocked or nobody has built it yet, so leave it and its labels alone. It is no open point. Comment on the issue with the number of the follow-up, such as "Follow-up 1 of 2", the result and the proof. Open an issue again when it is not resolved. Do not look for new problems. Report one only when a fix caused it and it is Critical or High. The one exception is a Critical problem that you happen to see.
 
 When a fix causes a second new problem in the same place, or the second follow-up still has open points, stop. The design needs a decision by the owner and not another round, so give the open issues the `human-blocked` label.
 
