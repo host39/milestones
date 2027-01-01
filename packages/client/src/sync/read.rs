@@ -394,7 +394,7 @@ impl State {
             self.open_page(api, held, &kept, false).await?;
             if is_ahead {
                 held.start_again();
-            } else if !kept.is_empty() {
+            } else if held.copy == Copy::Whole && !kept.is_empty() {
                 held.cache_position = Some(held.seq);
             }
         }
@@ -486,7 +486,7 @@ impl State {
             if let Some(found) = &mut held.again {
                 found.insert(key);
             }
-            if self.is_known(held, key, record) {
+            if self.is_known(held, key, record, admit) {
                 held.seq = held.seq.max(record.seq);
                 continue;
             }
@@ -506,6 +506,11 @@ impl State {
                 removed: record.removed,
                 usable: content.is_ok() && !is_planted,
             };
+            if held.is_shared() && !kept.usable && held.copy == Copy::Whole {
+                // Local reads can use historical keys. Never let a rejected page
+                // or a later page past this gap become part of that trusted copy.
+                held.copy = Copy::Dropped;
+            }
             held.records.insert(key, kept);
             self.unplaced = true;
             if is_planted {
@@ -527,7 +532,13 @@ impl State {
         Ok(())
     }
     /// Whether nothing is new about a record, or the server went back to an older version of it.
-    fn is_known(&mut self, held: &mut Held, key: RecordKey, record: &SealedRecordDto) -> bool {
+    fn is_known(
+        &mut self,
+        held: &mut Held,
+        key: RecordKey,
+        record: &SealedRecordDto,
+        admit: bool,
+    ) -> bool {
         let owned = held.info.owner.id == self.account;
         let Some(known) = held.records.get_mut(&key) else {
             return false;
@@ -535,6 +546,15 @@ impl State {
         // A local write has already been checked. An unconfirmed removal still
         // needs verification before it can replace the cached envelope.
         if known.version == record.version && !record.removed {
+            // Even an unchanged version can carry a different envelope into the cache.
+            if admit
+                && self
+                    .groups
+                    .admit(&held.info.id.to_string(), &record.content.kid)
+                    .is_err()
+            {
+                return false;
+            }
             if known.removed {
                 self.went_back = true;
                 if held.copy == Copy::Whole {

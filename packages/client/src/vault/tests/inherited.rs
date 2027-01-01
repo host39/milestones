@@ -409,11 +409,12 @@ impl Server for PullServer {
                     {
                         continue;
                     }
-                    assert_eq!(position.after, 0);
                     if position.id == self.parent {
+                        assert_eq!(position.after, 0);
                         pages.push(json!({ "spaceId": self.parent, "records": [self.goal] }));
                     } else {
                         assert_eq!(position.id, self.child);
+                        assert_eq!(position.after, self.project.seq - 1);
                         self.child_read.set(true);
                         let records: Vec<_> = std::iter::once(&self.project)
                             .chain(self.beyond_snapshot.as_ref())
@@ -690,6 +691,50 @@ fn ordinary_pull_marks_only_a_complete_saved_child() {
                 .is_ok()
         );
         assert_eq!(ring.admit(&child, &previous).is_err(), saved);
+    }
+}
+
+#[test]
+fn a_record_below_the_mark_never_replaces_the_saved_copy() {
+    for version in [1, 2] {
+        let (mut state, mut server, store, previous) = inherited_pull(false, false, true);
+        server.keep_child = true;
+        run(state.pull(&Api(&server), &store)).expect("save the current project and mark");
+        let id = server.child.to_string();
+        let previous = previous.expect("an earlier child key");
+        let group = state.groups.group(&id).unwrap();
+        let old = group.key(&previous).expect("still opens earlier records");
+        let project = &mut server.project;
+        let plain = crate::sync::open_record(group.keys(), server.child, project).unwrap();
+        let envelope = seal(&old, server.child, "project", project.id, version, &plain).unwrap();
+        project.content = EnvelopeDto {
+            kid: envelope.kid,
+            sealed: envelope.sealed,
+        };
+        project.version = version;
+        project.seq = 2;
+        server.authoritative.spaces[1].seq = 2;
+
+        // A repeated version must pass admission too. Even after another restart
+        // the only row eligible for a local read is the original one.
+        for _ in 0..2 {
+            let seen = server.seen.borrow().clone().unwrap();
+            state = State::new(state.account, state.ring, seen.memory, state.circle);
+            state.groups = state
+                .ring
+                .checked_groups(state.account, seen.sealed_groups.as_deref().unwrap())
+                .unwrap();
+            state.sealed_groups = seen.sealed_groups;
+            assert!(state.groups.admit(&id, &previous).is_err());
+            server.page.revision = state.circle.vault_state().revision;
+            server.spaces_read.set(0);
+            server.provider_read.set(false);
+            server.child_read.set(false);
+            run(state.pull(&Api(&server), &Store::default())).expect("quarantine the project");
+            assert!(server.child_read.get());
+            assert_eq!(state.closed.len(), 1);
+            assert_eq!(server.child_cache.borrow()[0].seq, 1);
+        }
     }
 }
 
