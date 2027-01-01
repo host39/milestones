@@ -51,7 +51,7 @@ milestones-middleware = { workspace = true, features = ["server"] }
 milestones-planning = { workspace = true }
 milestones-tools = { workspace = true, features = ["planning"] }
 percent-encoding = "2.3.2"
-rsauth = { workspace = true, features = ["axum", "password", "postgres", "vault"] }
+rsauth = { workspace = true, features = ["axum", "password", "postgres", "vault-os"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11.3"
@@ -67,7 +67,7 @@ uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 age = { version = "=0.13.0", default-features = false }
-rsauth = { workspace = true, features = ["testing", "vault-os"] }
+rsauth = { workspace = true, features = ["testing"] }
 sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }

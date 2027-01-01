@@ -4,6 +4,7 @@ pub enum Job {
     PurgeAuth,
     PurgeAudit,
     MaintainPlanning,
+    RenewGroups,
     VaultCleanup,
 }
 
@@ -13,6 +14,7 @@ impl Job {
             Self::PurgeAuth => "auth.purge",
             Self::PurgeAudit => "audit.purge",
             Self::MaintainPlanning => "planning.maintain",
+            Self::RenewGroups => "sharing.renew",
             Self::VaultCleanup => "vault.cleanup",
         }
     }
@@ -20,7 +22,7 @@ impl Job {
     pub fn cadence_seconds(self) -> i32 {
         match self {
             Self::PurgeAuth | Self::PurgeAudit => 3600,
-            Self::MaintainPlanning => 60,
+            Self::MaintainPlanning | Self::RenewGroups => 60,
             Self::VaultCleanup => 15,
         }
     }

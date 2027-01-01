@@ -37,14 +37,10 @@ impl Runner {
         Self::start_inner(db, auth, storage, None, audit_retention_days, shutdown)
     }
 
-    pub(crate) fn start_hosted(
-        app: AppState,
-        auth: &RsAuth,
-        shutdown: watch::Receiver<bool>,
-    ) -> Self {
+    pub(crate) fn start_hosted(app: AppState, shutdown: watch::Receiver<bool>) -> Self {
         Self::start_inner(
             app.db.clone(),
-            auth,
+            &app.encryption.auth,
             app.attachments.clone(),
             Some(app.clone()),
             app.config.audit_retention_days,
@@ -70,7 +66,7 @@ impl Runner {
             audit_retention_days,
         };
         let jobs = PgJobRepository::new(db);
-        let auth = Arc::clone(auth.service());
+        let auth = auth.clone();
         Self(tokio::spawn(async move {
             tokio::select! {
                 biased;
@@ -91,9 +87,9 @@ impl Runner {
     }
 }
 
-async fn poll(jobs: PgJobRepository, auth: Arc<AuthService>, maintenance: Maintenance) {
+async fn poll(jobs: PgJobRepository, auth: RsAuth, maintenance: Maintenance) {
     let maintenance = &maintenance;
-    let (jobs, auth) = (&jobs, auth.as_ref());
+    let (jobs, auth) = (&jobs, &auth);
     let worker = |job: Job| async move {
         loop {
             match timeout(Duration::from_secs(330), run(jobs, auth, maintenance, job)).await {
@@ -107,13 +103,14 @@ async fn poll(jobs: PgJobRepository, auth: Arc<AuthService>, maintenance: Mainte
         worker(Job::PurgeAuth),
         worker(Job::PurgeAudit),
         worker(Job::MaintainPlanning),
+        worker(Job::RenewGroups),
         worker(Job::VaultCleanup),
     );
 }
 
 async fn run(
     jobs: &PgJobRepository,
-    auth: &AuthService,
+    auth: &RsAuth,
     maintenance: &Maintenance,
     job: Job,
 ) -> Result<(), BoxError> {
@@ -127,10 +124,22 @@ async fn run(
                 tracing::warn!(%error, "api.planning.maintain.failed");
                 JobFailure::Handler
             }),
-            Job::VaultCleanup => clean_vaults(maintenance, auth).await.map_err(|error| {
-                tracing::warn!(%error, "api.vault.cleanup.failed");
-                JobFailure::Handler
-            }),
+            Job::RenewGroups => {
+                let renewal = auth
+                    .renew_shared_groups()
+                    .await
+                    .map_err(|_| JobFailure::Handler)?;
+                if renewal.saved != 0 {
+                    tracing::info!(saved = renewal.saved, "api.sharing.renewed");
+                }
+                Ok(())
+            }
+            Job::VaultCleanup => clean_vaults(maintenance, auth.service())
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "api.vault.cleanup.failed");
+                    JobFailure::Handler
+                }),
             Job::PurgeAudit => tokio::try_join!(
                 maintenance.audit.purge(maintenance.audit_retention_days),
                 maintenance.mcp.purge(maintenance.audit_retention_days),
@@ -138,6 +147,7 @@ async fn run(
             .map(|_| ())
             .map_err(|_| JobFailure::Handler),
             Job::PurgeAuth => auth
+                .service()
                 .purge()
                 .await
                 .map(|_| ())
@@ -272,6 +282,7 @@ mod tests {
             Job::PurgeAudit.name(),
             Job::PurgeAuth.name(),
             Job::MaintainPlanning.name(),
+            Job::RenewGroups.name(),
             Job::VaultCleanup.name(),
         ];
         timeout(Duration::from_secs(5), async {

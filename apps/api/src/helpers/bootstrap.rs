@@ -104,11 +104,7 @@ impl ApiContext {
     }
 
     pub fn start_jobs(&self) -> Runner {
-        Runner::start_hosted(
-            self.state.clone(),
-            &self.auth,
-            self.stream_shutdown.subscribe(),
-        )
+        Runner::start_hosted(self.state.clone(), self.stream_shutdown.subscribe())
     }
 
     pub fn collect_attachments(&self) -> Option<JoinHandle<()>> {
