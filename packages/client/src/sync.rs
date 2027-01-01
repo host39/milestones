@@ -247,8 +247,11 @@ impl State {
         self.ending.clear();
         let mut retry = None;
         let before = loop {
-            let (spaces, private) = self.spaces_to_read(api, retry.is_some()).await?;
+            self.closed.clear();
+            self.read_groups(api).await?;
+            // Reconciling the listing can reveal a key newer than its record positions.
             let before = self.groups.before_records();
+            let (spaces, private) = self.spaces_to_read(api, retry.is_some()).await?;
             // A guest can see a record made just after a key rotation. Recheck the
             // signed placement, membership and positions before opening it.
             retry = self.read_spaces(api, spaces, private, retry).await?;
@@ -274,8 +277,6 @@ impl State {
         api: &Api<'_, S>,
         retry: bool,
     ) -> Result<(Vec<SpaceDto>, bool), Fault> {
-        self.closed.clear();
-        self.read_groups(api).await?;
         let mut spaces = self.listed_spaces(api, retry).await?;
         let goals: HashMap<_, _> = spaces
             .iter()
