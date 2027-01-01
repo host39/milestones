@@ -4,7 +4,7 @@ use milestones_database::{DbPool, operations::migrate};
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use serde_json::{Value, json};
 
-use crate::mcp::{app_with_storage, call, connection, project, tokens};
+use crate::mcp::{app_with_storage, call, connection, project, settings, tokens};
 use crate::resources::Client;
 use crate::sharing::join;
 use crate::{config, data, register};
@@ -26,7 +26,7 @@ fn client<'a>(router: &'a Router, session: &'a Value) -> Client<'a> {
     }
 }
 
-async fn share_goal(owner: &Client<'_>, member: &Client<'_>, name: &str) -> String {
+pub(super) async fn share_goal(owner: &Client<'_>, member: &Client<'_>, name: &str) -> String {
     let goal = owner
         .write("POST", "/api/v1/goals", None, json!({"title":name}))
         .await;
@@ -141,4 +141,65 @@ async fn owner_undo_never_grants_access_silently(pool: DbPool) {
     let current = read().await.unwrap();
     assert_eq!(current["revision"], detached["revision"]);
     assert_eq!(current["goalId"], Value::Null);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_ai_app_deletes_a_shared_goal_and_detaches_its_projects(pool: DbPool) {
+    let (app, root, gardener) = accounts(pool).await;
+    let owner = client(&app, &root);
+    let member = client(&app, &gardener);
+    let goal = share_goal(&owner, &member, "gardener").await;
+    let settings = settings(
+        &owner,
+        json!({
+            "enabled": true, "allowDestructive": true, "projectIds": null,
+        }),
+    )
+    .await;
+    assert_eq!(settings.status, StatusCode::OK, "{}", settings.body);
+    let (token, _) = connection(&owner, "Manage goals", true, true, None).await;
+    let mut children = Vec::new();
+    for title in ["Beds", "Paths"] {
+        let created = call(
+            &app,
+            &token,
+            "create_project",
+            json!({"title":title,"goalId":goal}),
+        )
+        .await
+        .unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        let visible = member.get(&format!("/api/v1/projects/{id}")).await;
+        assert_eq!(visible.status, StatusCode::OK, "{}", visible.body);
+        children.push((id, title));
+    }
+    let before = call(&app, &token, "get_goal", json!({"goalId":goal}))
+        .await
+        .unwrap();
+    call(
+        &app,
+        &token,
+        "delete_goal",
+        json!({"goalId":goal,"revision":before["revision"]}),
+    )
+    .await
+    .unwrap();
+
+    let goal_path = format!("/api/v1/goals/{goal}");
+    assert_eq!(member.get(&goal_path).await.status, StatusCode::NOT_FOUND);
+    assert!(
+        call(&app, &token, "get_goal", json!({"goalId":goal}))
+            .await
+            .is_err()
+    );
+    for (id, title) in children {
+        let visible = member.get(&format!("/api/v1/projects/{id}")).await;
+        assert_eq!(visible.status, StatusCode::NOT_FOUND);
+        let kept = call(&app, &token, "get_project", json!({"projectId":id}))
+            .await
+            .unwrap();
+        assert_eq!(kept["goalId"], Value::Null);
+        assert_eq!(kept["title"], title);
+    }
 }

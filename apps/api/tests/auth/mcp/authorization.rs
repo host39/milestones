@@ -2,14 +2,22 @@
 
 use std::time::Duration;
 
+use axum::Router;
+use axum::http::StatusCode;
+use jiff::Timestamp;
+use milestones_core::{Edit, LabelFields, LabelScope, WorkFields, WorkParent, WorkScope};
+
 use futures_util::future::{Either, select};
 use milestones_database::{DbPool, operations::migrate};
+use rsauth::RsAuth;
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::encrypted::{ask, line, start};
+use crate::mcp::moves::share_goal;
 use crate::mcp::{
     MCP, app_with_storage, call, connection, group_ids, message, project, rpc, tokens,
 };
@@ -288,16 +296,7 @@ async fn hosted_create_and_copy_inherit_a_shared_goal_atomically(pool: DbPool) {
             .fetch_all(&pool)
     };
     let unchanged = positions().await.unwrap();
-    sqlx::raw_sql(
-        "CREATE FUNCTION refuse_shared_creation() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN RAISE EXCEPTION 'fixture refused shared creation'; END $$;
-         CREATE CONSTRAINT TRIGGER refuse_shared_creation AFTER INSERT ON sealed_spaces
-         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind = 'project')
-         EXECUTE FUNCTION refuse_shared_creation();",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    refuse_shared_creation(&pool).await;
     let changes = [
         (
             "create_project",
@@ -375,5 +374,257 @@ async fn hosted_create_and_copy_inherit_a_shared_goal_atomically(pool: DbPool) {
     assert_eq!(
         member.get(&format!("/api/v1/projects/{copy}")).await.status,
         axum::http::StatusCode::NOT_FOUND
+    );
+}
+
+async fn refuse_shared_creation(pool: &DbPool) {
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_shared_creation() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'fixture refused shared creation'; END $$;
+         CREATE CONSTRAINT TRIGGER refuse_shared_creation AFTER INSERT ON sealed_spaces
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind = 'project')
+         EXECUTE FUNCTION refuse_shared_creation();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn hosted_fixture(pool: &DbPool) -> (Router, RsAuth, Value, Value) {
+    migrate::prepare(pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(pool, setup.expose(), true).await;
+    let app = app_with_storage(pool.clone(), &auth, None, config());
+    let owner = register(&app, "root", Some(setup.expose())).await;
+    let member = register(&app, "colleague", None).await;
+    (app, auth, owner, member)
+}
+
+/// Keep below the task-copy limit while producing over 1,500 encrypted records.
+async fn seed_large_copy(app: &Router, session: &Value, project: Uuid) {
+    let wire = line(app, session, false);
+    let (owner, _) = start(&wire, session).await;
+    let account = owner.account();
+    let services = owner.services();
+    let parent = WorkParent::Project(project);
+    owner
+        .change(async || {
+            let at = Timestamp::now();
+            let label = services
+                .labels
+                .create(
+                    account,
+                    LabelScope::Project(project),
+                    None,
+                    at,
+                    LabelFields {
+                        name: "Reviewed".to_owned(),
+                        ..LabelFields::default()
+                    },
+                )
+                .await
+                .expect("a project label");
+            let original = services.projects.get(account, project).await.unwrap();
+            let revision = original.record().revision();
+            for index in 0..1_000 {
+                let fields = WorkFields {
+                    title: format!("Task {index}"),
+                    ..WorkFields::default()
+                };
+                let edit = Edit {
+                    owner: account,
+                    actor: account,
+                    id: project,
+                    expected_revision: revision + index,
+                    at,
+                };
+                let task = services
+                    .work
+                    .create(parent, edit, None, fields)
+                    .await
+                    .unwrap();
+                if index < 500 {
+                    services
+                        .labels
+                        .assign(
+                            account,
+                            WorkScope {
+                                parent,
+                                item_id: task.id(),
+                            },
+                            label.id(),
+                            None,
+                            at,
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+            ((), true)
+        })
+        .await
+        .expect("one fixture upload");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn hosted_large_copy_into_a_shared_goal_is_atomic(pool: DbPool) {
+    let (app, auth, root, colleague) = hosted_fixture(&pool).await;
+    let owner = Client {
+        router: &app,
+        token: data(&root, "token"),
+    };
+    let member = Client {
+        router: &app,
+        token: data(&colleague, "token"),
+    };
+    let goal = share_goal(&owner, &member, "colleague").await;
+    let source = project(&owner, "Large source").await;
+    seed_large_copy(&app, &root, source).await;
+    let (writer, _) = connection(&owner, "Copy projects", true, false, None).await;
+    let principal = auth.service().verify(owner.token).await.unwrap();
+    let groups = group_ids(&auth, &principal).await;
+    let positions = || {
+        sqlx::query_as::<_, (Uuid, i64)>("SELECT id,seq FROM sealed_spaces ORDER BY id")
+            .fetch_all(&pool)
+    };
+    let initial = positions().await.unwrap();
+    let actions = owner.get("/api/v1/mcp/actions").await.body["total"].clone();
+    let arguments =
+        json!({"projectId":source,"title":"Large copy","goalId":goal,"includeTasks":true});
+
+    refuse_shared_creation(&pool).await;
+    let reply = rpc(
+        &app,
+        Some(&writer),
+        MCP,
+        message(
+            "tools/call",
+            json!({"name":"copy_project","arguments":arguments}),
+        ),
+        &[],
+    )
+    .await;
+    refused(reply);
+    assert_eq!(positions().await.unwrap(), initial);
+    assert_eq!(group_ids(&auth, &principal).await, groups);
+    assert_eq!(
+        owner.get("/api/v1/mcp/actions").await.body["total"],
+        actions
+    );
+    sqlx::query("DROP TRIGGER refuse_shared_creation ON sealed_spaces")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let copied = call(&app, &writer, "copy_project", arguments)
+        .await
+        .unwrap();
+    let id = copied["id"].as_str().unwrap();
+    let path = format!("/api/v1/projects/{id}");
+    assert_eq!(group_ids(&auth, &principal).await.len(), groups.len() + 1);
+    let visible = member.get(&path).await;
+    assert_eq!(visible.status, StatusCode::OK, "{}", visible.body);
+    assert_eq!(visible.body["data"]["goalId"], goal);
+    let tasks = member.get(&format!("{path}/tasks")).await;
+    assert_eq!(tasks.status, StatusCode::OK, "{}", tasks.body);
+    assert_eq!(tasks.body["total"], 1_000);
+    // The ordinary changes route cannot accept this many records.
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sealed_records WHERE space_id=$1 AND NOT removed")
+            .bind(id.parse::<Uuid>().unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(count >= 1_500, "only {count} records copied");
+    assert_eq!(
+        member
+            .get(&format!("/api/v1/projects/{source}"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_confirmed_hosted_move_meets_an_owner_device_removal(pool: DbPool) {
+    let (app, auth, root, colleague) = hosted_fixture(&pool).await;
+    let owner = Client {
+        router: &app,
+        token: data(&root, "token"),
+    };
+    let member = Client {
+        router: &app,
+        token: data(&colleague, "token"),
+    };
+    let goal = share_goal(&owner, &member, "colleague").await;
+    let source = project(&owner, "Keep private").await;
+    let (writer, token_id) = connection(&owner, "Move projects", true, false, None).await;
+    let principal = auth.service().verify(owner.token).await.unwrap();
+    let groups = group_ids(&auth, &principal).await;
+    let (device, _) = start(&line(&app, &root, false), &root).await;
+    let args = json!({"projectId":source,"revision":1,"goalId":goal,"confirmSharing":true});
+
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT token_id FROM mcp_connections WHERE token_id=$1 FOR UPDATE")
+        .bind(token_id.parse::<Uuid>().unwrap())
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    let move_project = rpc(
+        &app,
+        Some(&writer),
+        MCP,
+        message(
+            "tools/call",
+            json!({"name":"update_project","arguments":args}),
+        ),
+        &[],
+    );
+    tokio::pin!(move_project);
+    tokio::select! {
+        () = blocked(&mut lock) => {}
+        _ = &mut move_project => panic!("the confirmed move finished before locking the grant"),
+    }
+
+    let colleague_id = crate::sharing::account(&colleague);
+    let membership = format!("/api/v1/goals/{goal}/members/{colleague_id}");
+    ask(&device, "DELETE", &membership, "", Value::Null).await;
+    assert_eq!(
+        member.get(&format!("/api/v1/goals/{goal}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    lock.commit().await.unwrap();
+
+    let failed = move_project.await;
+    let error = failed.body["error"]["message"]
+        .as_str()
+        .expect("confirmed move refused");
+    assert!(
+        error.contains("Sharing changed at the same time"),
+        "{error}"
+    );
+    refused(failed);
+    assert_eq!(group_ids(&auth, &principal).await, groups);
+    let unchanged = call(&app, &writer, "get_project", json!({"projectId":source}))
+        .await
+        .unwrap();
+    assert_eq!(unchanged["goalId"], Value::Null);
+    assert_eq!(unchanged["revision"], 1);
+
+    // The same target now accepts a new decision, so the original job did not silently retry.
+    let mut current = args;
+    current.as_object_mut().unwrap().remove("confirmSharing");
+    let moved = call(&app, &writer, "update_project", current)
+        .await
+        .unwrap();
+    assert_eq!(moved["goalId"], goal);
+    assert_eq!(
+        member
+            .get(&format!("/api/v1/projects/{source}"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
     );
 }
