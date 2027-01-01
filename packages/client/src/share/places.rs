@@ -1,6 +1,9 @@
 //! Place all live children using the owner's records, including independent direct shares.
 
+use std::collections::HashMap;
+
 use milestones_contracts::sealed::PlacedSpaceDto;
+use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{Shared, clock};
 use milestones_device::Store;
 use rsauth::vault::{Operation, VaultError};
@@ -10,6 +13,9 @@ use crate::fault::Fault;
 use crate::server::{Api, Server};
 use crate::share::{Publication, Rows, target_dto};
 use crate::state::State;
+use crate::sync::Upload;
+
+const MAX_PLACEMENTS: usize = 1000;
 
 impl State {
     fn placement(&self, target: Shared, goal: Option<Uuid>) -> PlacedSpaceDto {
@@ -66,7 +72,7 @@ impl State {
                 if parent != Some(id) {
                     continue;
                 }
-                if rows.spaces.len() >= 1000 {
+                if rows.spaces.len() >= MAX_PLACEMENTS {
                     return Err(Fault::rule(
                         "This goal has too many projects to share. Move some of them to another goal first.",
                         "SHARING_TOO_LARGE",
@@ -106,13 +112,82 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
     ) -> Result<Option<Publication>, Fault> {
-        if self.owned().next().is_none() {
-            return Ok(None);
+        let (operations, rows) = self.placement_plan(store, api.0.hosted())?;
+        self.publication(api, &operations, rows).await
+    }
+
+    /// Only automatic upkeep may create empty spaces ahead of the records. Read back
+    /// each committed batch before planning the remaining placements.
+    pub(super) async fn settle_placements<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+    ) -> Result<bool, Fault> {
+        let (operations, mut rows) = self.placement_plan(store, api.0.hosted())?;
+        if rows.spaces.len() > MAX_PLACEMENTS
+            && !api.0.hosted()
+            && self.can_split_placements(store, &operations, &rows)
+        {
+            rows.spaces.truncate(MAX_PLACEMENTS);
+            let changed = self
+                .change(api, &operations[..MAX_PLACEMENTS], rows)
+                .await?;
+            self.behind |= changed;
+            self.unplaced |= changed;
+            return Ok(changed);
         }
+        let publication = self.publication(api, &operations, rows).await?;
+        self.publish(api, store, Upload::Action, publication)
+            .await?;
+        Ok(false)
+    }
+
+    fn can_split_placements(&self, store: &Store, operations: &[Operation], rows: &Rows) -> bool {
+        // Moving an existing group can grant access to live records. Only split
+        // new spaces whose records are already committed in the private space.
+        if !store.pending_moves().is_empty()
+            || !store.changed().is_empty()
+            || self.require_recovered().is_err()
+            || !self.closed.is_empty()
+            || !self.shut.is_empty()
+            || self.unreadable().next().is_some()
+            || rows.spaces.iter().any(|place| {
+                let id = place.target.id;
+                self.spaces.contains_key(&id)
+                    || !self.has_usable_private_record(RecordKind::Project, id)
+            })
+        {
+            return false;
+        }
+
+        // Check the whole repair against the provider's child limit first.
+        let mut children = HashMap::new();
+        for (_, group) in self.groups.groups() {
+            if let Some(parent) = group.parent() {
+                *children.entry(parent).or_insert(0) += 1;
+            }
+        }
+        operations.iter().all(|operation| {
+            let Operation::Create {
+                parent: Some(parent),
+                ..
+            } = operation
+            else {
+                return false;
+            };
+            let count = children.entry(parent.as_str()).or_insert(0);
+            *count += 1;
+            *count <= MAX_PLACEMENTS
+        })
+    }
+
+    fn placement_plan(&self, store: &Store, hosted: bool) -> Result<(Vec<Operation>, Rows), Fault> {
         let mut operations = Vec::new();
         let mut rows = Rows::default();
+        if self.owned().next().is_none() {
+            return Ok((operations, rows));
+        }
         let moves = store.pending_moves();
-        let hosted = api.0.hosted();
 
         for (target, goal) in store.owned(self.account) {
             let Shared::Project(id) = target else {
@@ -161,6 +236,6 @@ impl State {
             operations.push(self.place(target, parent));
             rows.spaces.push(self.placement(target, parent));
         }
-        self.publication(api, &operations, rows).await
+        Ok((operations, rows))
     }
 }

@@ -168,6 +168,98 @@ async fn a_goal_with_forty_projects_is_shared_with_one_change(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_lost_placement_batch_resumes_from_the_committed_spaces(pool: DbPool) {
+    use milestones_core::{ProjectFields, ProjectHeader, ProjectStatus, Record};
+    use milestones_device::rows::ProjectRow;
+
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, keys), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let mut goals = Vec::new();
+    for title in ["Garden", "Orchard"] {
+        let goal = create(&owner, GOALS, json!({"title":title})).await;
+        share_goal(&owner, &goal, &member).await;
+        goals.push(goal.parse::<Uuid>().expect("goal ID"));
+    }
+    owner.sync().await.expect("joined goals");
+
+    // A second device committed private projects before learning the goals were shared.
+    let client = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let spaces = client.get("/api/v1/sealed/spaces").await;
+    let history = &spaces.body["data"]["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|space| space["id"] == json!(owner.account()))
+        .unwrap()["history"];
+    let mut records = Vec::new();
+    for index in 0..1001 {
+        let record = Record::new(owner.account(), None, jiff::Timestamp::UNIX_EPOCH).unwrap();
+        let fields = ProjectFields {
+            title: format!("Bed {index}"),
+            ..ProjectFields::default()
+        };
+        let header =
+            ProjectHeader::restore(record, Some(goals[index % 2]), fields, ProjectStatus::Open)
+                .unwrap();
+        let project = ProjectRow {
+            header,
+            assistant_excluded: false,
+            samples: BTreeMap::new(),
+        };
+        let id = record.id().to_string();
+        let content = seal(&keys, account(&user), "project", &id, 1, &json!(project));
+        records.push(json!({
+            "spaceId":owner.account(), "history":history, "kind":"project", "id":id,
+            "version":1, "content":content, "fileId":null
+        }));
+    }
+    let saved = client
+        .write(
+            "POST",
+            "/api/v1/sealed/restore",
+            None,
+            json!({"changes":records}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+
+    let changes = observe(&wires[0]);
+    wires[0].lose_group_answer.set(true);
+    assert_eq!(code(owner.sync().await), "OFFLINE");
+    assert_eq!(&changes.borrow()[..], &[(1000, 1000, 0)]);
+    let private =
+        "SELECT count(*) FROM sealed_records WHERE space_id=$1 AND kind='project' AND NOT removed";
+    let remaining = || {
+        sqlx::query_scalar::<_, i64>(private)
+            .bind(owner.account())
+            .fetch_one(&pool)
+    };
+    assert_eq!(remaining().await.unwrap(), 1001);
+
+    owner
+        .sync()
+        .await
+        .expect("finish only the remaining placement");
+    let [_, (edits, places, records)] = changes.borrow()[..] else {
+        panic!("expected two sharing writes")
+    };
+    assert_eq!((edits, places), (1, 1));
+    assert!(records >= 2002);
+    assert_eq!(remaining().await.unwrap(), 0);
+    member
+        .sync()
+        .await
+        .expect("read the projects of both goals");
+    let shared = get(&member, "/api/v1/shared").await;
+    assert_eq!(shared["data"]["projects"].as_array().unwrap().len(), 1001);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn removing_a_person_changes_all_keys_with_one_request(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let wires = [&user, &root].map(|session| line(&router, session, false));
