@@ -192,15 +192,12 @@ async fn shared(pool: &DbPool, owner: &Device<'_>, editor: &Device<'_>) -> Strin
     let owner_id = Uuid::parse_str(&owner.account).unwrap();
     let editor_id = Uuid::parse_str(&editor.account).unwrap();
     let group = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO sealed_spaces(id, owner_id, record_id, kind) VALUES ($1,$2,$3,'goal')",
-    )
-    .bind(group)
-    .bind(owner_id)
-    .bind(Uuid::now_v7())
-    .execute(pool)
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO sealed_spaces(id, owner_id, kind) VALUES ($1,$2,'goal')")
+        .bind(group)
+        .bind(owner_id)
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO sealed_members(space_id, account_id, role, accepted_at) VALUES ($1,$2,'editor',now())")
         .bind(group).bind(editor_id).execute(pool).await.unwrap();
 

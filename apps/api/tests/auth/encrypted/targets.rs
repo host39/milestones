@@ -193,7 +193,7 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
         let confirmed = confirm_private_invitation(&owner, &members, &invitation).await;
         interrupt_membership_invite(&owner, &lines[0], confirmed, them, interruption).await;
         let interrupted_space: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE record_id=$1")
+            sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE id=$1")
                 .bind(beds)
                 .fetch_optional(&pool)
                 .await

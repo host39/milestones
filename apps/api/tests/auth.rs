@@ -322,6 +322,7 @@ async fn guarded_routes(router: &Router, openapi: &Value) {
     providers::anonymous(router, openapi).await;
     sealed::anonymous(router, openapi).await;
     sealed_file_contracts(openapi);
+    sealed_sharing_contracts(openapi);
     stream::anonymous(router, openapi).await;
 }
 
@@ -386,6 +387,21 @@ fn sealed_file_contracts(openapi: &Value) {
     assert!(upload["responses"]["413"].is_object());
     let download = &paths["/api/v1/sealed/files/{fileId}"]["get"];
     assert!(download["responses"]["200"]["content"]["application/octet-stream"].is_object());
+}
+
+fn sealed_sharing_contracts(openapi: &Value) {
+    let paths = &openapi["paths"];
+    assert!(paths.get("/api/v1/sealed/spaces/{spaceId}").is_none());
+    assert!(
+        paths
+            .get("/api/v1/sealed/spaces/{spaceId}/members")
+            .is_none()
+    );
+    let member = &paths["/api/v1/sealed/spaces/{spaceId}/members/{accountId}"];
+    assert!(member["patch"].is_object());
+    assert!(member["delete"]["responses"]["403"].is_object());
+    let schemas = &openapi["components"]["schemas"];
+    assert!(schemas["SaveSealedRequest"]["properties"]["sharing"].is_object());
 }
 
 async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value {

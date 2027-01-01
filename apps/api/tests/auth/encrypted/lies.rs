@@ -64,7 +64,7 @@ pub async fn share(owner: &Engine<Line>, project: Uuid, name: &str, member: &Eng
 }
 
 pub async fn space_of(pool: &DbPool, project: Uuid) -> Uuid {
-    sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE record_id=$1")
+    sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE id=$1")
         .bind(project)
         .fetch_one(pool)
         .await
@@ -319,12 +319,11 @@ async fn a_known_key_still_needs_confirmation_under_the_requested_name(pool: DbP
     // The lookup changes again between displaying the code and confirming it.
     second.lie.replace(None);
     assert_eq!(owner.request(call).await.code(), Some("KEY_NEW"));
-    let created: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT FROM sealed_spaces WHERE record_id=$1)")
-            .bind(diary)
-            .fetch_one(&pool)
-            .await
-            .expect("space");
+    let created: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM sealed_spaces WHERE id=$1)")
+        .bind(diary)
+        .fetch_one(&pool)
+        .await
+        .expect("space");
     assert!(!created);
 }
 
@@ -2364,7 +2363,7 @@ async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: Db
             .status,
         404
     );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_spaces WHERE record_id=$1")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_spaces WHERE id=$1")
         .bind(beds)
         .fetch_one(&pool)
         .await

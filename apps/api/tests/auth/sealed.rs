@@ -68,8 +68,8 @@ fn no_records(reply: &Reply) {
 async fn seed_record_space(pool: &DbPool, device: &Device<'_>, count: i32, bytes: i32) -> Uuid {
     let id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO sealed_spaces (id, owner_id, kind, record_id, seq)
-                 VALUES ($1, $2, 'project', $1, $3)",
+        "INSERT INTO sealed_spaces (id, owner_id, kind, seq)
+                 VALUES ($1, $2, 'project', $3)",
     )
     .bind(id)
     .bind(Uuid::parse_str(&device.account).unwrap())
@@ -364,68 +364,23 @@ impl<'a> Device<'a> {
             .clone()
     }
 
-    /// Changes the group of a space so that exactly `people` are in it.
-    async fn seat(
-        &mut self,
-        group: Option<&HeldGroup>,
-        id: &str,
-        people: &[&Device<'_>],
-    ) -> HeldGroup {
-        let mut keys = People::new();
-        for person in people {
-            let key = person.identity.public();
-            self.trust
-                .accept(&person.account, &key, true)
-                .expect("accept");
-            keys.insert(person.account.clone(), Some(key));
-        }
-        let desired: Vec<_> = people.iter().map(|person| person.account.clone()).collect();
+    fn recipient(&mut self, guest: &Device<'_>) -> People {
+        let key = guest.identity.public();
+        self.trust
+            .accept(&guest.account, &key, true)
+            .expect("accept");
+        People::from([(guest.account.clone(), Some(key))])
+    }
+
+    async fn plan_sharing(
+        &self,
+        operations: &[Operation],
+        people: &People,
+    ) -> Box<rsauth::vault::Plan> {
         let caller = Caller {
             identity: &self.identity,
             keys: &self.keys,
             access: Access::EndToEnd,
-        };
-        let operations = if let Some(group) = group {
-            let current: Vec<_> = group
-                .header()
-                .expect("signed group")
-                .members
-                .iter()
-                .filter(|member| member.account != self.account)
-                .map(|member| member.account.clone())
-                .collect();
-            let removed: Vec<_> = current
-                .iter()
-                .filter(|account| !desired.contains(account))
-                .cloned()
-                .collect();
-            let added: Vec<_> = desired
-                .iter()
-                .filter(|account| !current.contains(account))
-                .cloned()
-                .collect();
-            vec![
-                Operation::Remove {
-                    group: id.to_owned(),
-                    people: removed,
-                },
-                Operation::Add {
-                    group: id.to_owned(),
-                    people: added,
-                },
-            ]
-        } else {
-            vec![
-                Operation::Create {
-                    group: id.to_owned(),
-                    parent: None,
-                },
-                Operation::Share {
-                    group: id.to_owned(),
-                    people: desired,
-                    inside: Vec::new(),
-                },
-            ]
         };
         let sharing = self.client.get("/api/auth/sharing").await;
         let revision = sharing.body["data"]["revision"]
@@ -437,27 +392,103 @@ impl<'a> Device<'a> {
                 &mut OsRandom,
                 caller,
                 (&self.trust, revision),
-                &operations,
-                &keys,
+                operations,
+                people,
             )
             .expect("group plan")
         else {
             panic!("expected a changed group");
         };
-        let reply = self
-            .client
-            .write(
-                "POST",
-                "/api/v1/sealed/changes",
-                None,
-                json!({"changes":[],"sharing":{"accountHistory":self.history().await,"groups":plan.request()}}),
-            )
-            .await;
-        assert!(reply.status.is_success(), "{}", reply.body);
+        plan
+    }
+
+    async fn sharing_body(&self, mut rows: Value, plan: Option<&rsauth::vault::Plan>) -> Value {
+        rows["accountHistory"] = self.history().await;
+        if let Some(plan) = plan {
+            rows["groups"] = json!(plan.request());
+        }
+        json!({"changes": [], "sharing": rows})
+    }
+
+    async fn change_sharing(&self, rows: Value) -> Reply {
+        let body = self.sharing_body(rows, None).await;
+        self.client
+            .write("POST", &format!("{SEALED}/changes"), None, body)
+            .await
+    }
+
+    fn apply_sharing(&mut self, plan: rsauth::vault::Plan, reply: &Reply) {
+        saved_change(reply);
         let receipt: Changed =
             serde_json::from_value(reply.body["data"]["groups"].clone()).expect("group receipt");
-        self.ring.done(&mut self.trust, *plan, &receipt);
+        self.ring.done(&mut self.trust, plan, &receipt);
+    }
+
+    async fn publish_sharing(&mut self, plan: rsauth::vault::Plan, rows: Value) -> Reply {
+        let body = self.sharing_body(rows, Some(&plan)).await;
+        let reply = self
+            .client
+            .write("POST", &format!("{SEALED}/changes"), None, body)
+            .await;
+        self.apply_sharing(plan, &reply);
+        reply
+    }
+
+    async fn place_group(&mut self, id: &str, kind: &str) -> HeldGroup {
+        let plan = self
+            .plan_sharing(
+                &[
+                    Operation::Create {
+                        group: id.to_owned(),
+                        parent: None,
+                    },
+                    Operation::Share {
+                        group: id.to_owned(),
+                        people: Vec::new(),
+                        inside: Vec::new(),
+                    },
+                ],
+                &People::new(),
+            )
+            .await;
+        self.publish_sharing(
+            *plan,
+            json!({
+                "spaces": [placement(id, kind, None, json!(Uuid::now_v7()))],
+            }),
+        )
+        .await;
         self.ring.group(id).expect("group saved").clone()
+    }
+
+    async fn invite_guest(
+        &mut self,
+        space: &str,
+        guest: &Device<'_>,
+        title: Option<&str>,
+    ) -> HeldGroup {
+        let people = self.recipient(guest);
+        let plan = self
+            .plan_sharing(
+                &[Operation::Add {
+                    group: space.to_owned(),
+                    people: vec![guest.account.clone()],
+                }],
+                &people,
+            )
+            .await;
+        let title = title.map(|title| {
+            let key = plan.group(space).expect("planned invitation key").keys();
+            seal(key, space, "invitation", space, 1, &json!(title))
+        });
+        self.publish_sharing(
+            *plan,
+            json!({
+                "invited": [invitation(space, &guest.account, title)],
+            }),
+        )
+        .await;
+        self.ring.group(space).expect("group saved").clone()
     }
 
     /// Takes the seat in the group of a space that this account joined.
@@ -483,6 +514,14 @@ impl<'a> Device<'a> {
         assert!(refused.is_empty(), "{refused:?}");
         self.ring.group(id).expect("group opens").clone()
     }
+}
+
+fn placement(id: &str, kind: &str, goal: Option<&str>, history: Value) -> Value {
+    json!({"target": {"kind": kind, "id": id, "goalId": goal}, "history": history})
+}
+
+fn invitation(space: &str, account: &str, title: Option<Value>) -> Value {
+    json!({"spaceId": space, "accountId": account, "role": "viewer", "invitedAs": "root", "title": title})
 }
 
 fn text(value: &Value) -> &str {
@@ -1244,24 +1283,16 @@ async fn restore_admits_only_unique_changes_with_the_current_key_and_history(poo
 async fn a_save_answers_the_new_positions(pool: DbPool) {
     let (router, user, _) = raw_sessions(pool).await;
     let mut owner = Device::new(&router, &user).await;
-    let space = new_id(&mut OsRandom);
-    let project = Uuid::now_v7().to_string();
-    let group = owner.seat(None, &space, &[]).await;
+    let space = Uuid::now_v7().to_string();
+    let group = owner.place_group(&space, "project").await;
     let account_history = owner.history().await;
-    let created = owner
-        .client
-        .write(
-            "PUT",
-            &format!("{SEALED}/spaces/{space}"),
-            None,
-            json!({
-                "accountHistory": account_history,
-                "target": { "kind": "project", "id": project, "goalId": null },
-            }),
-        )
-        .await;
-    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
-    let shared_history = &created.body["data"]["history"];
+    let current = owner.spaces().await;
+    let shared_history = &current["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == space)
+        .expect("placed project")["history"];
     let [first, second] = [(); 2].map(|()| Uuid::now_v7().to_string());
     let change = |id: &str, kind: &str, space: &str, keys: &Keys, version| {
         json!({
@@ -1270,7 +1301,7 @@ async fn a_save_answers_the_new_positions(pool: DbPool) {
         })
     };
     let private = |id, version| change(id, "goal", &owner.account, &owner.keys, version);
-    let shared = |version| change(&project, "project", &space, group.keys(), version);
+    let shared = |version| change(&space, "project", &space, group.keys(), version);
     let check = |reply: Reply, private_seq, shared_seq| {
         saved_change(&reply);
         let data = &reply.body["data"];
@@ -1456,10 +1487,8 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn stale_history_refuses_atomic_restore_and_sharing(pool: DbPool) {
     let (router, user, _) = raw_sessions(pool.clone()).await;
-    let mut device = Device::new(&router, &user).await;
+    let device = Device::new(&router, &user).await;
     let history = device.history().await;
-    let shared = new_id(&mut OsRandom);
-    device.seat(None, &shared, &[]).await;
     let space = &device.account;
     let id = Uuid::now_v7().to_string();
     let content = seal(
@@ -1481,10 +1510,13 @@ async fn stale_history_refuses_atomic_restore_and_sharing(pool: DbPool) {
             .await;
         conflict(&reply, "SEALED_HISTORY_CHANGED");
     }
-    let share = json!({"accountHistory":history,"target":{"kind":"goal","id":id,"goalId":null}});
+    let share = json!({
+        "changes": [],
+        "sharing": {"accountHistory": history, "spaces": [placement(&id, "goal", None, json!(Uuid::now_v7()))]},
+    });
     let reply = device
         .client
-        .write("PUT", &format!("{SEALED}/spaces/{shared}"), None, share)
+        .write("POST", &format!("{SEALED}/changes"), None, share)
         .await;
     conflict(&reply, "SEALED_HISTORY_CHANGED");
     assert_eq!(
@@ -1505,51 +1537,131 @@ async fn stale_history_refuses_atomic_restore_and_sharing(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: DbPool) {
+async fn a_project_cannot_go_under_the_goal_of_somebody_else(pool: DbPool) {
     let (router, first, second) = raw_sessions(pool).await;
+    let third = register(&router, "observer", None).await;
     let mut owner = Device::new(&router, &first).await;
     let mut other = Device::new(&router, &second).await;
+    let guest = Device::new(&router, &third).await;
 
-    let target = Uuid::now_v7();
-    let project = |history: Value| json!({"accountHistory":history,"target":{"kind":"project","id":target,"goalId":null}});
-    let first_space = new_id(&mut OsRandom);
-    let second_space = new_id(&mut OsRandom);
-    owner.seat(None, &first_space, &[]).await;
-    other.seat(None, &second_space, &[]).await;
-    let first_url = format!("{SEALED}/spaces/{first_space}");
-    let second_url = format!("{SEALED}/spaces/{second_space}");
-    for (device, url) in [(&owner, &first_url), (&other, &second_url)] {
-        let reply = device
-            .client
-            .write("PUT", url, None, project(device.history().await))
-            .await;
-        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        assert!(Uuid::parse_str(data(&reply.body, "history")).is_ok());
-    }
-
-    let duplicate = new_id(&mut OsRandom);
-    owner.seat(None, &duplicate, &[]).await;
-    conflict(
-        &owner
-            .client
-            .write(
-                "PUT",
-                &format!("{SEALED}/spaces/{duplicate}"),
-                None,
-                project(owner.history().await),
-            )
-            .await,
-        "SEALED_CONFLICT",
+    let goal = Uuid::now_v7().to_string();
+    other.place_group(&goal, "goal").await;
+    other.invite_guest(&goal, &guest, None).await;
+    let accept = guest
+        .observed(&format!("{SEALED}/spaces/{goal}/invitation"))
+        .await;
+    done(&guest.client.write("POST", &accept, None, Value::Null).await);
+    assert!(
+        guest.spaces().await["spaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == goal)
     );
-    for (device, own, foreign) in [
-        (&owner, &first_space, &second_space),
-        (&other, &second_space, &first_space),
+
+    let project = Uuid::now_v7().to_string();
+    let group = owner.place_group(&project, "project").await;
+    let content = seal(
+        group.keys(),
+        &project,
+        "project",
+        &project,
+        1,
+        &json!({"title":"Private project"}),
+    );
+    saved_change(&owner.save(json!([{"spaceId":project, "kind":"project", "id":project, "version":1, "content":content}])).await);
+    let before = owner.spaces().await;
+    let history = before["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == project)
+        .expect("owned project")["history"]
+        .clone();
+    let forged_parent = owner
+        .change_sharing(json!({
+            "spaces": [placement(&project, "project", Some(&goal), history)],
+        }))
+        .await;
+    conflict(&forged_parent, "SEALED_CONFLICT");
+    assert_eq!(owner.spaces().await, before);
+    no_records(&record_page(&guest.client, project, 0).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn the_old_routes_are_gone(pool: DbPool) {
+    let (router, user, _) = raw_sessions(pool).await;
+    let mut device = Device::new(&router, &user).await;
+    let space = Uuid::now_v7().to_string();
+    device.place_group(&space, "project").await;
+    let path = format!("{SEALED}/spaces/{space}");
+    let observed = device.observed(&path).await;
+    let members = device.observed(&format!("{path}/members")).await;
+    for (method, url, body) in [
+        (
+            "PUT",
+            &path,
+            json!({"accountHistory": device.history().await, "target": {"id": space, "kind": "project"}}),
+        ),
+        ("DELETE", &observed, Value::Null),
+        (
+            "POST",
+            &members,
+            json!({"accountId": Uuid::now_v7(), "role": "viewer", "invitedAs": "root"}),
+        ),
     ] {
-        let response = device.spaces().await;
-        let spaces = response["spaces"].as_array().unwrap();
-        assert!(spaces.iter().any(|space| space["id"] == json!(own)));
-        assert!(!spaces.iter().any(|space| space["id"] == json!(foreign)));
+        let reply = device.client.write(method, url, None, body).await;
+        assert!(
+            matches!(
+                reply.status,
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{method} {url}: {} {}",
+            reply.status,
+            reply.body
+        );
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn only_the_person_can_leave_through_the_member_route(pool: DbPool) {
+    let (router, user, root) = raw_sessions(pool).await;
+    let mut owner = Device::new(&router, &user).await;
+    let guest = Device::new(&router, &root).await;
+    let space = Uuid::now_v7().to_string();
+    owner.place_group(&space, "goal").await;
+    owner.invite_guest(&space, &guest, None).await;
+    let accept = guest
+        .observed(&format!("{SEALED}/spaces/{space}/invitation"))
+        .await;
+    done(&guest.client.write("POST", &accept, None, Value::Null).await);
+    let target = format!("{SEALED}/spaces/{space}/members/{}", guest.account);
+    let tried = owner
+        .client
+        .write("DELETE", &owner.observed(&target).await, None, Value::Null)
+        .await;
+    failure(&tried, StatusCode::FORBIDDEN, "FORBIDDEN");
+    assert_eq!(tried.body["error"], "Remove this person in the app.");
+    let group = format!("/api/auth/sharing/groups/{space}");
+    assert_eq!(
+        guest.client.get(&group).await.body["data"]["accepted"],
+        true
+    );
+    let leave = guest
+        .client
+        .write("DELETE", &guest.observed(&target).await, None, Value::Null)
+        .await;
+    done(&leave);
+    assert_eq!(guest.client.get(&group).await.status, StatusCode::NOT_FOUND);
+    assert!(
+        guest.spaces().await["spaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != space)
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -1557,49 +1669,31 @@ async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: Db
 async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
     let (router, user, root) = raw_sessions(pool.clone()).await;
     let third = register(&router, "observer", None).await;
-    let owner = Device::new(&router, &user).await;
+    let mut owner = Device::new(&router, &user).await;
     let member = Device::new(&router, &root).await;
-    let other = Device::new(&router, &third).await;
+    let mut other = Device::new(&router, &third).await;
     let owner_id = Uuid::parse_str(&owner.account).expect("owner");
     let recipient = Uuid::parse_str(&member.account).expect("recipient");
-    // Opaque large rows. Reading an invitation must never touch these records.
-    let spaces: Vec<Uuid> = sqlx::query_scalar(
-        "WITH added AS (
-           INSERT INTO sealed_spaces (id, owner_id, kind, record_id, seq)
-           SELECT uuidv7(), $1, 'project', uuidv7(), 1 FROM generate_series(1,30)
-           RETURNING id, record_id
-         )
-         INSERT INTO sealed_records (space_id, kind, id, version, seq, kid, sealed)
-         SELECT id, 'project', record_id, 1, 1, repeat('A',22), repeat('B',2097152) FROM added
-         RETURNING space_id",
-    )
-    .bind(owner_id)
-    .fetch_all(&pool)
-    .await
-    .expect("large projects");
-    let mut offer = json!({
-        "accountId":recipient,"role":"viewer","invitedAs":"root",
-        "title":{"kid":"A".repeat(22),"sealed":"C".repeat(960)}
-    });
-    let history = owner.history().await;
-    let path = format!(
-        "{SEALED}/spaces/{}/members?accountHistory={}",
-        spaces[0],
-        text(&history)
+    let spaces = invitation_projects(&pool, &mut owner).await;
+    let (space, kid) = &spaces[0];
+    let mut invalid = invitation(
+        space,
+        &member.account,
+        Some(json!({"kid":kid, "sealed":"C".repeat(960)})),
     );
-    let mut invalid = offer.clone();
     invalid["invitedAs"] = json!("");
-    let rejected = owner.client.write("POST", &path, None, invalid).await;
+    let rejected = owner.change_sharing(json!({"invited":[invalid]})).await;
     failure(&rejected, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
 
-    for (index, space) in spaces.iter().enumerate() {
-        let path = format!(
-            "{SEALED}/spaces/{space}/members?accountHistory={}",
-            text(&history)
+    for (index, (space, kid)) in spaces.iter().enumerate() {
+        let offer = invitation(
+            space,
+            &member.account,
+            Some(json!({"kid":kid, "sealed":"C".repeat(960)})),
         );
-        let reply = owner.client.write("POST", &path, None, offer.clone()).await;
+        let reply = owner.change_sharing(json!({"invited":[offer]})).await;
         if index < 20 {
-            done(&reply);
+            saved_change(&reply);
         } else {
             failure(&reply, StatusCode::TOO_MANY_REQUESTS, "INVITE_RATE_LIMITED");
         }
@@ -1611,8 +1705,8 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
     assert!(member.spaces().await.get("invitations").is_none());
     // Answering one of a full inbox makes room for the next.
     let old_spaces: Vec<Uuid> = sqlx::query_scalar(
-        "INSERT INTO sealed_spaces (owner_id,id,kind,record_id)
-         SELECT $1,uuidv7(),'goal',uuidv7() FROM generate_series(1,12) RETURNING id",
+        "INSERT INTO sealed_spaces (owner_id,id,kind)
+         SELECT $1,uuidv7(),'goal' FROM generate_series(1,12) RETURNING id",
     )
     .bind(owner_id)
     .fetch_all(&pool)
@@ -1640,18 +1734,16 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
         .await
         .expect("full inbox");
     }
-    let space: Uuid = sqlx::query_scalar(
-        "INSERT INTO sealed_spaces(owner_id,id,kind,record_id)
-         VALUES ($1,uuidv7(),'goal',uuidv7()) RETURNING id",
-    )
-    .bind(Uuid::parse_str(&other.account).expect("sender"))
-    .fetch_one(&pool)
-    .await
-    .expect("space");
-    let send = other
-        .observed(&format!("{SEALED}/spaces/{space}/members"))
-        .await;
-    let full = other.client.write("POST", &send, None, offer.clone()).await;
+    let space = Uuid::now_v7().to_string();
+    let group = other.place_group(&space, "goal").await;
+    let mut offer = invitation(
+        &space,
+        &member.account,
+        Some(json!({
+            "kid": group.keys().kid().to_string(), "sealed": "C".repeat(960),
+        })),
+    );
+    let full = other.change_sharing(json!({"invited":[offer]})).await;
     failure(
         &full,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -1673,10 +1765,61 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
             .write("DELETE", &decline, None, Value::Null)
             .await,
     );
-    done(&other.client.write("POST", &send, None, offer.clone()).await);
+    saved_change(&other.change_sharing(json!({"invited":[offer]})).await);
     offer["title"]["sealed"] = json!("C".repeat(961));
-    let rejected = other.client.write("POST", &send, None, offer).await;
+    let rejected = other.change_sharing(json!({"invited":[offer]})).await;
     assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+}
+
+/// Give each large fixture record a real provider group so its title can be admitted.
+async fn invitation_projects(pool: &DbPool, owner: &mut Device<'_>) -> Vec<(String, String)> {
+    let ids: Vec<_> = (0..30).map(|_| Uuid::now_v7()).collect();
+    let operations: Vec<_> = ids
+        .iter()
+        .map(|id| Operation::Create {
+            group: id.to_string(),
+            parent: None,
+        })
+        .collect();
+    let rows: Vec<_> = ids
+        .iter()
+        .map(|id| placement(&id.to_string(), "project", None, json!(Uuid::now_v7())))
+        .collect();
+    let plan = owner.plan_sharing(&operations, &People::new()).await;
+    owner.publish_sharing(*plan, json!({"spaces": rows})).await;
+    let spaces: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let group = owner
+                .ring
+                .group(&id.to_string())
+                .expect("published project key");
+            (id.to_string(), group.keys().kid().to_string())
+        })
+        .collect();
+
+    // Invitations must never read these unrelated large ciphertexts.
+    sqlx::query(
+        "INSERT INTO sealed_records (space_id, kind, id, version, seq, kid, sealed)
+         SELECT id, 'project', id, 1, 1, kid, repeat('B',2097152)
+         FROM unnest($1::uuid[], $2::text[]) AS seeded(id, kid)",
+    )
+    .bind(&ids)
+    .bind(
+        spaces
+            .iter()
+            .map(|(_, kid)| kid.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sealed_spaces SET seq = 1 WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(pool)
+        .await
+        .unwrap();
+    spaces
 }
 
 #[sqlx::test(migrations = false)]
@@ -1713,22 +1856,20 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         "ACCOUNT_NOT_FOUND",
     );
 
-    // The space belongs to whoever manages the group.
-    let project = Uuid::now_v7().to_string();
-    let space = new_id(&mut OsRandom);
+    // A space can only be placed with its own managed group.
+    let space = Uuid::now_v7().to_string();
+    let project = space.clone();
     let path = format!("{SEALED}/spaces/{space}");
-    let target = json!({"accountHistory":owner.history().await,"target":{"kind":"project","id":project,"goalId":null}});
     failure(
-        &owner.client.write("PUT", &path, None, target.clone()).await,
+        &owner
+            .change_sharing(
+                json!({"spaces":[placement(&space, "project", None, json!(Uuid::now_v7()))]}),
+            )
+            .await,
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
     );
-    let group = owner.seat(None, &space, &[]).await;
-    let created = owner.client.write("PUT", &path, None, target.clone()).await;
-    let saved = owner.client.write("PUT", &path, None, target).await;
-    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
-    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
-    assert_eq!(data(&created.body, "history"), data(&saved.body, "history"));
+    let group = owner.place_group(&space, "project").await;
 
     let title = json!({"title":SECRET});
     let row = |keys: &Keys, kind: &str, id: &str, version: i64, file: Value| {
@@ -1747,11 +1888,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         "ENCRYPTION_KEY_REPLACED",
     );
 
-    let members = owner.observed(&format!("{path}/members")).await;
-    let invitation =
-        |account: &str, role: &str| json!({"accountId":account,"role":role,"invitedAs":"root"});
-    let mut body = invitation(recipient, "viewer");
-    body["title"] = seal(
+    let title_envelope = seal(
         group.keys(),
         &space,
         "invitation",
@@ -1759,17 +1896,14 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         1,
         &json!(SECRET),
     );
+    let offer = invitation(&space, recipient, Some(title_envelope));
     failure(
-        &owner
-            .client
-            .write("POST", &members, None, body.clone())
-            .await,
+        &owner.change_sharing(json!({"invited":[offer]})).await,
         StatusCode::UNPROCESSABLE_ENTITY,
         "MEMBER_KEY_UNAVAILABLE",
     );
     let mut member = Device::new(&router, &root).await;
-    done(&owner.client.write("POST", &members, None, body).await);
-    let group = owner.seat(Some(&group), &space, &[&member]).await;
+    let group = owner.invite_guest(&space, &member, Some(SECRET)).await;
 
     let names = format!("{SEALED}/names");
     let accounts = json!({"accounts":[owner.account, member.account, outsider.account]});
@@ -1935,32 +2069,10 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         StatusCode::FORBIDDEN,
         "FORBIDDEN",
     );
-    let before = files(&folder);
-    // Remove the member after the upload passed its initial role check.
-    let second = router.clone();
-    let token = owner.client.token.to_owned();
-    let upload = member.observed(&upload).await;
-    let body = Body::from_stream(stream::once(async move {
-        let client = Client {
-            router: &second,
-            token: &token,
-        };
-        done(&client.write("DELETE", &place, None, Value::Null).await);
-        Ok::<_, std::convert::Infallible>(sealed)
-    }));
-    let request = request("POST", &upload)
-        .header(AUTHORIZATION, format!("Bearer {}", member.client.token))
-        .header(CONTENT_TYPE, "application/octet-stream")
-        .body(body)
-        .expect("request");
-    failure(
-        &send(&router, request).await,
-        StatusCode::FORBIDDEN,
-        "FORBIDDEN",
-    );
-    assert_eq!(files(&folder), before);
-    no_records(&record_page(&member.client, &space, 0).await);
-    let next = owner.seat(Some(&group), &space, &[]).await;
+    let next = remove_during_upload(
+        &router, &folder, &mut owner, &member, &space, &upload, sealed,
+    )
+    .await;
     assert_ne!(next.keys().kid().to_string(), key.keys().kid().to_string());
     conflict(
         &owner
@@ -1974,21 +2086,38 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
             .await,
     );
 
-    // A group cannot be removed while it still contains live records.
+    // A stale observed position must leave the group and its records in place.
     let removed = owner
         .client
         .write("POST", &format!("{SEALED}/disable"), None, json!({}))
         .await;
     assert_eq!(removed.status, StatusCode::NOT_FOUND);
-    failure(
+    let listed = shared(&owner.spaces().await["spaces"]);
+    let position = listed["seq"].as_i64().expect("project position");
+    let end = owner
+        .plan_sharing(
+            &[Operation::Delete {
+                group: space.clone(),
+            }],
+            &People::new(),
+        )
+        .await;
+    let stale = owner
+        .sharing_body(
+            json!({"ended": [{
+                "id":space, "history":listed["history"], "seq":position - 1,
+            }]}),
+            Some(&end),
+        )
+        .await;
+    conflict(
         &owner
             .client
-            .write("DELETE", &owner.observed(&path).await, None, Value::Null)
+            .write("POST", &format!("{SEALED}/changes"), None, stale)
             .await,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "SPACE_NOT_EMPTY",
+        "SEALED_CONFLICT",
     );
-    let position = shared(&owner.spaces().await["spaces"])["seq"].clone();
+    assert!(!owner.records(&space).await.is_empty());
     let removals: Vec<_> = owner
         .records(&space)
         .await
@@ -2008,12 +2137,15 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         })
         .collect();
     saved_change(&owner.save(json!(removals)).await);
-    done(
-        &owner
-            .client
-            .write("DELETE", &owner.observed(&path).await, None, Value::Null)
-            .await,
-    );
+    let listed = shared(&owner.spaces().await["spaces"]);
+    owner
+        .publish_sharing(
+            *end,
+            json!({"ended": [{
+                "id":space, "history":listed["history"], "seq":listed["seq"],
+            }]}),
+        )
+        .await;
     let group = format!("/api/auth/sharing/groups/{space}");
     assert_eq!(owner.client.get(&group).await.status, StatusCode::NOT_FOUND);
     assert!(
@@ -2024,6 +2156,70 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
             .all(|item| item["id"] != space)
     );
     std::fs::remove_dir_all(folder).expect("clean up");
+}
+
+async fn remove_during_upload(
+    router: &Router,
+    folder: &Path,
+    owner: &mut Device<'_>,
+    member: &Device<'_>,
+    space: &str,
+    upload: &str,
+    sealed: Vec<u8>,
+) -> HeldGroup {
+    let before = files(folder);
+    let plan = owner
+        .plan_sharing(
+            &[Operation::Remove {
+                group: space.to_owned(),
+                people: vec![member.account.clone()],
+            }],
+            &People::new(),
+        )
+        .await;
+    let removal = owner
+        .sharing_body(
+            json!({"removed": [
+                {"spaceId":space, "accountId":member.account},
+            ]}),
+            Some(&plan),
+        )
+        .await;
+    let second = router.clone();
+    let token = owner.client.token.to_owned();
+    let upload = member.observed(upload).await;
+    let (sent, received) = tokio::sync::oneshot::channel();
+    let body = Body::from_stream(stream::once(async move {
+        let client = Client {
+            router: &second,
+            token: &token,
+        };
+        let reply = client
+            .write("POST", &format!("{SEALED}/changes"), None, removal)
+            .await;
+        saved_change(&reply);
+        let _ = sent.send(reply);
+        Ok::<_, std::convert::Infallible>(sealed)
+    }));
+    let request = request("POST", &upload)
+        .header(AUTHORIZATION, format!("Bearer {}", member.client.token))
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .body(body)
+        .expect("request");
+    failure(
+        &send(router, request).await,
+        StatusCode::FORBIDDEN,
+        "FORBIDDEN",
+    );
+    owner.apply_sharing(*plan, &received.await.expect("removal during the upload"));
+    assert_eq!(files(folder), before);
+    no_records(&record_page(&member.client, space, 0).await);
+    let group = member
+        .client
+        .get(&format!("/api/auth/sharing/groups/{space}"))
+        .await;
+    assert_eq!(group.status, StatusCode::NOT_FOUND, "{}", group.body);
+    owner.ring.group(space).expect("rotated group").clone()
 }
 
 #[sqlx::test(migrations = false)]
