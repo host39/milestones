@@ -16,7 +16,9 @@ use crate::fault::Fault;
 use crate::keys::open;
 use crate::server::{Api, Server};
 use crate::state::State;
-use crate::sync::{INVITATION, PAGE, SEALED, shared, space_order};
+use crate::sync::{INVITATION, SEALED, shared, space_order};
+
+const NAMES_PER_REQUEST: usize = 1000;
 
 fn person(person: &PersonDto) -> Option<(Uuid, Person)> {
     let username = person.username.clone()?;
@@ -32,7 +34,7 @@ impl State {
     ) -> Result<(), Fault> {
         let mut accounts: Vec<Uuid> = store.unknown_authors().into_iter().collect();
         accounts.retain(|account| !self.authors.contains_key(account));
-        for page in accounts.chunks(PAGE) {
+        for page in accounts.chunks(NAMES_PER_REQUEST) {
             let request = NamesRequest {
                 accounts: page.to_vec(),
             };

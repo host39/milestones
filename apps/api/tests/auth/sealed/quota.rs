@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::resources::{failure, raw_sessions_with_config};
-use crate::sealed::{Device, SEALED, done, seal, send_file};
+use crate::sealed::{Device, SEALED, done, page_records, record_page, seal, send_file};
 use crate::{config, request};
 
 #[sqlx::test(migrations = false)]
@@ -76,8 +76,7 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
         .execute(&pool)
         .await
         .unwrap();
-    let path = format!("{SEALED}/spaces/{space}/records?after=0&limit=1000");
-    let read = || device.client.get(&path);
+    let read = || record_page(&device.client, space, 0);
     let envelope_bytes = |item: &Value| {
         let content = &item["content"];
         content["kid"].as_str().unwrap().len() + content["sealed"].as_str().unwrap().len()
@@ -85,7 +84,7 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
     let (one, two, three) = tokio::join!(read(), read(), read());
     for page in [&one, &two, &three] {
         assert_eq!(page.status, StatusCode::OK);
-        let items = page.body["items"].as_array().unwrap();
+        let items = page_records(&page.body);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["seq"], 1);
         assert_eq!(
@@ -93,11 +92,11 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
             MAX_SEALED
         );
     }
-    let next = device.client.get(&path.replace("after=0", "after=1")).await;
+    let next = record_page(&device.client, space, 1).await;
     assert_eq!(next.status, StatusCode::OK);
-    assert_eq!(next.body["items"][0]["seq"], 2);
+    assert_eq!(page_records(&next.body)[0]["seq"], 2);
     assert_eq!(
-        envelope_bytes(&one.body["items"][0]) + envelope_bytes(&next.body["items"][0]),
+        envelope_bytes(&page_records(&one.body)[0]) + envelope_bytes(&page_records(&next.body)[0]),
         PAGE_BYTES + 1
     );
 
@@ -108,18 +107,14 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
         .unwrap();
     let exact = read().await;
     assert_eq!(exact.status, StatusCode::OK);
-    let items = exact.body["items"].as_array().unwrap();
+    let items = page_records(&exact.body);
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["seq"], 1);
     assert_eq!(items[1]["seq"], 2);
     assert_eq!(items.iter().map(envelope_bytes).sum::<usize>(), PAGE_BYTES);
-    let after = &items[1]["seq"];
-    let next = device
-        .client
-        .get(&path.replace("after=0", &format!("after={after}")))
-        .await;
+    let next = record_page(&device.client, space, items[1]["seq"].as_i64().unwrap()).await;
     assert_eq!(next.status, StatusCode::OK);
-    assert_eq!(next.body["items"][0]["seq"], 3);
+    assert_eq!(page_records(&next.body)[0]["seq"], 3);
 
     let new_id = Uuid::now_v7().to_string();
     let change = |id: &str, version: i64, content: Value| json!([{"spaceId":space,"kind":"goal","id":id,"version":version,"content":content,"fileId":null}]);

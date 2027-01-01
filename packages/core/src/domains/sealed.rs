@@ -103,6 +103,12 @@ pub const CONFLICTS: [&str; 5] = [
 
 /// Most records on the ordinary changes route. Larger edits take the backup restore route.
 pub const MAX_CHANGES: usize = 1000;
+
+/// The largest list of positions accepted by the records reader.
+pub const MAX_RECORD_READ_SPACES: usize = 1000;
+/// The largest number of rows returned across a whole batch.
+const MAX_RECORD_READ_ROWS: u32 = 1000;
+
 /// Largest JSON request for an atomic edit, a backup restore or a change of encryption.
 pub const MAX_SEALED_BODY: usize = 128 * 1024 * 1024;
 /// Longest sealed record, in characters of base64url.
@@ -320,6 +326,9 @@ pub struct SealedRecord {
     pub file: Option<Uuid>,
 }
 
+/// One page's records, grouped in request order by space ID.
+pub type SpaceRecords = Vec<(Uuid, Vec<SealedRecord>)>;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SealedChange {
     pub space: Uuid,
@@ -463,9 +472,8 @@ pub trait SealedRepository: Send + Sync {
 
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>>;
 
-    /// In order of `seq`, after `after`.
-    async fn records(&self, space: Uuid, after: i64, limit: u32)
-    -> DomainResult<Vec<SealedRecord>>;
+    /// In request order by space, then by position, after each requested position.
+    async fn records(&self, asked: &[(Uuid, i64)], limit: u32) -> DomainResult<SpaceRecords>;
 
     /// All of it or nothing. `false` when a version is not the next one, or when `spaces` no
     /// longer describes what the account may do.
@@ -686,12 +694,41 @@ impl SealedService {
     pub async fn records(
         &self,
         account: Uuid,
-        space: Uuid,
-        after: i64,
-        limit: u32,
-    ) -> DomainResult<Vec<SealedRecord>> {
-        self.space(account, space, Role::Viewer).await?;
-        self.repository.records(space, after, limit).await
+        asked: &[(Uuid, i64)],
+        owned: bool,
+    ) -> DomainResult<SpaceRecords> {
+        if asked.is_empty() || asked.len() > MAX_RECORD_READ_SPACES {
+            return Err(DomainError::validation(format!(
+                "Ask for between 1 and {MAX_RECORD_READ_SPACES} spaces."
+            ))
+            .with_field("spaces"));
+        }
+        let mut seen = HashSet::new();
+        if asked
+            .iter()
+            .any(|&(id, after)| after < 0 || !seen.insert(id))
+        {
+            return Err(DomainError::validation(
+                "Ask for each space once and use positions of zero or higher.",
+            )
+            .with_field("spaces"));
+        }
+        let allowed: HashSet<_> = self
+            .spaces(account)
+            .await?
+            .into_iter()
+            .filter(|space| !owned || space.owner == account)
+            .map(|space| space.id)
+            .collect();
+        let asked: Vec<_> = asked
+            .iter()
+            .copied()
+            .filter(|(id, _)| allowed.contains(id))
+            .collect();
+        if asked.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.repository.records(&asked, MAX_RECORD_READ_ROWS).await
     }
 
     /// Checks what the account may do and returns the spaces that `changes` touch, so that the

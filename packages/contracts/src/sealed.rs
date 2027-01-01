@@ -1,5 +1,4 @@
-//! Encrypted accounts (ADR-006). Only [`EncryptionDto`] is for the web app. The rest travels
-//! between the server and the client crate, which seals and opens the records.
+//! Encrypted account contracts (ADR-006). The client crate seals and opens the records.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -105,6 +104,7 @@ pub struct SpacesDto {
 
 /// Ciphertext in base64url and the ID of the key that opens it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnvelopeDto {
     pub kid: String,
@@ -112,12 +112,15 @@ pub struct EnvelopeDto {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SealedRecordDto {
     /// The device records which space history this position came from when caching a page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "Option<String>", optional))]
     pub cached_history: Option<Uuid>,
     pub kind: String,
+    #[cfg_attr(test, ts(as = "String"))]
     pub id: Uuid,
     /// Counts up from 1 and is part of what the content is sealed with.
     pub version: i64,
@@ -126,7 +129,37 @@ pub struct SealedRecordDto {
     /// A device removed the record from the space. The content is sealed JSON null, as proof.
     pub removed: bool,
     /// The file of an attachment.
+    #[cfg_attr(test, ts(as = "Option<String>"))]
     pub file_id: Option<Uuid>,
+}
+
+/// Where a device left off in each space.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadRecordsRequest {
+    /// 1 to 1000 distinct spaces.
+    pub spaces: Vec<RecordPositionDto>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordPositionDto {
+    #[cfg_attr(test, ts(as = "String"))]
+    pub id: Uuid,
+    /// The position of the last record the device has, or 0.
+    pub after: i64,
+}
+
+/// The next records of one space, in order of position.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpaceRecordsDto {
+    #[cfg_attr(test, ts(as = "String"))]
+    pub space_id: Uuid,
+    pub records: Vec<SealedRecordDto>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

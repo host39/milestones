@@ -536,11 +536,7 @@ async fn project_chat_requires_owner_and_consent_and_sends_only_the_summary(pool
         token: data(&user, "token"),
     };
     let space = me(&user).id;
-    let records = client
-        .get(&format!(
-            "/api/v1/sealed/spaces/{space}/records?after=0&limit=7"
-        ))
-        .await;
+    let records = crate::sealed::record_page(&client, space, 0).await;
     assert_eq!(records.status, StatusCode::OK);
     assert_eq!(records.headers[CACHE_CONTROL], "private, no-store");
     assert!(!records.body["items"].as_array().unwrap().is_empty());

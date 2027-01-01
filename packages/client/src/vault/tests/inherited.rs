@@ -2,7 +2,8 @@ use std::cell::{Cell, RefCell};
 
 use jiff::Timestamp;
 use milestones_contracts::sealed::{
-    EnvelopeDto, PersonDto, SealedRecordDto, SpaceDto, SpaceMemberDto, SpaceTargetDto, SpacesDto,
+    EnvelopeDto, PersonDto, ReadRecordsRequest, SealedRecordDto, SpaceDto, SpaceMemberDto,
+    SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{RoleDto, SharedKindDto};
 use milestones_core::{Goal, ProjectFields, ProjectHeader, Record};
@@ -17,7 +18,7 @@ use uuid::Uuid;
 use crate::fault::Fault;
 use crate::keys::{Circle, GROUPS, Ring, Seen, seal};
 use crate::random;
-use crate::server::{Api, Call, Reply, Server};
+use crate::server::{Api, Call, Payload, Reply, Server};
 use crate::state::State;
 use crate::sync::SEALED;
 use crate::vault::tests::{TestServer, header, run};
@@ -325,6 +326,7 @@ struct PullServer {
     spaces_read: Cell<usize>,
     child_read: Cell<bool>,
     keep_child: bool,
+    omit_child_end: bool,
     child_cache: RefCell<Vec<SealedRecordDto>>,
     remember: bool,
     seen: RefCell<Option<Seen>>,
@@ -393,22 +395,33 @@ impl Server for PullServer {
             {
                 json!({ "data": self.page.groups[1] })
             }
-            ("GET", path)
-                if path
-                    == format!("{SEALED}/spaces/{}/records?after=0&limit=1000", self.parent) =>
-            {
+            ("POST", "/api/v1/sealed/records") => {
                 assert_eq!(self.spaces_read.get(), 1);
-                json!({ "items": [self.goal], "total": 1 })
-            }
-            ("GET", path)
-                if path == format!("{SEALED}/spaces/{}/records?after=0&limit=1000", self.child) =>
-            {
-                assert_eq!(self.spaces_read.get(), 1);
-                self.child_read.set(true);
-                let records: Vec<_> = std::iter::once(&self.project)
-                    .chain(self.beyond_snapshot.as_ref())
-                    .collect();
-                json!({ "items": records, "total": records.len() })
+                let Payload::Json(payload) = call.payload else {
+                    panic!("record positions")
+                };
+                let request: ReadRecordsRequest = serde_json::from_str(&payload).unwrap();
+                let mut pages = Vec::new();
+                for position in request.spaces {
+                    if self.omit_child_end
+                        && position.id == self.child
+                        && position.after == self.project.seq
+                    {
+                        continue;
+                    }
+                    assert_eq!(position.after, 0);
+                    if position.id == self.parent {
+                        pages.push(json!({ "spaceId": self.parent, "records": [self.goal] }));
+                    } else {
+                        assert_eq!(position.id, self.child);
+                        self.child_read.set(true);
+                        let records: Vec<_> = std::iter::once(&self.project)
+                            .chain(self.beyond_snapshot.as_ref())
+                            .collect();
+                        pages.push(json!({ "spaceId": self.child, "records": records }));
+                    }
+                }
+                json!({ "total": pages.len(), "items": pages })
             }
             ("PUT", "/api/auth/sharing") => {
                 json!({ "data": { "revision": self.page.revision + 1 } })
@@ -571,6 +584,7 @@ fn pull_with_grants(
         spaces_read: Cell::new(0),
         child_read: Cell::new(false),
         keep_child: false,
+        omit_child_end: false,
         child_cache: RefCell::new(Vec::new()),
         remember: true,
         seen: RefCell::new(None),
@@ -677,6 +691,28 @@ fn ordinary_pull_marks_only_a_complete_saved_child() {
         );
         assert_eq!(ring.admit(&child, &previous).is_err(), saved);
     }
+}
+
+#[test]
+fn a_cached_prefix_does_not_finish_a_renewed_group() {
+    let (mut state, mut server, store, previous) = inherited_pull(false, false, true);
+    let previous = previous.expect("an earlier child key");
+    server.keep_child = true;
+    server.omit_child_end = true;
+    server
+        .authoritative
+        .spaces
+        .iter_mut()
+        .find(|space| space.id == server.child)
+        .expect("listed child")
+        .seq += 1;
+
+    run(state.pull(&Api(&server), &store)).expect("retain the partial group read");
+    assert_eq!(server.child_cache.borrow().len(), 1);
+    let sealed = state.sealed_groups.as_deref().expect("stored observation");
+    let ring = KeyRing::unseal(&state.ring.current, &state.account.to_string(), sealed)
+        .expect("reopen the stored ring");
+    assert!(ring.admit(&server.child.to_string(), &previous).is_ok());
 }
 
 #[test]

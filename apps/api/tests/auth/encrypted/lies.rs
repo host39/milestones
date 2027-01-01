@@ -122,9 +122,8 @@ async fn a_sealed_read_must_reach_the_listed_position(pool: DbPool) {
     ask(&writer, "PATCH", &path, "1", json!({"title":"Changed"})).await;
     ask(&writer, "PATCH", &path, "2", json!({"title":"Latest"})).await;
 
-    let records = format!("/api/v1/sealed/spaces/{account}/records?");
     reading.lie.replace(Some(Rc::new(move |path, body| {
-        if path.starts_with(&records) {
+        if path == "/api/v1/sealed/records" {
             body["items"] = json!([]);
         }
     })));
@@ -145,6 +144,56 @@ async fn a_sealed_read_must_reach_the_listed_position(pool: DbPool) {
         .await
         .expect("the latest row passes the listed position");
     assert_eq!(data(&get(&reader, &path).await, "title"), "Latest");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_records_page_rejects_backward_positions_and_unrequested_spaces(pool: DbPool) {
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
+    let writing = line(&router, &user, false);
+    let reading = line(&router, &user, false);
+    let (writer, keys) = start(&writing, &user).await;
+    let reader = Engine::open(reading.clone(), me(&user), keys, None)
+        .await
+        .unwrap();
+    create(&writer, PROJECTS, json!({"title":"Garden"})).await;
+    for wrong in ["unrequested space", "repeated space", "repeated position"] {
+        let previous = RefCell::new(None::<Value>);
+        reading.lie.replace(Some(Rc::new(move |path, body| {
+            if path == "/api/v1/sealed/spaces" && wrong == "repeated position" {
+                let own = &mut body["data"]["spaces"][0];
+                own["seq"] = json!(own["seq"].as_i64().unwrap() + 1);
+            }
+            if path != "/api/v1/sealed/records" {
+                return;
+            }
+            match wrong {
+                "unrequested space" => body["items"][0]["spaceId"] = json!(Uuid::now_v7()),
+                "repeated space" => {
+                    let copy = body["items"][0].clone();
+                    body["items"].as_array_mut().unwrap().push(copy);
+                }
+                _ => {
+                    let mut previous = previous.borrow_mut();
+                    if let Some(page) = &*previous {
+                        *body = page.clone();
+                    } else {
+                        *previous = Some(body.clone());
+                    }
+                }
+            }
+        })));
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), reader.sync())
+            .await
+            .expect("invalid pages cannot keep sync running");
+        assert!(
+            matches!(result, Err(Fault::Answer(_))),
+            "{wrong}: {result:?}"
+        );
+    }
+    reading.lie.replace(None);
+    reader.sync().await.unwrap();
+    assert_eq!(titles(&reader, PROJECTS).await, ["Garden"]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -702,16 +751,25 @@ async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool
     let space = space_of(&pool, garden).await;
     let saved = lines[1].kept(space).await;
     assert!(!saved.is_empty());
-    let records = format!("/api/v1/sealed/spaces/{space}/records");
     let garden_path = format!("{PROJECTS}/{garden}");
     let header = get(&owner, &garden_path).await;
     let revision = data(&header, "revision");
     ask(&owner, "POST", &shared, revision, json!({"title":"After"})).await;
 
-    // Hide an already visible project while its new page cannot be fetched.
-    lines[1]
-        .unavailable_once
-        .replace(Some((records.clone(), 503)));
+    let bad_key: Lie = Rc::new(move |path, body| {
+        if path != "/api/v1/sealed/records" {
+            return;
+        }
+        for page in body["items"].as_array_mut().expect("space pages") {
+            if page["spaceId"] == json!(space) {
+                for record in page["records"].as_array_mut().expect("records") {
+                    record["content"]["kid"] = json!("AAAAAAAAAAAAAAAAAAAAAA");
+                }
+            }
+        }
+    });
+    // Hide an already visible project while its new page needs an unknown group key.
+    lines[1].lie.replace(Some(Rc::clone(&bad_key)));
     member.sync().await.expect("other spaces still sync");
     assert_eq!(
         try_ask(&member, "GET", &shared, "", Value::Null)
@@ -723,19 +781,15 @@ async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool
     let seen = member.seen().await;
     drop(member);
 
-    // The restarted device opens cached rows before the failed read. A new
-    // device gets a rate limit on its first page.
-    lines[1]
-        .unavailable_once
-        .replace(Some((records.clone(), 503)));
+    // The restarted device opens cached rows before the failed read.
     let restarted = Engine::open(lines[1].clone(), me(&root), keys.clone(), Some(seen))
         .await
         .expect("reopen during outage");
     let phone = line(&router, &root, false);
-    phone.unavailable_once.replace(Some((records.clone(), 429)));
-    let fresh = Engine::open(phone, me(&root), keys, None)
+    phone.lie.replace(Some(Rc::clone(&bad_key)));
+    let fresh = Engine::open(phone.clone(), me(&root), keys, None)
         .await
-        .expect("open during rate limit");
+        .expect("open with one unavailable group key");
     for device in [&restarted, &fresh] {
         let issues = device.problems().await;
         assert_eq!(issues.len(), 1);
@@ -774,6 +828,8 @@ async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool
     assert_eq!(lines[1].kept(space).await, saved);
     owner.sync().await.expect("read the healthy edit");
     assert_eq!(titles(&owner, &healthy).await, ["Pack", "Leave"]);
+    lines[1].lie.replace(None);
+    phone.lie.replace(None);
     for device in [&restarted, &fresh] {
         device.sync().await.expect("retry the guest share");
         assert!(device.problems().await.is_empty());
@@ -792,7 +848,7 @@ async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool
         json!({"title":"Later"}),
     )
     .await;
-    lines[1].unavailable_once.replace(Some((records, 503)));
+    lines[1].lie.replace(Some(bad_key));
     restarted.sync().await.expect("defer again");
     assert!(!lines[1].kept(space).await.is_empty());
     let remove = format!("{garden_path}/members/{}", me(&root).id);

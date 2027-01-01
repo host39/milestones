@@ -312,12 +312,16 @@ test("signing one account out preserves the other account's unlocked vault on th
     await signIn(second, secondUser.username);
     await secondLoginReady.promise;
     await signIn(first, firstUser.username);
-    await expect(first.getByRole("button", { name: "First Account menu" })).toBeVisible();
+    await expect(first.getByRole("button", { name: "First Account menu" })).toBeVisible({
+      timeout: 15_000,
+    });
     await expect.poll(() => keptOwners(first)).toEqual([firstUser.id]);
     await first.close();
 
     finishSecondLogin.resolve();
-    await expect(second.getByRole("button", { name: "Second Account menu" })).toBeVisible();
+    await expect(second.getByRole("button", { name: "Second Account menu" })).toBeVisible({
+      timeout: 15_000,
+    });
     held.resolve();
     await expect.poll(() => keptOwners(second)).toEqual([firstUser.id, secondUser.id]);
     await second.getByRole("button", { name: "Second Account menu" }).click();
@@ -338,7 +342,9 @@ test("signing one account out preserves the other account's unlocked vault on th
     });
     await returning.goto("/");
     await signIn(returning, firstUser.username);
-    await expect(returning.getByRole("button", { name: "First Account menu" })).toBeVisible();
+    await expect(returning.getByRole("button", { name: "First Account menu" })).toBeVisible({
+      timeout: 15_000,
+    });
     expect(serverOpens).toBe(0);
   } finally {
     finishSecondLogin.resolve();

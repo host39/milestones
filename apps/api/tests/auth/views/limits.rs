@@ -204,7 +204,8 @@ async fn disconnect_drops_one_pending_sealed_read(pool: DbPool) -> Result<(), Bo
     let (device, _) = start(&line(&router, &user, false), &user).await;
     create(&device, "/api/v1/goals", json!({"title":"Garden"})).await;
     let account = me(&user).id;
-    let path = format!("/api/v1/sealed/spaces/{account}/records");
+    let path = "/api/v1/sealed/records";
+    let body = json!({"spaces": [{"id": account, "after": 0}]}).to_string();
     let token = data(&user, "token");
     let (entered, waiting) = oneshot::channel();
     let (held, cancelled) = oneshot::channel::<()>();
@@ -231,7 +232,8 @@ async fn disconnect_drops_one_pending_sealed_read(pool: DbPool) -> Result<(), Bo
     stream
         .write_all(
             format!(
-                "GET {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\r\n"
+                "POST {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
             )
             .as_bytes(),
         )
@@ -244,7 +246,7 @@ async fn disconnect_drops_one_pending_sealed_read(pool: DbPool) -> Result<(), Bo
         router: &gate,
         token,
     };
-    let read = owner.get(&path).await;
+    let read = crate::sealed::record_page(&owner, account, 0).await;
     assert_eq!(read.status, StatusCode::OK, "{}", read.body);
     assert!(read.body["total"].as_u64().expect("record count") > 0);
     stop.send(()).expect("server still running");

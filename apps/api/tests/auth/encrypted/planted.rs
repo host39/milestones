@@ -118,8 +118,8 @@ async fn copies_never_take_the_place_of_what_is_mine(pool: DbPool) {
         (space, group_keys(&us, &user, &own, space).await),
         (me(&user).id, own.clone()),
     ] {
-        let path = format!("{SPACES}/{from}/records?after=0&limit=1000");
-        for row in us.get(&path).await.body["items"].as_array().expect("rows") {
+        let page = crate::sealed::record_page(&us, from, 0).await;
+        for row in crate::sealed::page_records(&page.body) {
             let kind = row["kind"].as_str().expect("kind");
             if row["removed"] == true || !["goal", "project", "work", "comment"].contains(&kind) {
                 continue;

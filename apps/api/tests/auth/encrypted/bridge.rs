@@ -17,7 +17,7 @@ struct Phone {
 #[async_trait(?Send)]
 impl Server for Phone {
     async fn send(&self, call: Call) -> Option<Reply> {
-        if call.path.contains("/records?") {
+        if call.path == "/api/v1/sealed/records" {
             self.downloads.set(self.downloads.get() + 1);
         }
         self.line.send(call).await
@@ -172,4 +172,53 @@ async fn an_app_unlocks_an_account_and_stays_unlocked(pool: DbPool) {
     let refused = tell(&mut phone, "open", open(kept, &seen)).await;
     assert_eq!(refused, Err("ENCRYPTION_UNPROVEN".to_owned()));
     folder.clear().expect("clears");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn forty_projects_take_one_request(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (guest, keys)] = lies::friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let goal = create(&owner, "/api/v1/goals", json!({"title":"Garden"})).await;
+    for index in 1..=40 {
+        let title = format!("Bed {index}");
+        create(&owner, PROJECTS, json!({"title":title,"goalId":goal})).await;
+    }
+    super::groups::share_goal(&owner, &goal, &guest).await;
+
+    let folder = tempfile::tempdir().expect("phone folder");
+    let downloads = Rc::new(Cell::new(0));
+    let mut phone = {
+        let line = wires[1].clone();
+        let folder = Folder::new(folder.path().join("records"), folder.path().to_owned());
+        let downloads = Rc::clone(&downloads);
+        Bridge::new(move |_| Phone {
+            line: line.clone(),
+            folder: folder.clone(),
+            downloads: Rc::clone(&downloads),
+        })
+    };
+    let vault = guest.vault().await.expect("guest vault");
+    let account = me(&root);
+    let open = |seen| {
+        json!({
+            "account": { "id": account.id, "name": account.name, "username": account.username },
+            "vault": vault,
+            "secret": { "kind": "kept", "keys": keys.export() },
+            "seen": seen,
+        })
+    };
+    tell(&mut phone, "open", open(Value::Null)).await.unwrap();
+    assert_eq!(downloads.get(), 1);
+    let shared = planning(&mut phone, "GET", "/api/v1/shared", Value::Null).await;
+    assert_eq!(shared["data"]["projects"].as_array().unwrap().len(), 40);
+
+    let seen = tell(&mut phone, "sync", Value::Null).await.unwrap();
+    tell(&mut phone, "close", Value::Null).await.unwrap();
+    downloads.set(0);
+    tell(&mut phone, "open", open(seen)).await.unwrap();
+    assert_eq!(downloads.get(), 0);
+    let shared = planning(&mut phone, "GET", "/api/v1/shared", Value::Null).await;
+    assert_eq!(shared["data"]["projects"].as_array().unwrap().len(), 40);
 }

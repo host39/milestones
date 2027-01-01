@@ -156,7 +156,18 @@ impl<S: Server> Api<'_, S> {
     }
 
     pub async fn list<T: DeserializeOwned>(&self, path: String) -> Result<Vec<T>, Fault> {
-        let reply = self.call("GET", path, Payload::Empty).await?;
+        Self::items(self.call("GET", path, Payload::Empty).await?)
+    }
+
+    pub async fn post_list<T: DeserializeOwned>(
+        &self,
+        path: String,
+        body: &impl Serialize,
+    ) -> Result<Vec<T>, Fault> {
+        Self::items(self.send("POST", path, body).await?)
+    }
+
+    fn items<T: DeserializeOwned>(reply: Reply) -> Result<Vec<T>, Fault> {
         Ok(serde_json::from_slice::<Items<T>>(&reply.body)?.items)
     }
 

@@ -80,16 +80,28 @@ async fn a_page_is_read_once_with_old_statistics(
         .await?;
     let repository =
         PgSealedRepository::new(pool.clone(), auth, fixture_sealer::sealer(), None, u64::MAX);
+    // EXPLAIN reports rounded averages per loop. A page of 1,000 divides evenly
+    // across 100 requested spaces, including the occupied one.
+    let empty: Vec<_> = (0..99).map(|_| Uuid::now_v7()).collect();
     let mut after = 0;
     let mut reads = 0.0;
     while after < i64::from(TOTAL) {
-        let page = repository.records(space, after, PAGE).await?;
+        let asked: Vec<_> = empty
+            .iter()
+            .map(|&id| (id, 0))
+            .chain(std::iter::once((space, after)))
+            .collect();
+        let (ids, positions): (Vec<_>, Vec<_>) = asked.iter().copied().unzip();
+        let mut groups = repository.records(&asked, PAGE).await?;
+        assert_eq!(groups.len(), 1);
+        let (id, page) = groups.pop().expect("one space");
+        assert_eq!(id, space);
         assert_eq!(page.len(), usize::try_from(PAGE)?);
         let plan: Value = sqlx::query_scalar(AssertSqlSafe(format!(
             "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {RECORDS}"
         )))
-        .bind(space)
-        .bind(after)
+        .bind(ids)
+        .bind(positions)
         .bind(i64::from(PAGE))
         .bind(PAGE_BYTES)
         .fetch_one(&pool)
@@ -101,7 +113,12 @@ async fn a_page_is_read_once_with_old_statistics(
             assert_eq!(record.content.data, after.to_string());
         }
     }
-    assert!(repository.records(space, after, PAGE).await?.is_empty());
+    assert!(
+        repository
+            .records(&[(space, after)], PAGE)
+            .await?
+            .is_empty()
+    );
     let total = f64::from(TOTAL);
     assert!((total..2.0 * total).contains(&reads), "read {reads} rows");
     pool.close().await;
