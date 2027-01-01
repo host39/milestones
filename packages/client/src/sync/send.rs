@@ -10,7 +10,7 @@ use milestones_contracts::{DetailsResponse, ErrorResponse, RoleDto};
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
 use milestones_device::Store;
 use milestones_device::spaces::Placed;
-use rsauth::vault::{Changed, Envelope, Keys, Plan};
+use rsauth::vault::{Envelope, Keys, Plan};
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -588,27 +588,7 @@ impl State {
             .await?;
         let answer: DetailsResponse<SavedRecordsDto> = serde_json::from_slice(&reply.body)?;
         if let Some(plan) = plan {
-            let receipt = answer
-                .data
-                .groups
-                .ok_or_else(|| Fault::Answer("missing group receipt".to_owned()))?;
-            if self.access() == rsauth::vault::Access::EndToEnd
-                && receipt.revision != self.circle.vault_state().revision.checked_add(1)
-            {
-                return Err(Fault::Answer("invalid sharing revision".to_owned()));
-            }
-            let changed = Changed {
-                history: receipt.history,
-                position: receipt.position,
-                revision: receipt.revision,
-            };
-            if let Some(rows) = &request.sharing {
-                self.defer_changed(&plan, rows);
-            }
-            self.groups.done(&mut self.circle.trust, *plan, &changed);
-            if let Some(revision) = changed.revision {
-                self.circle.committed(revision);
-            }
+            self.accept_group_receipt(*plan, answer.data.groups, request.sharing.as_ref())?;
         }
         if !self.resent.is_empty() {
             // A person may remove a missing attachment. Acknowledge that choice only once

@@ -1,9 +1,11 @@
 //! A single proposed change to the signed group and its Milestones rows.
 
+use milestones_contracts::SharedKindDto;
 use milestones_contracts::sealed::{
-    NewMemberDto, PlacedSpaceDto, SharingChangeDto, SpacePersonDto, SpacePositionDto,
+    NewMemberDto, PlacedSpaceDto, SavedGroupsDto, SharingChangeDto, SpacePersonDto,
+    SpacePositionDto,
 };
-use rsauth::vault::{Operation, Plan, Planned, VaultError};
+use rsauth::vault::{Access, Changed, Operation, Plan, Planned, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -103,6 +105,55 @@ impl State {
         }))
     }
 
+    pub(crate) async fn replacement_publication<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+    ) -> Result<Option<Publication>, Fault> {
+        let mut owned: Vec<_> = self.owned().collect();
+        // End projects before goals so every child has already detached.
+        owned.sort_by_key(|held| {
+            let goal = held
+                .info
+                .target
+                .is_some_and(|target| target.kind == SharedKindDto::Goal);
+            (goal, held.info.id)
+        });
+        let operations: Vec<_> = owned
+            .into_iter()
+            .map(|held| Operation::Delete {
+                group: held.info.id.to_string(),
+            })
+            .collect();
+        self.publication(api, &operations, Rows::default()).await
+    }
+
+    pub(crate) fn accept_group_receipt(
+        &mut self,
+        plan: Plan,
+        receipt: Option<SavedGroupsDto>,
+        rows: Option<&SharingChangeDto>,
+    ) -> Result<(), Fault> {
+        let receipt = receipt.ok_or_else(|| Fault::Answer("missing group receipt".to_owned()))?;
+        if self.access() == Access::EndToEnd
+            && receipt.revision != self.circle.vault_state().revision.checked_add(1)
+        {
+            return Err(Fault::Answer("invalid sharing revision".to_owned()));
+        }
+        let changed = Changed {
+            history: receipt.history,
+            position: receipt.position,
+            revision: receipt.revision,
+        };
+        if let Some(rows) = rows {
+            self.defer_changed(&plan, rows);
+        }
+        self.groups.done(&mut self.circle.trust, plan, &changed);
+        if let Some(revision) = changed.revision {
+            self.circle.committed(revision);
+        }
+        Ok(())
+    }
+
     pub(super) async fn change<S: Server>(
         &mut self,
         api: &Api<'_, S>,
@@ -118,7 +169,7 @@ impl State {
 
     /// Remember a previously admitted member excluded during another person's
     /// removal. The reviewed key can be granted again without a second invitation.
-    pub(crate) fn defer_changed(&mut self, plan: &Plan, rows: &SharingChangeDto) {
+    fn defer_changed(&mut self, plan: &Plan, rows: &SharingChangeDto) {
         for edit in &plan.request().groups {
             let Ok(space) = edit.id.parse::<Uuid>() else {
                 continue;
