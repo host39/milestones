@@ -1,12 +1,12 @@
 # Local Development Skills
 
-A copy of release 7 of the development guidance in DotMCP (`atb00ker/dotmcp`), from commit `03984648b995c05911e7277c67b5897df23cf31d48a21effec255e0125ff6eb0` of 2026-12-31.
+A copy of release 8 of the development guidance in DotMCP (`atb00ker/dotmcp`), from commit `485107f0ed7bf27feaf55577138daaba9eb8766ad1b6a7cac1009319b7714314` of 2027-01-01.
 
 Do not edit the files listed here. Change them in DotMCP, which refreshes this copy. Skills that are not listed belong to this repository.
 
 ## Left Out
 
-This repository is public, so the copy leaves out the security audit skill, every row and sentence that points to it, and the list of decoded words in the Voice Input section of `shared/WRITING.md`.
+This repository is public, so the copy leaves out the security audit skill, every row and sentence that points to it, the list of decoded words in the Voice Input section of `shared/WRITING.md`, and start prompts that only the source needs.
 
 ## Versions
 
@@ -33,8 +33,9 @@ This repository is public, so the copy leaves out the security audit skill, ever
 | `development/skills/ship-change` | 2 |
 | `development/skills/test-desktop-web` | 1 |
 | `development/skills/test-mobile-screens` | 1 |
-| `shared/MODELS.md` | 1 |
+| `shared/MODELS.md` | 2 |
 | `shared/WRITING.md` | 1 |
+| `shared/skills/claude-efficiency` | 1 |
 | `shared/skills/claude-model-routing` | 1 |
 | `shared/skills/codex-model-routing` | 1 |
 
@@ -53,6 +54,8 @@ Paths are relative to this directory.
 - [`skills/brand-kit-workflow/SKILL.md`](skills/brand-kit-workflow/SKILL.md)
 - [`skills/build-tickets/CHECKPOINT.md`](skills/build-tickets/CHECKPOINT.md)
 - [`skills/build-tickets/SKILL.md`](skills/build-tickets/SKILL.md)
+- [`skills/claude-efficiency/RESEARCH.md`](skills/claude-efficiency/RESEARCH.md)
+- [`skills/claude-efficiency/SKILL.md`](skills/claude-efficiency/SKILL.md)
 - [`skills/claude-model-routing/SKILL.md`](skills/claude-model-routing/SKILL.md)
 - [`skills/code-quality/ARCHITECTURE.md`](skills/code-quality/ARCHITECTURE.md)
 - [`skills/code-quality/CLEANUP.md`](skills/code-quality/CLEANUP.md)
