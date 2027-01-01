@@ -18,13 +18,7 @@ import {
   type Way,
 } from "@milestones/wasm";
 import { forgetKept, type KeptKeys, keepUnlocked } from "@rsauth/vault/kept";
-import {
-  forgetMemory,
-  readMemory,
-  recordCache,
-  remember,
-  vaultServer,
-} from "@web/encryption/storage";
+import { forgetMemory, readMemory, recordCache, vaultServer } from "@web/encryption/storage";
 
 // The worker that holds the keys has no network access of its own. The page sends its requests,
 // and only sealed records are in them.
@@ -51,12 +45,7 @@ function post(message: FromWorker) {
 
 function host(account: string, place: string, before: string | undefined): Host {
   return {
-    async remember(seen) {
-      const saved = await remember(place, before, seen);
-      if (saved) before = seen;
-      return saved;
-    },
-    ...recordCache(account),
+    ...recordCache(account, place, before),
     send(method, path, body) {
       const id = ++requests;
       return new Promise((resolve) => {

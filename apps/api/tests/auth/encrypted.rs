@@ -72,7 +72,27 @@ const SECRET: &str = "Rhubarb";
 type Lie = Rc<dyn Fn(&str, &mut Value)>;
 /// Answers a request in place of the server.
 type Impostor = Rc<dyn Fn(&Call) -> Option<Reply>>;
-type Copies = BTreeMap<(String, uuid::Uuid), BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
+type Copies = BTreeMap<(String, Uuid), CachedSpace>;
+
+#[derive(Default)]
+struct CachedSpace {
+    active: BTreeMap<(String, Uuid), SealedRecordDto>,
+    checkpoint: Vec<SealedRecordDto>,
+}
+
+impl CachedSpace {
+    fn rows(&self) -> Vec<SealedRecordDto> {
+        let mut records: Vec<_> = self.active.values().cloned().collect();
+        records.sort_by_key(|record| record.seq);
+        records
+    }
+
+    fn saved_at(&self, history: Uuid, seq: i64) -> bool {
+        self.checkpoint
+            .last()
+            .is_some_and(|row| row.cached_history == Some(history) && row.seq == seq)
+    }
+}
 
 #[derive(Clone, Copy)]
 enum InvitationInterruption {
@@ -208,30 +228,55 @@ impl Server for Line {
         self.identity.replace(identity.to_owned());
     }
 
-    async fn kept(&self, space: uuid::Uuid) -> Vec<SealedRecordDto> {
-        let copies = self.copies.borrow();
-        let records = copies
+    async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {
+        self.copies
+            .borrow()
             .get(&self.cache_key(space))
-            .into_iter()
-            .flat_map(BTreeMap::values);
-        let mut records: Vec<_> = records.cloned().collect();
-        records.sort_by_key(|record| record.seq);
-        records
+            .map(CachedSpace::rows)
+            .unwrap_or_default()
     }
 
-    async fn keep(&self, space: uuid::Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
+    async fn kept_checkpoint(&self, space: Uuid, history: Uuid, seq: i64) -> Vec<SealedRecordDto> {
+        self.copies
+            .borrow()
+            .get(&self.cache_key(space))
+            .filter(|copy| copy.saved_at(history, seq))
+            .map(|copy| copy.checkpoint.clone())
+            .unwrap_or_default()
+    }
+
+    async fn keep(&self, space: Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
+        self.keep_checkpoint(space, after, records, None).await
+    }
+
+    async fn keep_checkpoint(
+        &self,
+        space: Uuid,
+        after: i64,
+        records: &[SealedRecordDto],
+        checkpoint: Option<(Uuid, i64)>,
+    ) -> bool {
         if self.refuse_cache_once.replace(false) {
             return false;
         }
         let mut copies = self.copies.borrow_mut();
         let copy = copies.entry(self.cache_key(space)).or_default();
-        if after == 0 {
-            copy.clear();
-        } else if copy.values().map(|record| record.seq).max() != Some(after) {
+        let last = copy.active.values().max_by_key(|record| record.seq);
+        if after != 0 && last.map(|record| record.seq) != Some(after) {
             return false;
         }
+        if let Some((history, seq)) = checkpoint
+            && !copy.saved_at(history, seq)
+            && last.is_some_and(|row| row.cached_history == Some(history) && row.seq == seq)
+        {
+            copy.checkpoint = copy.rows();
+        }
+        if after == 0 {
+            copy.active.clear();
+        }
         for record in records {
-            copy.insert((record.kind.clone(), record.id), record.clone());
+            copy.active
+                .insert((record.kind.clone(), record.id), record.clone());
         }
         true
     }

@@ -15,11 +15,11 @@ use crate::keys::open;
 use crate::problem::Problem;
 use crate::server::{Api, Reply, Server};
 use crate::state::State;
+use crate::sync::snapshot::CacheRead;
 use crate::sync::{Copy, FILES_PER_SYNC, Held, Kept, Opened, RecordKey, Resent, SEALED};
 
 struct Reading {
     held: Held,
-    // A complete reread may contain records sealed under earlier group keys.
     admit: bool,
     earlier: Option<Vec<SealedRecordDto>>,
 }
@@ -62,7 +62,7 @@ pub(crate) fn open_record(
     )
 }
 
-fn incomplete_records() -> Fault {
+pub(super) fn incomplete_records() -> Fault {
     Fault::Refused(Reply::error(
         503,
         "The server did not finish sending this space. Try again.".to_owned(),
@@ -104,7 +104,20 @@ impl State {
         let mut file_budget = FILES_PER_SYNC;
         for mut space in reading.into_iter().flatten() {
             if matches!(result, Ok(None)) {
+                if space.held.rebuild_cache
+                    && space.held.info.target.is_some_and(|target| {
+                        target.kind == milestones_contracts::SharedKindDto::Project
+                            && space
+                                .held
+                                .live(&(RecordKind::Project.as_str(), target.id))
+                                .is_some_and(|project| !project.usable)
+                    })
+                {
+                    self.give_up(api, space.held, incomplete_records()).await?;
+                    continue;
+                }
                 if space.held.seq >= space.held.info.seq {
+                    self.finish_rebuilt_cache(api, &mut space.held).await;
                     self.finish(api, &mut space, &mut file_budget).await;
                 } else if retry == Some(space.held.info.id) {
                     self.give_up(api, space.held, incomplete_records()).await?;
@@ -170,7 +183,7 @@ impl State {
                 return Ok(None);
             }
         };
-        let admit = held.is_shared() && held.seq > 0;
+        let admit = held.is_shared();
         Ok(Some(Reading {
             held,
             admit,
@@ -296,11 +309,15 @@ impl State {
         }
         // Verify removals before overwriting the last local copy.
         self.open_page(api, held, &page, space.admit).await?;
-        if held.copy == Copy::Whole {
+        if held.copy == Copy::Whole && !held.rebuild_cache {
             for record in &mut page {
                 record.cached_history = Some(held.info.history);
             }
-            if api.0.keep(id, after, &page).await {
+            if api
+                .0
+                .keep_checkpoint(id, after, &page, self.cache_checkpoint(id))
+                .await
+            {
                 held.cache_position = Some(held.seq);
             } else {
                 held.copy = Copy::Dropped;
@@ -374,7 +391,7 @@ impl State {
             return Ok(None);
         }
         let id = held.info.id;
-        let kept = api.0.kept(id).await;
+        let mut kept = api.0.kept(id).await;
         let is_ahead = kept.last().is_some_and(|last| last.seq > held.info.seq);
         let fork = kept.last().is_some_and(|last| {
             last.cached_history.is_some_and(|history| {
@@ -391,14 +408,89 @@ impl State {
             self.went_back = true;
             api.0.drop_kept(id).await;
         } else if held.again.is_none() {
-            self.open_page(api, held, &kept, false).await?;
+            let active_position = kept.last().map_or(0, |last| last.seq);
+            let observation = self.repair_kept(api, held, &mut kept).await?;
+            let previous = self.record_snapshots.get(&id);
+            let moved = observation != CacheRead::Unobserved
+                && previous.is_some_and(|saved| {
+                    saved.goal_id != held.info.target.and_then(|target| target.goal_id)
+                });
+            if observation == CacheRead::Repaired || moved {
+                let mut staged = Held::new(held.info.clone());
+                if moved && let Some(target) = staged.info.target.as_mut() {
+                    target.goal_id = previous.and_then(|saved| saved.goal_id);
+                }
+                let before = self.unapplied.len();
+                let resent = self.resent.len();
+                let went_back = self.went_back;
+                let unplaced = self.unplaced;
+                let decoded = self.open_page(api, &mut staged, &kept, false).await;
+                let complete = decoded.is_ok()
+                    && staged.copy == Copy::Whole
+                    && staged.records.len() == kept.len()
+                    && staged.records.values().all(|row| row.usable);
+                staged.rebuild_cache = moved || active_position > staged.seq;
+                if !complete
+                    || !staged.rebuild_cache
+                        && !api
+                            .0
+                            .keep_checkpoint(id, 0, &kept, self.cache_checkpoint(id))
+                            .await
+                {
+                    self.unapplied.truncate(before);
+                    self.resent.truncate(resent);
+                    self.went_back = went_back;
+                    self.unplaced = unplaced;
+                    decoded?;
+                    return Err(incomplete_records());
+                }
+                if moved && let Some(target) = held.info.target {
+                    let key = (RecordKind::Project.as_str(), target.id);
+                    if let Some(project) = staged.records.get_mut(&key) {
+                        project.usable = false;
+                    }
+                    let mut accepted = self.unapplied.split_off(before);
+                    accepted.retain(|row| row.key != key);
+                    self.unapplied.extend(accepted);
+                    staged.info.target = Some(target);
+                }
+                *held = staged;
+            } else {
+                self.open_page(api, held, &kept, false).await?;
+            }
             if is_ahead {
                 held.start_again();
-            } else if held.copy == Copy::Whole && !kept.is_empty() {
+            } else if held.copy == Copy::Whole && !held.rebuild_cache && !kept.is_empty() {
                 held.cache_position = Some(held.seq);
             }
         }
         Ok(None)
+    }
+
+    async fn finish_rebuilt_cache<S: Server>(&self, api: &Api<'_, S>, held: &mut Held) {
+        if !std::mem::take(&mut held.rebuild_cache) || held.copy != Copy::Whole {
+            return;
+        }
+        let mut rows = Vec::with_capacity(held.records.len());
+        for (key, kept) in &held.records {
+            let Some(witness) = kept.witness.as_deref().filter(|_| kept.usable) else {
+                held.copy = Copy::Dropped;
+                return;
+            };
+            rows.push(witness.row(*key, held.info.history));
+        }
+        rows.sort_unstable_by_key(|row| row.seq);
+        let id = held.info.id;
+        if rows.last().is_some_and(|last| last.seq == held.seq)
+            && api
+                .0
+                .keep_checkpoint(id, 0, &rows, self.cache_checkpoint(id))
+                .await
+        {
+            held.cache_position = Some(held.seq);
+        } else {
+            held.copy = Copy::Dropped;
+        }
     }
 
     /// After reading everything again, what was not found is what the server lost.
@@ -505,6 +597,8 @@ impl State {
                 kid: record.content.kid.clone(),
                 removed: record.removed,
                 usable: content.is_ok() && !is_planted,
+                witness: (held.is_shared() && content.is_ok() && !is_planted)
+                    .then(|| Box::new(crate::sync::snapshot::Witness::from(record))),
             };
             if held.is_shared() && !kept.usable && held.copy == Copy::Whole {
                 // Local reads can use historical keys. Never let a rejected page
@@ -546,6 +640,14 @@ impl State {
         // A local write has already been checked. An unconfirmed removal still
         // needs verification before it can replace the cached envelope.
         if known.version == record.version && !record.removed {
+            if held.info.id != self.account
+                && !known
+                    .witness
+                    .as_deref()
+                    .is_some_and(|witness| witness.matches(record))
+            {
+                return false;
+            }
             // Even an unchanged version can carry a different envelope into the cache.
             if admit
                 && self

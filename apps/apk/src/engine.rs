@@ -2,7 +2,7 @@
 //! (`src/android/Engine.java`). It asks Java for the next request, so nothing here waits for a
 //! command that the web view could send.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
@@ -22,11 +22,24 @@ use uuid::Uuid;
 /// The way to the server through Java, which has the session, and the records on this phone.
 struct Phone<R: Runtime> {
     java: PluginHandle<R>,
+    account: Uuid,
     base: PathBuf,
+    place: String,
     folder: RefCell<Folder>,
+    shared_folder: RefCell<Folder>,
     scratch: PathBuf,
     /// A record was not kept, so nothing newer may be kept after it.
     broken: Cell<bool>,
+}
+
+impl<R: Runtime> Phone<R> {
+    fn cache(&self, space: Uuid) -> Ref<'_, Folder> {
+        if space == self.account {
+            self.folder.borrow()
+        } else {
+            self.shared_folder.borrow()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,19 +107,41 @@ impl<R: Runtime> Server for Phone<R> {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
             && !matches!(identity, "" | "." | "..")
         {
-            *self.folder.borrow_mut() = Folder::new(self.base.join(identity), self.scratch.clone());
+            let path = self.base.join(identity);
+            *self.shared_folder.borrow_mut() = Folder::new(
+                path.join("observations").join(&self.place),
+                self.scratch.clone(),
+            );
+            *self.folder.borrow_mut() = Folder::new(path, self.scratch.clone());
         }
     }
 
     async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {
-        self.folder.borrow().kept(space)
+        self.cache(space).kept(space)
+    }
+
+    async fn kept_checkpoint(&self, space: Uuid, history: Uuid, seq: i64) -> Vec<SealedRecordDto> {
+        self.cache(space).kept_checkpoint(space, history, seq)
     }
 
     async fn keep(&self, space: Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
+        self.keep_checkpoint(space, after, records, None).await
+    }
+
+    async fn keep_checkpoint(
+        &self,
+        space: Uuid,
+        after: i64,
+        records: &[SealedRecordDto],
+        checkpoint: Option<(Uuid, i64)>,
+    ) -> bool {
         if self.broken.get() {
             return false;
         }
-        if let Err(error) = self.folder.borrow().keep(space, after, records) {
+        if let Err(error) = self
+            .cache(space)
+            .keep_checkpoint(space, after, records, checkpoint)
+        {
             if matches!(
                 error.kind(),
                 std::io::ErrorKind::InvalidData | std::io::ErrorKind::NotFound
@@ -115,14 +150,13 @@ impl<R: Runtime> Server for Phone<R> {
             }
             tracing::warn!(%error, "android.engine.keep.failed");
             self.broken.set(true);
-            self.folder.borrow().drop_kept(space);
             return false;
         }
         true
     }
 
     async fn drop_kept(&self, space: Uuid) {
-        self.folder.borrow().drop_kept(space);
+        self.cache(space).drop_kept(space);
     }
 }
 
@@ -134,14 +168,32 @@ fn work<R: Runtime>(java: &PluginHandle<R>) -> Result<(), PluginInvokeError> {
     let Started { folder } = java.run_mobile_plugin("engineStart", ())?;
     let scratch = folder.parent().unwrap_or(&folder).to_owned();
     let phone = java.clone();
-    let origin = Rc::new(RefCell::new(String::new()));
-    let selected = origin.clone();
+    let scope = Rc::new(RefCell::new((String::new(), String::new())));
+    let selected = scope.clone();
     let mut bridge = Bridge::new(move |account| {
-        let base = folder.join(Memory::place(&selected.borrow(), &account.id.to_string()));
+        let selected = selected.borrow();
+        let owner = Memory::place(&selected.0, &account.id.to_string());
+        let base = folder.join(&owner);
+        let place = if selected.1.len() == 43
+            && selected
+                .1
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            selected.1.clone()
+        } else {
+            owner
+        };
         Phone {
             java: phone.clone(),
+            account: account.id,
             folder: RefCell::new(Folder::new(base.clone(), scratch.clone())),
+            shared_folder: RefCell::new(Folder::new(
+                base.join("observations").join(&place),
+                scratch.clone(),
+            )),
             base,
+            place,
             scratch: scratch.clone(),
             broken: Cell::new(false),
         }
@@ -150,10 +202,11 @@ fn work<R: Runtime>(java: &PluginHandle<R>) -> Result<(), PluginInvokeError> {
     loop {
         let ask: Value = java.run_mobile_plugin("engineNext", json!({ "answer": answer }))?;
         if ask["name"] == "open" {
-            *origin.borrow_mut() = ask["args"]["server"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
+            let args = &ask["args"];
+            *scope.borrow_mut() = (
+                args["server"].as_str().unwrap_or_default().to_owned(),
+                args["place"].as_str().unwrap_or_default().to_owned(),
+            );
         }
         answer = block_on(bridge.answer(ask));
     }

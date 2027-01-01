@@ -35,7 +35,8 @@ export type Host = {
   bindCache(identity: string): void;
   remember(seen: string): Promise<boolean>;
   kept(space: string): Promise<string>;
-  keep(space: string, after: string, records: string): Promise<boolean>;
+  keptCheckpoint(space: string, history: string, seq: string): Promise<string>;
+  keep(space: string, after: string, records: string, checkpoint?: string): Promise<boolean>;
   dropKept(space: string): Promise<void>;
   forgetReviewed(space: string, records: string): Promise<boolean>;
 };

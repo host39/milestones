@@ -30,12 +30,21 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn kept(this: &Host, space: String) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(method, catch, js_name = keptCheckpoint)]
+    async fn kept_checkpoint(
+        this: &Host,
+        space: String,
+        history: String,
+        seq: String,
+    ) -> Result<JsValue, JsValue>;
+
     #[wasm_bindgen(method, catch)]
     async fn keep(
         this: &Host,
         space: String,
         after: String,
         records: String,
+        checkpoint: JsValue,
     ) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = dropKept)]
@@ -112,12 +121,44 @@ impl Server for Host {
     }
 
     async fn keep(&self, space: Uuid, after: i64, records: &[SealedRecordDto]) -> bool {
+        self.keep_checkpoint(space, after, records, None).await
+    }
+
+    async fn kept_checkpoint(&self, space: Uuid, history: Uuid, seq: i64) -> Vec<SealedRecordDto> {
+        Host::kept_checkpoint(
+            self,
+            space.to_string(),
+            history.to_string(),
+            seq.to_string(),
+        )
+        .await
+        .ok()
+        .and_then(|kept| serde_json::from_str(&kept.as_string()?).ok())
+        .unwrap_or_default()
+    }
+
+    async fn keep_checkpoint(
+        &self,
+        space: Uuid,
+        after: i64,
+        records: &[SealedRecordDto],
+        checkpoint: Option<(Uuid, i64)>,
+    ) -> bool {
         let Ok(records) = serde_json::to_string(records) else {
             return false;
         };
-        Host::keep(self, space.to_string(), after.to_string(), records)
-            .await
-            .is_ok_and(|value| value.as_bool() == Some(true))
+        let checkpoint = checkpoint
+            .map(|(history, seq)| JsValue::from_str(&format!("{history}/{seq}")))
+            .unwrap_or(JsValue::UNDEFINED);
+        Host::keep(
+            self,
+            space.to_string(),
+            after.to_string(),
+            records,
+            checkpoint,
+        )
+        .await
+        .is_ok_and(|value| value.as_bool() == Some(true))
     }
 
     async fn drop_kept(&self, space: Uuid) {

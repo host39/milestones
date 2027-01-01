@@ -50,6 +50,7 @@ fn matching_foreign_rows_cannot_replace_or_remove_an_owned_goal() {
                 kid: space.to_string(),
                 removed: false,
                 usable: true,
+                witness: None,
             },
         );
         state.spaces.insert(space, held);
@@ -136,6 +137,7 @@ fn live_record() -> Kept {
         kid: "current".to_owned(),
         removed: false,
         usable: true,
+        witness: None,
     }
 }
 
@@ -322,6 +324,7 @@ fn only_a_known_active_private_record_is_scheduled_for_repair() {
         kid: "current".to_owned(),
         removed: false,
         usable: true,
+        witness: None,
     };
     held.records.insert(key, live());
     let repair = held.unverified_removal(key, &forged).expect("repair");

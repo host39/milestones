@@ -30,7 +30,7 @@ pub use crate::fault::{Fault, vault_code};
 pub use crate::files::{Download, RetainedGoalAttachment};
 #[cfg(not(target_family = "wasm"))]
 pub use crate::folder::Folder;
-pub use crate::keys::{KeyCheck, Seen};
+pub use crate::keys::{KeyCheck, Seen, SpaceSnapshot};
 pub use crate::problem::Problem;
 pub use crate::server::{Call, Payload, Reply, Server};
 pub use crate::ways::{Unlock, Way, unlock_slots};
