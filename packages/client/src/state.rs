@@ -23,6 +23,10 @@ pub(crate) struct State {
     pub restored_at: Option<String>,
     pub(crate) sealed_groups: Option<String>,
     pub(crate) record_snapshots: HashMap<Uuid, SpaceSnapshot>,
+    pub(crate) earlier_group_rings: Vec<String>,
+    pub(crate) lost_copies: HashSet<Uuid>,
+    pub(crate) restore_pull: bool,
+    pub(crate) check_gone: HashSet<Uuid>,
     /// See [`Seen::settled`].
     pub settled: Option<String>,
     /// Rejected maintenance needs a repaired record. An ordinary edit can trigger
@@ -72,6 +76,10 @@ impl State {
             restored_at: None,
             sealed_groups: None,
             record_snapshots: HashMap::new(),
+            earlier_group_rings: Vec::new(),
+            lost_copies: HashSet::new(),
+            restore_pull: false,
+            check_gone: HashSet::new(),
             settled: None,
             reseal_blocked: false,
             circle,
@@ -113,6 +121,8 @@ impl State {
             sharing: Some(self.circle.seen(&self.ring)),
             sealed_groups: self.sealed_groups.clone(),
             record_snapshots: self.record_snapshots.clone(),
+            earlier_group_rings: self.earlier_group_rings.clone(),
+            lost_copies: self.lost_copies.clone(),
             settled: self.settled.clone(),
         }
     }

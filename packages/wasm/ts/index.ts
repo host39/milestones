@@ -38,7 +38,7 @@ export type Host = {
   keptCheckpoint(space: string, history: string, seq: string): Promise<string>;
   keep(space: string, after: string, records: string, checkpoint?: string): Promise<boolean>;
   dropKept(space: string): Promise<void>;
-  forgetReviewed(space: string, records: string): Promise<boolean>;
+  forgetReviewed(copies: string): Promise<boolean>;
 };
 
 export type SlotKind = "passphrase" | "recovery_key" | "password" | "security_key" | "server";

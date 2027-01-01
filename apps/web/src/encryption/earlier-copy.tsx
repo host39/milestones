@@ -31,9 +31,9 @@ export function EarlierCopy({
   return (
     <div>
       <p>
-        The server version is open now. Save the earlier private planning records from this browser,
-        then compare data.json in the ZIP and copy any changes you want to keep. Shared spaces,
-        attachments, comments and status updates are excluded.
+        The server version is open now. Save the earlier planning records for goals and projects you
+        own from this browser, then compare data.json in the ZIP and copy any changes you want to
+        keep. Work shared with you, attachments, comments and status updates are excluded.
       </p>
       <p role="alert">
         Anyone with this ZIP can read it. Keep it somewhere private. Signing out or clearing the
@@ -66,8 +66,8 @@ export function EarlierCopy({
               checked={reviewed}
               onChange={(event) => setReviewed(event.target.checked)}
             />
-            I checked the ZIP and recovered everything I need. Delete this browser’s earlier private
-            copy, including records left out of the ZIP.
+            I checked the ZIP and recovered everything I need. Delete the earlier copies from this
+            browser, including records left out of the ZIP.
           </label>
           <button
             type="button"

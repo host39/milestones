@@ -285,14 +285,24 @@ impl Server for Line {
         self.copies.borrow_mut().remove(&self.cache_key(space));
     }
 
-    async fn forget_reviewed(&self, space: uuid::Uuid, expected: &[SealedRecordDto]) -> bool {
-        if self.kept(space).await != expected {
+    async fn forget_reviewed(&self, expected: &[(uuid::Uuid, Vec<SealedRecordDto>)]) -> bool {
+        let mut copies = self.copies.borrow_mut();
+        let mut keys = std::collections::HashSet::new();
+        if expected.is_empty()
+            || expected.iter().any(|(space, rows)| {
+                let key = self.cache_key(*space);
+                let Some(copy) = copies.get(&key) else {
+                    return true;
+                };
+                rows.is_empty() || copy.rows() != *rows || !keys.insert(key)
+            })
+        {
             return false;
         }
-        self.copies
-            .borrow_mut()
-            .remove(&self.cache_key(space))
-            .is_some()
+        for key in keys {
+            copies.remove(&key);
+        }
+        true
     }
 }
 

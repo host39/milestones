@@ -345,3 +345,219 @@ fn only_a_known_active_private_record_is_scheduled_for_repair() {
     assert!(held.unverified_removal(key, &forged).is_none());
     assert!(held.live(&key).is_some_and(|kept| !kept.usable));
 }
+
+#[test]
+fn account_recovery_only_waits_for_owned_copies() {
+    let account = Uuid::from_u128(20);
+    let other = Uuid::from_u128(21);
+    let first = Uuid::from_u128(22);
+    let second = Uuid::from_u128(23);
+    let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
+    let circle = Circle::new(&account.to_string()).expect("sharing identity");
+    let mut state = State::new(account, ring, Memory::new(), circle);
+    let held = |id, owner, role| {
+        let mut copy = Held::new(SpaceDto {
+            id,
+            owner: PersonDto {
+                id: owner,
+                name: String::new(),
+                username: None,
+            },
+            target: Some(SpaceTargetDto {
+                kind: SharedKindDto::Project,
+                id,
+                goal_id: None,
+            }),
+            role,
+            seq: 1,
+            history: Uuid::from_u128(24),
+            previous_history: None,
+            restore_seq: 0,
+            members: Vec::new(),
+        });
+        copy.copy = Copy::Preserved;
+        copy
+    };
+    state
+        .spaces
+        .insert(first, held(first, other, RoleDto::Viewer));
+    state
+        .require_recovered()
+        .expect("another owner’s copy cannot block this account");
+    state
+        .deferred
+        .insert(second, held(second, account, RoleDto::Owner));
+    let error = state
+        .require_recovered()
+        .expect_err("keep an unavailable owned copy");
+    assert_eq!(error.code(), "RECOVERY_PENDING");
+}
+
+#[test]
+fn an_earlier_owned_copy_requires_the_saved_ring_and_exact_rows() {
+    let account = Uuid::from_u128(30);
+    let group_history = Uuid::from_u128(31).to_string();
+    let history = Uuid::from_u128(32);
+    let account_id = account.to_string();
+    let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("account key");
+    let circle = Circle::new(&account_id).expect("sharing identity");
+    let mut state = State::new(account, ring, Memory::new(), circle);
+    let mut held = project();
+    held.info.owner.id = account;
+    held.info.history = history;
+    held.copy = Copy::Preserved;
+    let id = held.info.id;
+    let group = id.to_string();
+    let mut round = state.groups.begin(Access::Server, &state.circle.trust);
+    assert!(
+        !round
+            .add(
+                &state.ring.current,
+                rsauth::vault::GroupPage {
+                    history: group_history.clone(),
+                    kid: state.ring.current.kid().to_string(),
+                    position: 0,
+                    revision: 0,
+                    more: false,
+                    after_group: None,
+                    groups: Vec::new(),
+                    gone: Vec::new(),
+                }
+            )
+            .unwrap()
+    );
+    state
+        .groups
+        .apply(
+            Caller {
+                identity: &state.circle.identity,
+                keys: &state.ring.current,
+                access: Access::Server,
+            },
+            &mut state.circle.trust,
+            round,
+        )
+        .unwrap();
+    let Planned::Ready(plan) = state
+        .groups
+        .plan(
+            &mut crate::random,
+            state.caller(),
+            (&state.circle.trust, 0),
+            &[Operation::Create {
+                group: group.clone(),
+                parent: None,
+            }],
+            &People::new(),
+        )
+        .unwrap()
+    else {
+        panic!("expected a new group");
+    };
+    state.groups.done(
+        &mut state.circle.trust,
+        *plan,
+        &Changed {
+            history: group_history,
+            position: 1,
+            revision: None,
+        },
+    );
+    let plaintext = r#"{"title":"Reviewed project"}"#;
+    let keys = state.groups.group(&group).unwrap().keys();
+    let envelope = crate::keys::seal(keys, id, "project", id, 1, plaintext).unwrap();
+    let snapshot = state
+        .groups
+        .record_snapshot(
+            rsauth::vault::SnapshotScope {
+                account: &account_id,
+                group: &group,
+                feed: &history.to_string(),
+                boundary: "1//owned-project",
+            },
+            None,
+            [rsauth::vault::SnapshotRecord {
+                group: &group,
+                kind: "project",
+                id: &group,
+                version: "1/1/false/",
+                envelope: &envelope,
+            }],
+        )
+        .unwrap();
+    state.record_snapshots.insert(
+        id,
+        crate::keys::SpaceSnapshot {
+            history,
+            seq: 1,
+            goal_id: None,
+            owned_kind: Some(SharedKindDto::Project),
+            sealed: snapshot
+                .seal(&mut crate::random, &state.ring.current)
+                .unwrap(),
+        },
+    );
+    state.sealed_groups = Some(
+        state
+            .groups
+            .seal(&mut crate::random, &state.ring.current, &account_id)
+            .unwrap(),
+    );
+    state.spaces.insert(id, held);
+    state.keep_earlier_group_ring();
+    let earlier = EarlierRings::new();
+    state.groups = rsauth::vault::KeyRing::new();
+    let mut row = SealedRecordDto {
+        cached_history: Some(history),
+        kind: "project".to_owned(),
+        id,
+        version: 1,
+        seq: 1,
+        content: EnvelopeDto {
+            kid: envelope.kid,
+            sealed: envelope.sealed,
+        },
+        removed: false,
+        file_id: None,
+    };
+    assert_eq!(
+        state
+            .open_earlier_group_copy(id, std::slice::from_ref(&row), &earlier)
+            .unwrap(),
+        [plaintext]
+    );
+    row.version += 1;
+    assert!(
+        state
+            .open_earlier_group_copy(id, std::slice::from_ref(&row), &earlier)
+            .is_err()
+    );
+    row.version -= 1;
+    state.spaces.get_mut(&id).unwrap().info.owner.id = Uuid::from_u128(33);
+    assert!(
+        state
+            .open_earlier_group_copy(id, std::slice::from_ref(&row), &earlier)
+            .is_err()
+    );
+
+    state.spaces.remove(&id);
+    state.restore_pull = true;
+    state.preserve_missing(&HashSet::from([id]));
+    assert!(state.lost_copies.is_empty());
+    assert!(state.may_rewind_private_copy(true));
+    state.preserve_missing(&HashSet::new());
+    assert_eq!(state.earlier_copies(), [(id, Uuid::nil())]);
+    assert!(state.seen().lost_copies.contains(&id));
+    assert!(!state.may_rewind_private_copy(true));
+    assert!(state.require_recovered().is_err());
+    assert_eq!(
+        state
+            .open_earlier_group_copy(id, std::slice::from_ref(&row), &earlier)
+            .unwrap(),
+        [plaintext]
+    );
+
+    state.record_snapshots.get_mut(&id).unwrap().owned_kind = Some(SharedKindDto::Goal);
+    assert!(state.owned_snapshot_target(id, &earlier).is_none());
+    assert!(state.open_earlier_group_copy(id, &[row], &earlier).is_err());
+}

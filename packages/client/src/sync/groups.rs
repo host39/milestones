@@ -70,6 +70,8 @@ impl State {
             .await;
             match result {
                 Err(Fault::Vault(VaultError::Restored)) if access == Access::Server && !reset => {
+                    self.keep_earlier_group_ring();
+                    self.restore_pull = true;
                     self.groups = KeyRing::new();
                     self.went_back = true;
                     reset = true;

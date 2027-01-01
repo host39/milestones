@@ -176,6 +176,10 @@ impl State {
             Some(held) => Held { info, ..held },
             None => Held::new(info),
         };
+        if self.lost_copies.contains(&id) {
+            held.copy = Copy::Preserved;
+            self.resent.retain(|row| row.space != id);
+        }
         let earlier = match self.read_kept(api, &mut held, private).await {
             Ok(earlier) => earlier,
             Err(fault) => {

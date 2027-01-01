@@ -1,9 +1,11 @@
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
+use milestones_contracts::SharedKindDto;
 use milestones_contracts::sealed::{
-    ReadRecordsRequest, RecordPositionDto, SealedRecordDto, SpaceRecordsDto,
+    ReadRecordsRequest, RecordPositionDto, SealedRecordDto, SpaceRecordsDto, SpaceTargetDto,
 };
-use rsauth::vault::{Envelope, RecordSnapshot, SnapshotRecord, SnapshotScope, VaultError};
+use rsauth::vault::{Envelope, KeyRing, RecordSnapshot, SnapshotRecord, SnapshotScope, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -14,8 +16,11 @@ use crate::state::State;
 use crate::sync::read::{incomplete_records, open_record};
 use crate::sync::{Copy, Held, SEALED};
 
+pub(crate) type EarlierRings = OnceCell<Vec<KeyRing>>;
+
 // Android limits the complete observation to 16 MiB, including the sealed ring and vault memory.
 const SNAPSHOT_BUDGET: usize = 8 * 1024 * 1024;
+const EARLIER_RING_BUDGET: usize = 2 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(super) struct Witness {
@@ -100,11 +105,16 @@ pub(super) enum CacheRead {
     Repaired,
 }
 
-fn boundary(seq: i64, goal_id: Option<Uuid>) -> String {
-    format!(
+fn boundary(seq: i64, goal_id: Option<Uuid>, owned_kind: Option<SharedKindDto>) -> String {
+    let base = format!(
         "{seq}/{}",
         goal_id.map(|id| id.to_string()).unwrap_or_default()
-    )
+    );
+    match owned_kind {
+        Some(SharedKindDto::Goal) => format!("{base}/owned-goal"),
+        Some(SharedKindDto::Project) => format!("{base}/owned-project"),
+        None => base,
+    }
 }
 
 impl SpaceSnapshot {
@@ -121,24 +131,138 @@ impl State {
     }
 
     fn open_snapshot(&self, id: Uuid, saved: &SpaceSnapshot) -> Result<RecordSnapshot, VaultError> {
+        self.open_snapshot_in(&self.groups, id, saved)
+    }
+
+    fn open_snapshot_in(
+        &self,
+        ring: &KeyRing,
+        id: Uuid,
+        saved: &SpaceSnapshot,
+    ) -> Result<RecordSnapshot, VaultError> {
         let (kid, _) = saved.sealed.split_once('.').ok_or(VaultError::Restored)?;
-        self.groups.open_record_snapshot(
+        ring.open_record_snapshot(
             self.ring.key(kid)?,
             SnapshotScope {
                 account: &self.account.to_string(),
                 group: &id.to_string(),
                 feed: &saved.history.to_string(),
-                boundary: &boundary(saved.seq, saved.goal_id),
+                boundary: &boundary(saved.seq, saved.goal_id, saved.owned_kind),
             },
             Some(&saved.sealed),
         )
+    }
+
+    pub(super) fn keep_earlier_group_ring(&mut self) {
+        let Some(sealed) = self.sealed_groups.as_ref() else {
+            return;
+        };
+        let used: usize = self.earlier_group_rings.iter().map(String::len).sum();
+        if !self.record_snapshots.is_empty()
+            && !self.earlier_group_rings.contains(sealed)
+            && used.saturating_add(sealed.len()) <= EARLIER_RING_BUDGET
+        {
+            self.earlier_group_rings.push(sealed.clone());
+        }
+    }
+
+    fn with_owned_snapshot<T>(
+        &self,
+        id: Uuid,
+        saved: &SpaceSnapshot,
+        earlier: &EarlierRings,
+        read: impl Fn(&KeyRing, RecordSnapshot) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        let account = self.account.to_string();
+        let group = id.to_string();
+        let open = |ring: &KeyRing| {
+            if !ring.manages(&account, &group) {
+                return Err(VaultError::Restored);
+            }
+            read(ring, self.open_snapshot_in(ring, id, saved)?)
+        };
+        if let Ok(result) = open(&self.groups) {
+            return Ok(result);
+        }
+        // A restore may leave hundreds of copies under the same earlier ring.
+        let rings = earlier.get_or_init(|| {
+            self.earlier_group_rings
+                .iter()
+                .rev()
+                .filter_map(|sealed| self.ring.checked_groups(self.account, sealed).ok())
+                .collect()
+        });
+        rings
+            .iter()
+            .find_map(|ring| open(ring).ok())
+            .ok_or(VaultError::Restored)
+    }
+
+    pub(crate) fn owned_snapshot_target(
+        &self,
+        id: Uuid,
+        earlier: &EarlierRings,
+    ) -> Option<SpaceTargetDto> {
+        let saved = self.record_snapshots.get(&id)?;
+        let kind = saved.owned_kind?;
+        self.with_owned_snapshot(id, saved, earlier, |_, _| Ok(()))
+            .ok()?;
+        Some(SpaceTargetDto {
+            id,
+            kind,
+            goal_id: saved.goal_id,
+        })
+    }
+
+    /// Open a complete owned copy from local storage for export only.
+    pub(crate) fn open_earlier_group_copy(
+        &self,
+        id: Uuid,
+        rows: &[SealedRecordDto],
+        earlier: &EarlierRings,
+    ) -> Result<Vec<String>, VaultError> {
+        let active = self
+            .spaces
+            .get(&id)
+            .or_else(|| self.deferred.get(&id))
+            .is_some_and(|held| held.info.owner.id == self.account && held.has_preserved_copy());
+        let saved = self.record_snapshots.get(&id).ok_or(VaultError::Restored)?;
+        if !(active || self.lost_copies.contains(&id) && saved.owned_kind.is_some())
+            || rows.is_empty()
+            || rows.windows(2).any(|p| p[0].seq >= p[1].seq)
+            || rows.last().is_none_or(|row| row.seq != saved.seq)
+            || rows
+                .iter()
+                .any(|row| row.cached_history != Some(saved.history))
+        {
+            return Err(VaultError::Restored);
+        }
+        let group = id.to_string();
+        self.with_owned_snapshot(id, saved, earlier, |ring, snapshot| {
+            let mut proof = snapshot.repair(ring)?;
+            if !rows
+                .iter()
+                .all(|row| proof.retain(Witness::from(row).entry(&group, &row.kind)))
+                || !proof.finish()?
+            {
+                return Err(VaultError::Restored);
+            }
+            let held = ring.group(&group).ok_or(VaultError::Restored)?;
+            rows.iter()
+                .map(|row| open_record(&held.key(&row.content.kid)?, id, row))
+                .collect()
+        })
     }
 
     pub(super) fn update_snapshots(
         &self,
         snapshots: &mut HashMap<Uuid, SpaceSnapshot>,
     ) -> Result<(), VaultError> {
-        snapshots.retain(|id, _| self.spaces.contains_key(id) || self.deferred.contains_key(id));
+        snapshots.retain(|id, _| {
+            self.spaces.contains_key(id)
+                || self.deferred.contains_key(id)
+                || self.lost_copies.contains(id)
+        });
         let account = self.account.to_string();
         let current = &self.ring.current;
         let kid = current.kid().to_string();
@@ -158,11 +282,18 @@ impl State {
         for held in self.spaces.values().filter(|held| held.is_shared()) {
             let id = held.info.id;
             let history = held.info.history;
+            if self.lost_copies.contains(&id) {
+                continue;
+            }
             let goal_id = held.info.target.and_then(|target| target.goal_id);
+            let owned_kind = (held.info.owner.id == self.account)
+                .then(|| held.info.target.map(|target| target.kind))
+                .flatten();
             let prior = snapshots.get(&id).filter(|saved| saved.history == history);
             if prior.is_some_and(|saved| {
                 saved.seq == held.seq
                     && saved.goal_id == goal_id
+                    && saved.owned_kind == owned_kind
                     && saved
                         .sealed
                         .split_once('.')
@@ -170,12 +301,10 @@ impl State {
             }) {
                 continue;
             }
-            let previous = prior
-                .map(|saved| self.open_snapshot(id, saved))
-                .transpose()?;
             if held.copy != Copy::Whole || held.cache_position != Some(held.seq) {
                 continue;
             }
+            let previous = prior.and_then(|saved| self.open_snapshot(id, saved).ok());
             let last = held
                 .records
                 .values()
@@ -203,7 +332,7 @@ impl State {
                     account: &account,
                     group: &group,
                     feed: &history.to_string(),
-                    boundary: &boundary(held.seq, goal_id),
+                    boundary: &boundary(held.seq, goal_id, owned_kind),
                 },
                 previous.as_ref(),
                 records,
@@ -217,6 +346,7 @@ impl State {
                 history,
                 seq: held.seq,
                 goal_id,
+                owned_kind,
                 sealed,
             };
             let without_previous =

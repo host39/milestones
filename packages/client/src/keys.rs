@@ -1,6 +1,8 @@
 //! The keys of the account and of the people it shares with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use milestones_contracts::SharedKindDto;
 
 use rsauth::vault::{
     Access, Envelope, Familiarity, Identity, Keys, Memory, People, PublicKey, RetiredKey, Sharing,
@@ -58,6 +60,11 @@ pub struct Seen {
     /// Sealed record evidence and its local feed boundary, stored with the group ring.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub record_snapshots: HashMap<Uuid, SpaceSnapshot>,
+    /// Earlier RSAuth rings retained for authenticated on-device copies after a restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_group_rings: Vec<String>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub lost_copies: HashSet<Uuid>,
     /// Identifies the new cache after a vault restore. The earlier cache stays untouched.
     pub restored_at: Option<String>,
     /// The key that all records of the account are sealed with. The ones it replaced then open
@@ -70,6 +77,8 @@ pub struct SpaceSnapshot {
     pub(crate) history: Uuid,
     pub(crate) seq: i64,
     pub(crate) goal_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owned_kind: Option<SharedKindDto>,
     pub(crate) sealed: String,
 }
 
@@ -88,6 +97,8 @@ impl Seen {
         self.sharing = None;
         self.sealed_groups = None;
         self.record_snapshots.clear();
+        self.earlier_group_rings.clear();
+        self.lost_copies.clear();
     }
 
     /// Called only after RSAuth has accepted the current header and key.
@@ -105,6 +116,8 @@ impl Seen {
             self.restored_at = Some(milestones_core::clock::identifier().to_string());
             self.sealed_groups = None;
             self.record_snapshots.clear();
+            self.earlier_group_rings.clear();
+            self.lost_copies.clear();
         }
         self.memory = memory;
     }
