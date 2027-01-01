@@ -114,7 +114,7 @@ Turn off **Let AI Apps Connect** and save to pause access while keeping the conn
 
 A hosted connection with write access to every project can create or copy a project directly into a shared goal. The new project inherits the goal’s audience without a confirmation step.
 
-A project moved by the hosted connector inherits the destination goal’s audience and keeps its direct grants. Confirm a move that gives new people access. If the connector cannot verify the current groups or their keys, complete the move on an unlocked device.
+A project moved by the hosted connector inherits the destination goal’s audience and keeps its direct grants. Confirm a move that gives new people access. If the connector cannot verify the current groups or their keys, complete the move on an unlocked device. Invite or remove people from Milestones on an unlocked device.
 
 ## Backups
 

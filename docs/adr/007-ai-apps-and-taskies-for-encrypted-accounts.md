@@ -6,7 +6,7 @@ Accepted. #401 replaces the earlier division between readable and encrypted acco
 
 ## Decision
 
-The hosted MCP connector opens an account for a bounded job through RSAuth when the account allows its server to open the data. The job runs the existing planning engine. It enforces token scopes and the account’s project limits, honors project exclusions, and logs writes for review and undo. The job drops the key with the account snapshot. Users can pause access and disconnect a client independently of their ordinary sessions.
+The hosted MCP connector opens an account for a bounded job through RSAuth when the account allows its server to open the data. The job runs the existing planning engine. It enforces token scopes and the account’s project limits, honors project exclusions, and logs writes for review and undo. The job drops the key with the account snapshot. Users can pause access and disconnect a client independently of their ordinary sessions. A hosted project creation, copy, or move saves the group placement with its sealed records. A move keeps direct grants and inherits the destination goal’s audience.
 
 The local `milestones-mcp` process opens the same records on the user’s computer. It can obtain a permitted server-held key or unlock with a device-only key. Its token and key stay with the local process and its secret store. A Copilot plugin follows the same device-side model. The AI service receives the tool arguments and results used in the conversation.
 
