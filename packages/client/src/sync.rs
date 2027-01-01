@@ -245,10 +245,38 @@ impl State {
     pub async fn pull<S: Server>(&mut self, api: &Api<'_, S>, store: &Store) -> Result<(), Fault> {
         self.behind = true;
         self.ending.clear();
+        let mut retry = None;
+        let before = loop {
+            let (spaces, private) = self.spaces_to_read(api, retry.is_some()).await?;
+            let before = self.groups.before_records();
+            // A guest can see a record made just after a key rotation. Recheck the
+            // signed placement, membership and positions before opening it.
+            retry = self.read_spaces(api, spaces, private, retry).await?;
+            if retry.is_none() {
+                break before;
+            }
+        };
+        self.check_targets();
+        self.show_spaces(store);
+        self.apply(store);
+        self.name_authors(api, store).await?;
+        if !api.0.hosted() {
+            self.circle.save(api, &self.ring).await?;
+            self.finish_groups(api, &before).await?;
+        }
+        self.stale = false;
+        self.behind = false;
+        Ok(())
+    }
+
+    async fn spaces_to_read<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        retry: bool,
+    ) -> Result<(Vec<SpaceDto>, bool), Fault> {
         self.closed.clear();
         self.read_groups(api).await?;
-        let mut spaces = self.listed_spaces(api).await?;
-        let before = self.groups.before_records();
+        let mut spaces = self.listed_spaces(api, retry).await?;
         let goals: HashMap<_, _> = spaces
             .iter()
             .filter(|info| {
@@ -306,32 +334,27 @@ impl State {
                 }
             }
         }
-        self.read_spaces(api, spaces, private).await?;
-        self.check_targets();
-        self.show_spaces(store);
-        self.apply(store);
-        self.name_authors(api, store).await?;
-        if !api.0.hosted() {
-            self.circle.save(api, &self.ring).await?;
-            self.finish_groups(api, &before).await?;
-        }
-        self.stale = false;
-        self.behind = false;
-        Ok(())
+        Ok((spaces, private))
     }
 
     /// Reconcile invitations and a group created between the group and space reads.
-    async fn listed_spaces<S: Server>(&mut self, api: &Api<'_, S>) -> Result<Vec<SpaceDto>, Fault> {
+    async fn listed_spaces<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        retry: bool,
+    ) -> Result<Vec<SpaceDto>, Fault> {
         let SpacesDto { mut spaces } = api.get(format!("{SEALED}/spaces")).await?;
         if api.0.hosted() {
             spaces.retain(|space| space.owner.id == self.account);
         }
         self.check_spaces(&spaces)?;
-        if spaces.iter().any(|info| {
-            info.id != self.account
-                && !self.shut.contains_key(&info.id)
-                && self.groups.group(&info.id.to_string()).is_none()
-        }) {
+        if !retry
+            && spaces.iter().any(|info| {
+                info.id != self.account
+                    && !self.shut.contains_key(&info.id)
+                    && self.groups.group(&info.id.to_string()).is_none()
+            })
+        {
             self.read_groups(api).await?;
         }
         if !api.0.hosted() {

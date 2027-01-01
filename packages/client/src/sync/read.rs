@@ -76,25 +76,39 @@ impl State {
         api: &Api<'_, S>,
         spaces: Vec<SpaceDto>,
         private: bool,
-    ) -> Result<(), Fault> {
+        retry: Option<Uuid>,
+    ) -> Result<Option<Uuid>, Fault> {
         let mut reading = Vec::with_capacity(spaces.len());
         let result = async {
             for info in spaces {
                 if let Some(previous) = self.deferred.remove(&info.id) {
                     self.spaces.insert(info.id, previous);
                 }
+                if retry == Some(info.id)
+                    && self.spaces.get(&info.id).is_some_and(|held| {
+                        held.info.history != info.history || held.info.seq > info.seq
+                    })
+                    && let Some(held) = self.spaces.remove(&info.id)
+                {
+                    // A rewind cannot resolve the record that triggered the retry.
+                    self.give_up(api, held, incomplete_records()).await?;
+                    continue;
+                }
                 if let Some(space) = self.prepare(api, info, private).await? {
                     reading.push(Some(space));
                 }
             }
-            self.read_pages(api, &mut reading).await
+            self.read_pages(api, &mut reading, retry.is_none()).await
         }
         .await;
         let mut file_budget = FILES_PER_SYNC;
         for mut space in reading.into_iter().flatten() {
-            if result.is_ok() {
+            if matches!(result, Ok(None)) {
                 if space.held.seq >= space.held.info.seq {
                     self.finish(api, &mut space, &mut file_budget).await;
+                } else if retry == Some(space.held.info.id) {
+                    self.give_up(api, space.held, incomplete_records()).await?;
+                    continue;
                 } else {
                     // An incomplete group read must not advance its key ring checkpoint.
                     space.held.cache_position = None;
@@ -168,7 +182,8 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         reading: &mut [Option<Reading>],
-    ) -> Result<(), Fault> {
+        can_refresh: bool,
+    ) -> Result<Option<Uuid>, Fault> {
         let mut stopped = HashSet::new();
         loop {
             let batch: Vec<_> = reading
@@ -188,7 +203,7 @@ impl State {
                 .take(MAX_RECORD_READ_SPACES)
                 .collect();
             if batch.is_empty() {
-                return Ok(());
+                return Ok(None);
             }
             let request = ReadRecordsRequest {
                 spaces: batch.iter().map(|&(_, position)| position).collect(),
@@ -241,6 +256,17 @@ impl State {
                     let space = reading[index].take().expect("validated records space");
                     self.give_up(api, space.held, incomplete_records()).await?;
                     continue;
+                }
+                if can_refresh && space.held.info.owner.id != self.account {
+                    // Check each distinct key before the page advances the cursor.
+                    // A known key still has to pass the original mark in read_content.
+                    let mut checked = HashSet::new();
+                    if page.iter().any(|record| {
+                        let kid = &record.content.kid;
+                        checked.insert(kid) && space.held.key(self, kid).is_err()
+                    }) {
+                        return Ok(Some(space.held.info.id));
+                    }
                 }
                 if let Err(fault) = self.keep_page(api, space, after, page).await {
                     let space = reading[index].take().expect("validated records space");

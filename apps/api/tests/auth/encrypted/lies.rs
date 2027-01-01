@@ -738,6 +738,68 @@ async fn an_owner_can_retry_a_contact_lookup_or_remove_the_member_during_an_outa
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_guest_reads_a_rotation_between_groups_and_records_in_one_sync(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [owner, (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let [(owner, _), (other, _)] = verify_friends(owner, start(&lines[2], &observer).await).await;
+    let (garden, tasks) = project(&owner, "Garden", "Before").await;
+    share(&owner, garden, "root", &member).await;
+    share(&owner, garden, "observer", &other).await;
+    member.sync().await.expect("both people joined");
+    assert_eq!(titles(&member, &tasks).await, ["Before"]);
+
+    // The first group page finished just before the owner rotated the key.
+    let snapshot = Rc::new(RefCell::new(None));
+    let saved = Rc::clone(&snapshot);
+    lines[1].lie.replace(Some(Rc::new(move |path, body| {
+        if path.starts_with("/api/auth/sharing/groups?") {
+            saved.replace(Some((path.to_owned(), body.clone())));
+        }
+    })));
+    member.sync().await.expect("read a quiet round");
+    let (query, page) = snapshot.take().expect("group page");
+    let garden_path = format!("{PROJECTS}/{garden}");
+    let remove = format!("{garden_path}/members/{}", other.account());
+    ask(&owner, "DELETE", &remove, "", Value::Null).await;
+    let header = get(&owner, &garden_path).await;
+    ask(
+        &owner,
+        "POST",
+        &tasks,
+        data(&header, "revision"),
+        json!({"title":"After"}),
+    )
+    .await;
+
+    let rounds = Rc::new(Cell::new(0));
+    let count = Rc::clone(&rounds);
+    lines[1].lie.replace(Some(Rc::new(move |path, body| {
+        if path.starts_with("/api/auth/sharing/groups?") {
+            count.set(count.get() + 1);
+            if count.get() == 1 {
+                assert_eq!(path, query);
+                *body = page.clone();
+            }
+        }
+    })));
+    member
+        .sync()
+        .await
+        .expect("refresh the group during this pull");
+    assert_eq!(rounds.get(), 2);
+    assert!(member.problems().await.is_empty());
+    assert_eq!(titles(&member, &tasks).await, ["Before", "After"]);
+    other.sync().await.expect("membership removed");
+    assert_eq!(
+        try_ask(&other, "GET", &tasks, "", Value::Null).await.status,
+        404
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool: DbPool) {
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
@@ -778,10 +840,35 @@ async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool
         404
     );
     assert_eq!(lines[1].kept(space).await, saved);
+
+    // An unknown key followed by an omitted page must not expose the cached project.
+    let reads = Rc::new(Cell::new(0));
+    let count = Rc::clone(&reads);
+    let first = Rc::clone(&bad_key);
+    lines[1].lie.replace(Some(Rc::new(move |path, body| {
+        if path == "/api/v1/sealed/records" {
+            count.set(count.get() + 1);
+            if count.get() == 1 {
+                first(path, body);
+            } else {
+                body["items"] = json!([]);
+            }
+        }
+    })));
+    member.sync().await.expect("incomplete retry");
+    assert_eq!(reads.get(), 2);
+    assert_eq!(
+        try_ask(&member, "GET", &shared, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    assert_eq!(lines[1].kept(space).await, saved);
     let seen = member.seen().await;
     drop(member);
 
     // The restarted device opens cached rows before the failed read.
+    lines[1].lie.replace(Some(Rc::clone(&bad_key)));
     let restarted = Engine::open(lines[1].clone(), me(&root), keys.clone(), Some(seen))
         .await
         .expect("reopen during outage");
