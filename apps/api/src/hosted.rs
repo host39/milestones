@@ -1,6 +1,7 @@
 //! Bounded, account-scoped execution of the same engine used by installed devices.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,13 +14,13 @@ use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
 use milestones_contracts::sealed::SaveSealedRequest;
 use milestones_core::MAX_BACKUP_ROWS;
 use milestones_core::domains::mcp::McpGrant;
-use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY};
+use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, Space, SpaceScope};
 use milestones_core::{DomainError, DomainResult, Role};
 use milestones_database::repositories::{WriteSession, with_mcp_write, with_write_session};
 use milestones_middleware::{Caller, HttpError, StreamSession, StreamVerifier, TokenCaller};
 use rsauth::contracts::{SharingGroupsQuery, SharingPeopleRequest, VaultRetiredQuery};
 use rsauth::vault::{to_group, to_keys, to_page, to_public_key, to_sharing};
-use rsauth::{AuthError, AuthMethod, GroupId, Principal, RsAuth, Since, Vault};
+use rsauth::{AuthError, AuthMethod, GroupId, GroupPage, Principal, RsAuth, Since, Vault};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -154,6 +155,7 @@ impl Hosted {
                                 auth,
                                 principal,
                                 budget: Cell::new(MAX_SNAPSHOT_BYTES),
+                                seen_groups: RefCell::default(),
                                 write: write.clone(),
                             };
                             let engine = match Engine::open_hosted(transport, account, keys).await {
@@ -197,6 +199,7 @@ pub(crate) struct Transport {
     auth: RsAuth,
     principal: Principal,
     budget: Cell<usize>,
+    seen_groups: RefCell<HashSet<GroupId>>,
     write: Write,
 }
 
@@ -363,7 +366,16 @@ impl Transport {
                         .transpose()?,
                     seen: query.seen,
                 };
-                let page = sharing.page(user, since).await?;
+                let mut page = sharing.page(user, since).await?;
+                if !page.groups.is_empty() || !page.gone.is_empty() {
+                    let spaces = self.state.encryption.service.spaces(owner).await?;
+                    scope_group_page(
+                        &mut page,
+                        owner,
+                        &spaces,
+                        &mut self.seen_groups.borrow_mut(),
+                    );
+                }
                 Ok(data(to_page(&page)))
             }
             ("GET", path) if path.starts_with("/api/auth/sharing/groups/") => {
@@ -549,6 +561,29 @@ impl Transport {
     }
 }
 
+fn scope_group_page(
+    page: &mut GroupPage,
+    owner: Uuid,
+    spaces: &[Space],
+    seen: &mut HashSet<GroupId>,
+) {
+    let owned: HashSet<_> = spaces
+        .iter()
+        .filter(|space| space.owner == owner && space.scope != SpaceScope::Account)
+        .map(|space| GroupId::from(space.id))
+        .collect();
+    page.groups.retain(|group| {
+        if !owned.contains(&group.id) {
+            return false;
+        }
+        seen.insert(group.id);
+        true
+    });
+    // RSAuth reports removals by ID only. A deleted space is in scope if this job
+    // previously received its group as an owner.
+    page.gone.retain(|id| seen.remove(id) || owned.contains(id));
+}
+
 pub(crate) fn write_required() -> HttpError {
     HttpError::Status {
         status: StatusCode::FORBIDDEN,
@@ -591,3 +626,6 @@ fn header(vault: Vault) -> Value {
         "seal": vault.seal.as_str(), "slots": slots,
     })
 }
+
+#[cfg(test)]
+mod tests;
