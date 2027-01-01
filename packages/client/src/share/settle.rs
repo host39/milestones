@@ -34,15 +34,21 @@ impl State {
         store: &Store,
         upload: Upload<'_>,
     ) -> Result<bool, Fault> {
-        match self.push(api, store, upload).await {
-            Err(fault) if fault.is_refusal() => {
-                tracing::warn!(code = fault.code(), "client.upkeep.refused");
-                store.revert();
-                self.note_unfinished();
-                Ok(false)
-            }
-            result => result.map(|()| true),
+        if let Err(fault) = self.push(api, store, upload).await {
+            self.handle_upkeep_refusal(store, fault)?;
+            return Ok(false);
         }
+        Ok(true)
+    }
+
+    fn handle_upkeep_refusal(&mut self, store: &Store, fault: Fault) -> Result<(), Fault> {
+        if !fault.is_refusal() {
+            return Err(fault);
+        }
+        tracing::warn!(code = fault.code(), "client.upkeep.refused");
+        store.revert();
+        self.note_unfinished();
+        Ok(())
     }
 
     pub(crate) async fn renew<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
@@ -103,14 +109,15 @@ impl State {
                     .then_some(held.info.id)
             })
             .collect();
-        if deleted.is_empty() {
-            if self.settle_placements(api, store).await? {
-                return Ok(true);
-            }
-        } else {
-            self.ending.extend(deleted.iter().copied());
+        self.ending.extend(deleted.iter().copied());
+        if !deleted.is_empty() {
             self.show_spaces(store);
-            if !self.push_apart(api, store, Upload::Action).await? {
+        }
+        match self.settle_placements(api, store).await {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(fault) => {
+                self.handle_upkeep_refusal(store, fault)?;
                 self.ending.clear();
                 self.show_spaces(store);
                 return Ok(false);
