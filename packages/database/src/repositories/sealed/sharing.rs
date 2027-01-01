@@ -3,8 +3,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use milestones_core::domains::sealed::{
-    MAX_INVITATION_TITLE, ObservedAccount, SealedChange, SealedService, Space, SpaceChanges,
-    SpaceScope, conflict, history_changed,
+    BackupMerge, MAX_INVITATION_TITLE, ObservedAccount, SealedChange, SealedService, Space,
+    SpaceChanges, SpaceScope, conflict, history_changed,
 };
 use milestones_core::domains::sharing::{MAX_INVITED_AS, MAX_MEMBERS};
 use milestones_core::{DomainError, DomainResult, Role};
@@ -12,10 +12,12 @@ use rsauth::{Membership, Refusal, admit};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::audit;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::sealed::{
     ACCEPT, DECLINE, INVITE, LOCK_SPACES, PARENT_SPACES, PgSealedRepository, REMOVE, SPACES,
-    SpaceRow, columns, failed, invitation_place, notify, refused, reserve_invitation, write,
+    SpaceRow, columns, failed, invitation_place, lock_backup_identities, notify, refused,
+    reserve_invitation, write,
 };
 
 const LOCK_OWNERS: &str = "SELECT owner_id FROM sealed_accounts
@@ -32,9 +34,19 @@ const MOVE_PLACEMENT: &str = "UPDATE sealed_spaces SET goal_id = $4
 const RESERVATIONS: &str = "SELECT id, owner_id, kind FROM record_reservations
     WHERE id = ANY($1) ORDER BY id FOR SHARE";
 
+pub struct SharingWrite<'a> {
+    pub places: &'a [Membership],
+    pub affected: &'a [Uuid],
+    pub archive: Option<&'a BackupMerge>,
+}
+
 impl PgSealedRepository {
     pub async fn begin_sharing_write(&self) -> DomainResult<Transaction<'static, Postgres>> {
         self.pool.begin_session_write().await
+    }
+
+    pub async fn commit_sharing_write(tx: Transaction<'_, Postgres>) -> DomainResult<()> {
+        tx.commit().await.map_err(failed)
     }
 
     pub async fn check_new_groups(
@@ -130,8 +142,11 @@ impl PgSealedRepository {
         account: Uuid,
         rows: &SpaceChanges,
         changes: &[SealedChange],
-        places: &[Membership],
-        affected: &[Uuid],
+        SharingWrite {
+            places,
+            affected,
+            archive,
+        }: SharingWrite<'_>,
     ) -> DomainResult<Vec<(Uuid, Uuid, i64)>> {
         let invited = rows.invited.iter().map(|(space, _, _)| *space);
         let removed = rows.removed.iter().map(|(space, _)| *space);
@@ -218,6 +233,9 @@ impl PgSealedRepository {
                 return Err(conflict());
             }
         }
+        if let Some(transfer) = archive.and_then(|merge| merge.transfer.as_ref()) {
+            lock_backup_identities(tx, account, transfer).await?;
+        }
         Self::place_sharing_spaces(tx, account, rows, &current, &places).await?;
         let current = sharing_spaces(tx, account).await?;
         let checked = SealedService::check_spaces(account, changes, current.clone())?;
@@ -256,7 +274,26 @@ impl PgSealedRepository {
             return Err(conflict());
         }
 
-        for (id, history, seq) in &rows.ended {
+        Self::end_sharing_spaces(tx, account, &rows.ended).await?;
+        if !checked.iter().any(|space| space.owner == account) {
+            notify(tx, account).await?;
+        }
+        if let Some(merge) = archive {
+            audit::restore(&mut **tx, &self.sealer, account, merge.audit, "succeeded").await?;
+        }
+        sqlx::query_as("SELECT id, history, seq FROM sealed_spaces WHERE id = ANY($1) ORDER BY id")
+            .bind(&touched)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(failed)
+    }
+
+    async fn end_sharing_spaces(
+        tx: &mut Transaction<'_, Postgres>,
+        account: Uuid,
+        ended: &[(Uuid, Uuid, i64)],
+    ) -> DomainResult<()> {
+        for (id, history, seq) in ended {
             if sqlx::query(
                 "DELETE FROM sealed_spaces
                  WHERE id = $1 AND owner_id = $2 AND kind <> 'account' AND history = $3 AND seq = $4",
@@ -273,14 +310,7 @@ impl PgSealedRepository {
                 .await
                 .map_err(failed)?;
         }
-        if !checked.iter().any(|space| space.owner == account) {
-            notify(tx, account).await?;
-        }
-        sqlx::query_as("SELECT id, history, seq FROM sealed_spaces WHERE id = ANY($1) ORDER BY id")
-            .bind(&touched)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(failed)
+        Ok(())
     }
 
     async fn place_sharing_spaces(

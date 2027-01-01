@@ -5,6 +5,8 @@
 mod history;
 #[path = "sealed/quota.rs"]
 mod quota;
+#[path = "sealed/subtree.rs"]
+mod subtree;
 #[path = "sealed/sharing.rs"]
 mod writes;
 
@@ -1580,6 +1582,16 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
         "title":{"kid":"A".repeat(22),"sealed":"C".repeat(960)}
     });
     let history = owner.history().await;
+    let path = format!(
+        "{SEALED}/spaces/{}/members?accountHistory={}",
+        spaces[0],
+        text(&history)
+    );
+    let mut invalid = offer.clone();
+    invalid["invitedAs"] = json!("");
+    let rejected = owner.client.write("POST", &path, None, invalid).await;
+    failure(&rejected, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+
     for (index, space) in spaces.iter().enumerate() {
         let path = format!(
             "{SEALED}/spaces/{space}/members?accountHistory={}",

@@ -231,21 +231,9 @@ async fn restore(
         .map(|ConnectInfo(peer)| peer.ip());
     let user = request.extensions().get::<AuthUser>().cloned();
     let (input, _permit, _held) = receive::<SaveSealedRequest>(request, &state, caller).await?;
-    if input.sharing.is_some() {
-        let user = user.as_ref().ok_or_else(crate::hosted::write_required)?;
-        return sharing_save(
-            &state,
-            caller.user_id,
-            SharingAsker::Person(user.principal()),
-            input,
-            MAX_BACKUP_ROWS,
-        )
-        .await;
-    }
     match (input.archive, &input.transfer, &input.replacement) {
-        (None, None, None)
-        | (Some(ArchiveOperationDto::Merge), _, None)
-        | (Some(ArchiveOperationDto::Replace), None, Some(_)) => {}
+        (None, None, None) | (Some(ArchiveOperationDto::Merge), _, None) => {}
+        (Some(ArchiveOperationDto::Replace), None, Some(_)) if input.sharing.is_none() => {}
         _ => {
             return Err(
                 DomainError::validation("Choose one backup restore operation.")
@@ -255,13 +243,28 @@ async fn restore(
         }
     }
     let audit = input.archive.map(|_| BackupAudit { peer });
-    let result = apply(&state, caller, input, audit).await;
+    let result = if input.sharing.is_some() {
+        let user = user.as_ref().ok_or_else(crate::hosted::write_required)?;
+        sharing_save(
+            &state,
+            caller.user_id,
+            SharingAsker::Person(user.principal()),
+            input,
+            MAX_BACKUP_ROWS,
+            audit,
+        )
+        .await
+    } else {
+        apply(&state, caller, input, audit)
+            .await
+            .map(|positions| saved_records(positions).into_response())
+    };
     if result.is_err()
         && let Some(audit) = audit
     {
         state.audit.failed_restore(caller.user_id, audit).await;
     }
-    result.map(|positions| saved_records(positions).into_response())
+    result
 }
 
 async fn apply(
@@ -285,7 +288,9 @@ async fn apply(
         .check_restored(caller.user_id, &changes)
         .await?;
     let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
-    encryption.admit(caller.user_id, &spaces, &changes).await?;
+    encryption
+        .admit_account_records(caller.user_id, &changes)
+        .await?;
     let positions = if let (Some(position), Some(audit)) = (input.replacement, audit) {
         let current = encryption.require_vault(caller.user_id).await?;
         if current.kid.to_string() != position.key_id {

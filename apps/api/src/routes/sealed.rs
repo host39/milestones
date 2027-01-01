@@ -13,19 +13,20 @@ use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use milestones_contracts::sealed::{
-    EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest, PersonDto,
-    ReadRecordsRequest, SaveSealedRequest, SaveSpaceRequest, SavedRecordsDto, SavedSpaceDto,
-    SealedChangeDto, SealedRecordDto, SpaceDto, SpaceInvitationDto, SpaceMemberDto,
+    ArchiveOperationDto, EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest,
+    PersonDto, ReadRecordsRequest, SaveSealedRequest, SaveSpaceRequest, SavedRecordsDto,
+    SavedSpaceDto, SealedChangeDto, SealedRecordDto, SpaceDto, SpaceInvitationDto, SpaceMemberDto,
     SpacePositionDto, SpaceRecordsDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
 };
 use milestones_core::domains::sealed::{
-    MAX_CHANGES, ObservedAccount, RecordKind, Sealed, SealedChange, SealedRecord, SpaceChanges,
-    SpacePosition, SpaceScope,
+    BackupAudit, BackupMerge, BackupTransfer, MAX_CHANGES, ObservedAccount, RecordKind, Sealed,
+    SealedChange, SealedRecord, SpaceChanges, SpacePosition, SpaceScope,
 };
 use milestones_core::{DomainError, DomainResult, NewMember};
+use milestones_database::repositories::PgSealedRepository;
 use milestones_middleware::{Caller, HttpError, JsonBody, Person, deadline};
 use milestones_planning::check_expected_owner;
 use milestones_planning::input::{AccountId, ResourceId};
@@ -456,6 +457,7 @@ async fn save(
             SharingAsker::Person(user.principal()),
             input,
             MAX_CHANGES,
+            None,
         )
         .await;
     }
@@ -467,7 +469,9 @@ async fn save(
     let encryption = &state.encryption;
     let spaces = encryption.service.check(caller.user_id, &changes).await?;
     let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
-    encryption.admit(caller.user_id, &spaces, &changes).await?;
+    encryption
+        .admit_account_records(caller.user_id, &changes)
+        .await?;
     let positions = encryption
         .service
         .push(caller.user_id, &spaces, &changes)
@@ -481,17 +485,24 @@ pub(crate) async fn sharing_save(
     asker: SharingAsker<'_>,
     input: SaveSealedRequest,
     limit: usize,
+    audit: Option<BackupAudit>,
 ) -> Result<Response, HttpError> {
     let invalid = || {
         DomainError::validation("Send one sharing change with its records.").with_field("sharing")
     };
-    if input.changes.len() > limit
-        || input.archive.is_some()
-        || input.transfer.is_some()
-        || input.replacement.is_some()
-    {
+    if input.changes.len() > limit || input.replacement.is_some() {
         return Err(invalid().into());
     }
+    let archive = match (input.archive, audit, input.transfer) {
+        (None, None, None) => None,
+        (Some(ArchiveOperationDto::Merge), Some(audit), transfer) => Some(BackupMerge {
+            transfer: transfer
+                .map(|transfer| BackupTransfer::checked(transfer.sources, transfer.destinations))
+                .transpose()?,
+            audit,
+        }),
+        _ => return Err(invalid().into()),
+    };
     let input_rows = input.sharing.ok_or_else(invalid)?;
     let batch = input_rows
         .groups
@@ -554,7 +565,7 @@ pub(crate) async fn sharing_save(
         .collect::<DomainResult<Vec<_>>>()?;
     let saved = state
         .encryption
-        .save_sharing(account, asker, &rows, &changes, batch)
+        .save_sharing(account, asker, &rows, &changes, batch, archive.as_ref())
         .await?;
     Ok(details(saved).into_response())
 }
@@ -842,9 +853,7 @@ async fn decline_all(
     records
         .decline_all_sharing_invitations(&mut tx, account)
         .await?;
-    tx.commit()
-        .await
-        .map_err(|error| DomainError::internal("api.sharing.answer.failed", error))?;
+    PgSealedRepository::commit_sharing_write(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -908,8 +917,6 @@ async fn answer_space(
         };
         return Err(DomainError::not_found(entity, id.to_string()).into());
     }
-    tx.commit()
-        .await
-        .map_err(|error| DomainError::internal("api.sharing.answer.failed", error))?;
+    PgSealedRepository::commit_sharing_write(tx).await?;
     Ok(())
 }

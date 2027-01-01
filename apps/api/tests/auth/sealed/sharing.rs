@@ -6,7 +6,7 @@ use crate::sealed::{
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn sharing_commits_only_when_the_records_and_members_commit(pool: DbPool) {
-    let (router, first, second) = raw_sessions(pool).await;
+    let (router, first, second) = raw_sessions(pool.clone()).await;
     let owner = Device::new(&router, &first).await;
     let mut guest = Device::new(&router, &second).await;
     let id = Uuid::now_v7().to_string();
@@ -74,20 +74,55 @@ async fn sharing_commits_only_when_the_records_and_members_commit(pool: DbPool) 
     assert_eq!(bypass.status, StatusCode::NOT_FOUND);
     let groups = owner.client.get("/api/auth/sharing/groups").await.body;
     let spaces = owner.spaces().await;
-    let invitations = guest.spaces().await;
+    let guest_spaces = guest.spaces().await;
+    let invitations = guest
+        .client
+        .get(&format!("{SEALED}/invitations"))
+        .await
+        .body;
+    let group_id = id.parse::<Uuid>().expect("group ID");
     let mut stale = request.clone();
     stale["sharing"]["accountHistory"] = json!(Uuid::now_v7());
     let path = "/api/v1/sealed/changes";
-    conflict(
-        &owner.client.write("POST", path, None, stale).await,
-        "SEALED_HISTORY_CHANGED",
-    );
-    assert_eq!(
-        owner.client.get("/api/auth/sharing/groups").await.body,
-        groups
-    );
-    assert_eq!(owner.spaces().await, spaces);
-    assert_eq!(guest.spaces().await, invitations);
+    let mut wrong_version = request.clone();
+    wrong_version["changes"][0]["version"] = json!(2);
+    wrong_version["changes"][0]["content"] = json!(seal(key, &id, "goal", &id, 2, &example));
+
+    for (request, code) in [
+        (stale, "SEALED_HISTORY_CHANGED"),
+        (wrong_version, "SEALED_CONFLICT"),
+    ] {
+        conflict(&owner.client.write("POST", path, None, request).await, code);
+        assert_eq!(
+            owner.client.get("/api/auth/sharing/groups").await.body,
+            groups
+        );
+        assert_eq!(
+            owner.client.get("/api/auth/sharing").await.body["data"]["revision"],
+            revision
+        );
+        assert_eq!(owner.spaces().await, spaces);
+        assert_eq!(guest.spaces().await, guest_spaces);
+        assert_eq!(
+            guest
+                .client
+                .get(&format!("{SEALED}/invitations"))
+                .await
+                .body,
+            invitations
+        );
+        let absent: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT FROM sealed_spaces WHERE id = $1)
+               AND NOT EXISTS (SELECT FROM sealed_records WHERE space_id = $1)
+               AND NOT EXISTS (SELECT FROM sealed_members WHERE space_id = $1)
+               AND NOT EXISTS (SELECT FROM record_reservations WHERE id = $1)",
+        )
+        .bind(group_id)
+        .fetch_one(&pool)
+        .await
+        .expect("check transaction rollback");
+        assert!(absent, "{code} left a partial sharing write");
+    }
 
     let saved = owner.client.write("POST", path, None, request).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);

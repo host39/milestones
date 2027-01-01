@@ -32,6 +32,11 @@ pub const SEALED_HISTORY_CHANGED: &str = "SEALED_HISTORY_CHANGED";
 /// No app data space exists yet. The device must initialize the account vault.
 pub const VAULT_MISSING: &str = "VAULT_MISSING";
 
+pub struct BackupMerge {
+    pub transfer: Option<BackupTransfer>,
+    pub audit: BackupAudit,
+}
+
 pub struct SpaceChanges {
     pub account_history: Uuid,
     pub placed: Vec<(SpaceScope, Uuid)>,
@@ -835,6 +840,19 @@ impl SealedService {
         transfer: Option<&BackupTransfer>,
         audit: Option<BackupAudit>,
     ) -> DomainResult<Vec<SpacePosition>> {
+        self.check_backup_transfer(account, changes, transfer)?;
+        self.repository
+            .push(account, spaces, changes, transfer, audit)
+            .await?
+            .ok_or_else(conflict)
+    }
+
+    pub fn check_backup_transfer(
+        &self,
+        account: Uuid,
+        changes: &[SealedChange],
+        transfer: Option<&BackupTransfer>,
+    ) -> DomainResult<()> {
         if let Some(transfer) = transfer {
             let private: HashSet<_> = changes
                 .iter()
@@ -849,10 +867,7 @@ impl SealedService {
             }
             self.count_backup_lookup(account)?;
         }
-        self.repository
-            .push(account, spaces, changes, transfer, audit)
-            .await?
-            .ok_or_else(conflict)
+        Ok(())
     }
 
     pub async fn save_space(
@@ -894,7 +909,6 @@ impl SealedService {
         member: &NewMember,
         title: Option<&Sealed>,
     ) -> DomainResult<()> {
-        self.sends.count(owner, crate::clock::now())?;
         if title.is_some_and(|title| title.data.len() > MAX_INVITATION_TITLE) {
             return Err(
                 DomainError::validation("The encrypted title is too long.").with_field("title")
@@ -911,7 +925,7 @@ impl SealedService {
         if member.account == owner {
             return Err(DomainError::validation("This is your own account.").with_field("account"));
         }
-        Ok(())
+        self.sends.count(owner, crate::clock::now())
     }
 
     pub async fn invite(
