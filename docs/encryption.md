@@ -13,7 +13,7 @@ To give the server access again, open the account on a trusted device and choose
 
 ## Sharing
 
-A shared project or goal has its own encryption key. The server still enforces the membership and role. Your device also checks the group’s signed membership. With end-to-end encryption enabled, the device asks you to review a changed sharing identity. You can compare the code over another channel. If a member allows their server to open their data, that server may be able to open the share through that member’s key.
+A shared project or goal has its own encryption key. The server still enforces the membership and role. Your device also checks the group’s signed membership. With end-to-end encryption enabled, your device reuses a code-verified key when the saved contact name still matches. Review first-time contacts and changed keys or names. You can compare the code over another channel. If a member allows their server to open their data, that server may be able to open the share through that member’s key.
 
 When an owner removes a member, the group key change and the membership update commit together. New records use the updated key. A member can keep copies they already opened. See [Data on the Server](./server-data.md) for what the installation can still see.
 
