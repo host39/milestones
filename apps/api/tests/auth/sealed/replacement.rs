@@ -98,10 +98,15 @@ async fn check_invalid(owner: &Device<'_>, path: &str, request: &Value) {
     bad_parent["sharing"]["spaces"][2]["target"]["goalId"] = json!(Uuid::now_v7());
     let mut bad_position = request.clone();
     bad_position["changes"][0]["expectedSeq"] = json!(1);
+    bad_position["changes"][0]["kind"] = json!("comment");
+    conflict(
+        &owner.client.write("POST", path, None, bad_position).await,
+        "SEALED_CONFLICT",
+    );
     let mut changed_audience = request.clone();
     changed_audience["sharing"]["removed"] =
         json!([{"spaceId": Uuid::now_v7(), "accountId": Uuid::now_v7()}]);
-    for invalid in [duplicate, bad_parent, bad_position, changed_audience] {
+    for invalid in [duplicate, bad_parent, changed_audience] {
         let refused = owner.client.write("POST", path, None, invalid).await;
         failure(&refused, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     }

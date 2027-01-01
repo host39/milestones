@@ -232,7 +232,10 @@ async fn restore(
     let (mut input, _permit, _held) = receive::<SaveSealedRequest>(request, &state, caller).await?;
     match (input.archive, &input.transfer, &input.replacement) {
         (None, None, None) | (Some(ArchiveOperationDto::Merge), _, None) => {}
-        (Some(ArchiveOperationDto::Replace), None, Some(_)) => {}
+        (Some(ArchiveOperationDto::Replace), None, Some(_))
+            if input.sharing.as_ref().is_none_or(|sharing| {
+                sharing.ended.is_empty() && sharing.invited.is_empty() && sharing.removed.is_empty()
+            }) => {}
         _ => {
             return Err(
                 DomainError::validation("Choose one backup restore operation.")
@@ -326,13 +329,6 @@ async fn replace(
     let (placements, groups) =
         match input.sharing.map(sharing_request).transpose()? {
             Some((rows, groups)) => {
-                if !rows.ended.is_empty() || !rows.invited.is_empty() || !rows.removed.is_empty() {
-                    return Err(DomainError::validation(
-                        "A replacement can only place private goals and projects.",
-                    )
-                    .with_field("sharing")
-                    .into());
-                }
                 if !expected.spaces.iter().any(|(id, history, _)| {
                     *id == caller.user_id && *history == rows.account_history
                 }) {
