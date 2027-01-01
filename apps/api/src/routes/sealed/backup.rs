@@ -287,7 +287,7 @@ async fn apply(
         .service
         .check_restored(caller.user_id, &changes)
         .await?;
-    let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
+    let _keys = encryption.guard_records(caller.user_id).await?;
     encryption
         .admit_account_records(caller.user_id, &changes)
         .await?;

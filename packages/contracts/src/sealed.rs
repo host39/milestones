@@ -69,21 +69,6 @@ pub struct SpaceDto {
     pub members: Vec<SpaceMemberDto>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SaveSpaceRequest {
-    /// History of the owner's private space when deciding what to share.
-    pub account_history: Uuid,
-    pub target: SpaceTargetDto,
-}
-
-/// A newly shared space can receive records before the next list of spaces.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SavedSpaceDto {
-    pub history: Uuid,
-}
-
 /// A space the account may join.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -313,18 +298,6 @@ pub struct BackupTransferDto {
 pub struct FindPersonRequest {
     /// A username or a verified email address.
     pub account: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InviteToSpaceRequest {
-    pub account_id: Uuid,
-    /// Editor or viewer.
-    pub role: RoleDto,
-    /// What the owner typed.
-    pub invited_as: String,
-    /// Separately sealed title, at most 960 base64url bytes.
-    pub title: Option<EnvelopeDto>,
 }
 
 /// Authors of comments and changes who are not in the goal or project any more.

@@ -9,7 +9,7 @@ use axum::response::Response;
 use milestones_contracts::sealed::{SavedGroupsDto, SavedRecordsDto, SpacePositionDto};
 use milestones_core::DomainError;
 use milestones_core::domains::sealed::{
-    BackupMerge, SealedChange, SealedService, Space, SpaceChanges, SpaceScope, VAULT_MISSING,
+    BackupMerge, SealedChange, SealedService, SpaceChanges, SpaceScope, VAULT_MISSING,
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{
@@ -17,8 +17,8 @@ use milestones_database::repositories::{
 };
 use milestones_middleware::HttpError;
 use rsauth::{
-    AuthError, AuthService, GroupId, JobVault, Principal, Refusal, RsAuth, SharingService,
-    VaultService, VaultStatus, admit, bearer,
+    AuthError, AuthService, GroupId, JobVault, Principal, Refusal, RsAuth, VaultStatus, admit,
+    bearer,
 };
 use uuid::Uuid;
 
@@ -30,7 +30,6 @@ const RESTORES: usize = 2;
 pub struct Encryption {
     pub service: SealedService,
     pub(crate) records: Arc<PgSealedRepository>,
-    keys: Keys,
     pub(crate) gate: KeyWrites,
     pub(crate) restores: Queue,
     pub(crate) auth: RsAuth,
@@ -41,11 +40,6 @@ pub(crate) enum SharingAsker<'a> {
     Job(&'a JobVault),
 }
 
-struct Keys {
-    vault: Arc<VaultService>,
-    sharing: Arc<SharingService>,
-}
-
 impl Encryption {
     pub fn new(
         db: &DbPool,
@@ -53,10 +47,6 @@ impl Encryption {
         owner_max_bytes: Option<u64>,
         sealed_max_bytes: u64,
     ) -> Self {
-        let keys = Keys {
-            vault: Arc::clone(auth.vault()),
-            sharing: Arc::clone(auth.sharing()),
-        };
         let records = Arc::new(PgSealedRepository::new(
             db.clone(),
             auth.clone(),
@@ -67,7 +57,6 @@ impl Encryption {
         Self {
             service: SealedService::new(records.clone()),
             records,
-            keys,
             gate: KeyWrites::new(db),
             restores: Queue::uploads(RESTORES, "ENCRYPTION_BUSY"),
             auth: auth.clone(),
@@ -211,7 +200,7 @@ impl Encryption {
     }
 
     pub(crate) async fn server_can_open(&self, owner: Uuid) -> Result<bool, AuthError> {
-        self.keys.vault.server_can_open(owner.into()).await
+        self.auth.vault().server_can_open(owner.into()).await
     }
 
     pub(crate) async fn due_accounts(&self) -> milestones_core::DomainResult<Vec<Uuid>> {
@@ -237,18 +226,12 @@ impl Encryption {
 
     /// RSAuth must have initialized the account before Milestones accepts records.
     pub async fn require_vault(&self, account: Uuid) -> Result<VaultStatus, HttpError> {
-        let status = self.keys.vault.status(account.into()).await?;
+        let status = self.auth.vault().status(account.into()).await?;
         status.ok_or_else(|| rsauth::AuthError::VaultMissing.into())
     }
 
-    pub async fn guard_records(
-        &self,
-        account: Uuid,
-        spaces: &[Space],
-    ) -> Result<KeyWriteGuard, HttpError> {
-        let ids =
-            std::iter::once(account).chain(spaces.iter().flat_map(|space| [space.id, space.owner]));
-        Ok(self.gate.lock(ids, false).await?)
+    pub async fn guard_records(&self, account: Uuid) -> Result<KeyWriteGuard, HttpError> {
+        Ok(self.gate.lock([account], false).await?)
     }
 
     pub async fn admit_account_records(
@@ -257,30 +240,11 @@ impl Encryption {
         changes: &[SealedChange],
     ) -> Result<(), HttpError> {
         if changes.iter().any(|change| change.space == account) {
-            let status = self.keys.vault.status(account.into()).await?;
+            let status = self.auth.vault().status(account.into()).await?;
             for change in changes.iter().filter(|change| change.space == account) {
                 admit(status.as_ref(), Some(&change.content.kid)).map_err(refused)?;
             }
         }
-        Ok(())
-    }
-
-    /// Only a manager of an RSAuth group decides what it is for.
-    pub async fn require_manager(&self, account: Uuid, group: Uuid) -> Result<(), HttpError> {
-        let place = self
-            .keys
-            .sharing
-            .membership(group.into(), account.into())
-            .await?;
-        if place.is_some_and(|place| place.manager) {
-            return Ok(());
-        }
-        Err(DomainError::not_found("Group", group.to_string()).into())
-    }
-
-    pub async fn remove_group(&self, group: Uuid) -> Result<(), HttpError> {
-        let _guard = self.gate.lock([group], true).await?;
-        self.keys.sharing.remove(&[group.into()]).await?;
         Ok(())
     }
 }
@@ -369,7 +333,7 @@ fn check_group_edits(
     Ok(())
 }
 
-/// Serialize provider key and membership changes with record admission across instances.
+/// Serialize account key and authorization changes with record admission across instances.
 pub(crate) async fn guard_provider_writes(
     State((encryption, auth)): State<(Arc<Encryption>, Arc<AuthService>)>,
     request: Request,
@@ -417,9 +381,6 @@ fn provider_write(path: &str, method: &Method) -> Option<Option<Uuid>> {
         return target.parse().ok().map(Some);
     }
     let path = path.strip_prefix("/api/auth/")?;
-    if let Some(group) = path.strip_prefix("sharing/groups/") {
-        return group.split('/').next()?.parse().ok().map(Some);
-    }
     match path {
         "sharing/changes"
         | "sharing"
