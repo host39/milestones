@@ -14,7 +14,7 @@ Use deterministic tools for routine operations. Match the reasoning effort to th
 | Difficult planning, integration, security, migrations or concurrency | Opus or Astra, high effort |
 | A problem the strongest default tier failed twice, or a decision that is expensive to reverse | Fable, high effort, escalation only |
 
-Choose guidance for the active runtime. In Claude, use [Claude model routing](../skills/claude-model-routing/SKILL.md) for Haiku, Sonnet, Opus and Fable. In Codex, use [Codex model routing](../skills/codex-model-routing/SKILL.md) for Luna, Sol, Terra and Astra. For any other runtime, match the table to its available models.
+Choose guidance for the active runtime. In Claude, use [Claude model routing](../skills/claude-model-routing/SKILL.md) for Haiku, Sonnet, Opus and Fable, and [Claude efficiency](../skills/claude-efficiency/SKILL.md) to keep usage low in long sessions and delegated work. In Codex, use [Codex model routing](../skills/codex-model-routing/SKILL.md) for Luna, Sol, Terra and Astra. For any other runtime, match the table to its available models.
 
 Mythos can never be triggered automatically, and a human must select it manually.
 
