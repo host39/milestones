@@ -103,14 +103,18 @@ impl State {
                     .then_some(held.info.id)
             })
             .collect();
-        self.ending.extend(deleted.iter().copied());
-        if !deleted.is_empty() {
+        if deleted.is_empty() {
+            if self.settle_placements(api, store).await? {
+                return Ok(true);
+            }
+        } else {
+            self.ending.extend(deleted.iter().copied());
             self.show_spaces(store);
-        }
-        if !self.push_apart(api, store, Upload::Action).await? {
-            self.ending.clear();
-            self.show_spaces(store);
-            return Ok(false);
+            if !self.push_apart(api, store, Upload::Action).await? {
+                self.ending.clear();
+                self.show_spaces(store);
+                return Ok(false);
+            }
         }
         if self.end_spaces(api, deleted).await? || self.missing_keys(api, store).await? {
             return Ok(true);
