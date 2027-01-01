@@ -9,10 +9,12 @@ use axum::response::Response;
 use milestones_contracts::sealed::{SavedGroupsDto, SavedRecordsDto, SpacePositionDto};
 use milestones_core::DomainError;
 use milestones_core::domains::sealed::{
-    SealedChange, SealedService, Space, SpaceChanges, SpaceScope, VAULT_MISSING,
+    BackupMerge, SealedChange, SealedService, Space, SpaceChanges, SpaceScope, VAULT_MISSING,
 };
 use milestones_database::DbPool;
-use milestones_database::repositories::{KeyWriteGuard, KeyWrites, PgSealedRepository};
+use milestones_database::repositories::{
+    KeyWriteGuard, KeyWrites, PgSealedRepository, SharingWrite,
+};
 use milestones_middleware::HttpError;
 use rsauth::{
     AuthError, AuthService, GroupId, JobVault, Principal, Refusal, RsAuth, SharingService,
@@ -79,9 +81,15 @@ impl Encryption {
         rows: &SpaceChanges,
         changes: &[SealedChange],
         batch: Option<rsauth::contracts::SharingChangesRequest>,
+        archive: Option<&BackupMerge>,
     ) -> Result<SavedRecordsDto, HttpError> {
         authorize_sharing_write(account, &asker, rows, batch.as_ref())?;
         rows.check(account, changes, batch.is_some())?;
+        self.service.check_backup_transfer(
+            account,
+            changes,
+            archive.and_then(|merge| merge.transfer.as_ref()),
+        )?;
         for (_, member, title) in &rows.invited {
             self.service
                 .check_invitation(account, member, title.as_ref())?;
@@ -165,11 +173,19 @@ impl Encryption {
         self.records.check_new_groups(&mut tx, &new_groups).await?;
         let spaces = self
             .records
-            .save_sharing_rows(&mut tx, account, rows, changes, &places, &affected)
+            .save_sharing_rows(
+                &mut tx,
+                account,
+                rows,
+                changes,
+                SharingWrite {
+                    places: &places,
+                    affected: &affected,
+                    archive,
+                },
+            )
             .await?;
-        tx.commit()
-            .await
-            .map_err(|error| DomainError::internal("api.sharing.commit.failed", error))?;
+        PgSealedRepository::commit_sharing_write(tx).await?;
         Ok(SavedRecordsDto {
             spaces: spaces
                 .into_iter()
@@ -235,28 +251,14 @@ impl Encryption {
         Ok(self.gate.lock(ids, false).await?)
     }
 
-    /// Every record is sealed with the current key of its space.
-    pub async fn admit(
+    pub async fn admit_account_records(
         &self,
         account: Uuid,
-        spaces: &[Space],
         changes: &[SealedChange],
     ) -> Result<(), HttpError> {
-        let keys = &self.keys;
-        for space in spaces {
-            let status = match space.scope {
-                SpaceScope::Account => keys.vault.status(account.into()).await?,
-                SpaceScope::Goal(_) | SpaceScope::Project { .. } => {
-                    let place = keys
-                        .sharing
-                        .membership(space.id.into(), account.into())
-                        .await?;
-                    // The owner's device has yet to give this account the key.
-                    let place = place.ok_or_else(|| refused(Refusal::OtherKey))?;
-                    Some(place.status())
-                }
-            };
-            for change in changes.iter().filter(|change| change.space == space.id) {
+        if changes.iter().any(|change| change.space == account) {
+            let status = self.keys.vault.status(account.into()).await?;
+            for change in changes.iter().filter(|change| change.space == account) {
                 admit(status.as_ref(), Some(&change.content.kid)).map_err(refused)?;
             }
         }

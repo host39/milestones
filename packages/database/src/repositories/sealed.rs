@@ -29,6 +29,8 @@ mod publish;
 mod quota;
 mod replacement;
 mod sharing;
+
+pub use sharing::SharingWrite;
 mod taskies;
 
 pub use cleanup::PgVaultCleanup;
@@ -220,6 +222,24 @@ const LOCK_BACKUP_IDENTITIES: &str = "SELECT id FROM record_reservations
 const RETIRE_FILES: &str =
     "DELETE FROM sealed_files f WHERE f.created_at < now() - interval '1 day'
     AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id = f.id)";
+
+async fn lock_backup_identities(
+    tx: &mut Transaction<'_, Postgres>,
+    account: Uuid,
+    transfer: &BackupTransfer,
+) -> DomainResult<()> {
+    let reserved: Vec<Uuid> = sqlx::query_scalar(LOCK_BACKUP_IDENTITIES)
+        .bind(account)
+        .bind(&transfer.sources)
+        .bind(&transfer.destinations)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(failed)?;
+    if reserved != transfer.sources {
+        return Err(backup_conflict());
+    }
+    Ok(())
+}
 
 fn failed(error: sqlx::Error) -> DomainError {
     if let Some(db) = error.as_database_error() {
@@ -918,18 +938,7 @@ impl SealedRepository for PgSealedRepository {
         }
         let selected = taskies::selected(account, &current)?;
         if let Some(transfer) = transfer {
-            // Hold the foreign reservations through commit. Any destination claimed by
-            // another transaction after this check is stopped by the unique reservation.
-            let reserved: Vec<Uuid> = sqlx::query_scalar(LOCK_BACKUP_IDENTITIES)
-                .bind(account)
-                .bind(&transfer.sources)
-                .bind(&transfer.destinations)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(failed)?;
-            if reserved != transfer.sources {
-                return Err(backup_conflict());
-            }
+            lock_backup_identities(&mut tx, account, transfer).await?;
         }
         let Some(positions) = write(&mut tx, &columns, Some(self.sealed_max_bytes)).await? else {
             return Ok(None);

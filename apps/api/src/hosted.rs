@@ -452,8 +452,14 @@ impl Transport {
         self.auth
             .vault()
             .open_for_job(owner.into(), "milestones.mcp.move", async |job| {
-                let save =
-                    sealed::sharing_save(&self.state, owner, SharingAsker::Job(job), input, limit);
+                let save = sealed::sharing_save(
+                    &self.state,
+                    owner,
+                    SharingAsker::Job(job),
+                    input,
+                    limit,
+                    None,
+                );
                 match &self.write {
                     Write::Owner(session) => {
                         with_write_session(owner, Session(Arc::clone(session)), save).await
