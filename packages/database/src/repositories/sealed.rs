@@ -29,6 +29,7 @@ mod quota;
 mod replacement;
 mod sharing;
 
+pub use replacement::ReplacementLayout;
 pub use sharing::SharingWrite;
 mod taskies;
 
@@ -687,17 +688,6 @@ impl PgSealedRepository {
 impl SealedRepository for PgSealedRepository {
     async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement> {
         replacement::position(&self.pool, account).await
-    }
-
-    async fn replace_backup(
-        &self,
-        account: Uuid,
-        replacement: &BackupReplacement,
-        changes: &[SealedChange],
-        audit: BackupAudit,
-    ) -> DomainResult<()> {
-        self.replace_snapshot(account, replacement, changes, audit)
-            .await
     }
 
     async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>> {

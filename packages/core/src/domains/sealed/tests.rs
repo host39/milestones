@@ -66,3 +66,63 @@ fn an_editor_changes_work_but_not_the_project_around_it() {
         assert!(!may(kind, 2, false));
     }
 }
+
+#[test]
+fn replacement_checks_the_new_layout_and_its_initial_positions() {
+    let account = Uuid::now_v7();
+    let expected = BackupReplacement {
+        owned_revision: 9,
+        spaces: vec![(account, Uuid::now_v7(), 12)],
+    };
+    let goal = Uuid::now_v7();
+    let project = Uuid::now_v7();
+    let history = Uuid::now_v7();
+    let child = (
+        SpaceScope::Project {
+            id: project,
+            goal: Some(goal),
+        },
+        history,
+    );
+    let parent = (SpaceScope::Goal(goal), Uuid::now_v7());
+    let check = |placements: &[(SpaceScope, Uuid)], changes: &[SealedChange]| {
+        SealedService::check_replacement(account, &expected, changes, placements)
+    };
+    for invalid in [
+        vec![child],
+        vec![child, parent, parent],
+        vec![(SpaceScope::Account, history)],
+        vec![(SpaceScope::Goal(account), history)],
+        vec![
+            child,
+            (
+                SpaceScope::Project {
+                    id: goal,
+                    goal: None,
+                },
+                history,
+            ),
+        ],
+    ] {
+        assert_eq!(check(&invalid, &[]).unwrap_err().code(), "VALIDATION_ERROR");
+    }
+    let placement = [child, parent];
+    let mut comment = change(RecordKind::Comment, 1, false);
+    comment.space = project;
+    comment.id = Uuid::now_v7();
+    comment.history = Some(history);
+    assert_eq!(
+        check(&placement, std::slice::from_ref(&comment))
+            .unwrap_err()
+            .code(),
+        SEALED_CONFLICT
+    );
+    comment.expected_seq = Some(0);
+    assert_eq!(
+        check(&[], std::slice::from_ref(&comment))
+            .unwrap_err()
+            .code(),
+        "VALIDATION_ERROR"
+    );
+    check(&placement, &[comment]).expect("a new project starts at zero");
+}

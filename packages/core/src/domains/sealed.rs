@@ -108,6 +108,8 @@ pub const CONFLICTS: [&str; 5] = [
 
 /// Most records on the ordinary changes route. Larger edits take the backup restore route.
 pub const MAX_CHANGES: usize = 1000;
+/// RSAuth's private group limit. A single plan can change at most 2,000 of them.
+pub const MAX_SPACES: usize = 20_000;
 
 /// The largest list of positions accepted by the records reader.
 pub const MAX_RECORD_READ_SPACES: usize = 1000;
@@ -466,14 +468,6 @@ pub trait SealedRepository: Send + Sync {
 
     async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement>;
 
-    async fn replace_backup(
-        &self,
-        account: Uuid,
-        replacement: &BackupReplacement,
-        changes: &[SealedChange],
-        audit: BackupAudit,
-    ) -> DomainResult<()>;
-
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>>;
 
     /// In request order by space, then by position, after each requested position.
@@ -587,31 +581,83 @@ impl SealedService {
         self.repository.backup_position(account).await
     }
 
-    pub async fn replace_backup(
-        &self,
+    /// Check the spaces that will exist after replacing the reviewed snapshot.
+    pub fn check_replacement(
         account: Uuid,
-        replacement: &BackupReplacement,
+        expected: &BackupReplacement,
         changes: &[SealedChange],
-        audit: BackupAudit,
+        placements: &[(SpaceScope, Uuid)],
     ) -> DomainResult<()> {
-        replacement.check(account)?;
-        let (_, history, _) = replacement
+        expected.check(account)?;
+        let &(_, history, seq) = expected
             .spaces
             .iter()
             .find(|space| space.0 == account)
             .ok_or_else(replacement_conflict)?;
+        let invalid = || {
+            DomainError::validation(
+                "Use distinct spaces and link projects only to goals in this backup.",
+            )
+            .with_field("spaces")
+        };
+        if placements.len() > MAX_SPACES {
+            return Err(
+                DomainError::validation(format!("Choose at most {MAX_SPACES} spaces."))
+                    .with_field("spaces"),
+            );
+        }
+        let private = Space {
+            id: account,
+            owner: account,
+            scope: SpaceScope::Account,
+            role: Role::Owner,
+            history,
+            previous_history: None,
+            restore_seq: 0,
+            seq,
+        };
+        let mut spaces = HashMap::from([(account, private)]);
+        for &(scope, history) in placements {
+            let id = scope.shared().ok_or_else(invalid)?.id();
+            let space = Space {
+                id,
+                scope,
+                history,
+                seq: 0,
+                ..private
+            };
+            if id.is_nil() || history.is_nil() || spaces.insert(id, space).is_some() {
+                return Err(invalid());
+            }
+        }
+        for (scope, _) in placements {
+            if let SpaceScope::Project {
+                goal: Some(goal), ..
+            } = scope
+                && !spaces
+                    .get(goal)
+                    .is_some_and(|space| matches!(space.scope, SpaceScope::Goal(_)))
+            {
+                return Err(invalid());
+            }
+        }
+        if changes.len() > MAX_BACKUP_ROWS {
+            return Err(DomainError::validation(format!(
+                "Send at most {MAX_BACKUP_ROWS} changes."
+            ))
+            .with_field("changes"));
+        }
         if changes
             .iter()
-            .any(|change| change.space != account || change.history != Some(*history))
+            .any(|change| !spaces.contains_key(&change.space))
         {
             return Err(DomainError::validation(
                 "Seal a new private snapshot under the current key.",
             )
             .with_field("changes"));
         }
-        self.repository
-            .replace_backup(account, replacement, changes, audit)
-            .await
+        Self::check_spaces(account, changes, spaces.into_values().collect())?;
+        Ok(())
     }
 
     pub async fn is_initialized(&self, account: Uuid) -> DomainResult<bool> {

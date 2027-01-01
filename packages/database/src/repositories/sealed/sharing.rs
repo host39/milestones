@@ -30,8 +30,10 @@ const INSERT_PLACEMENT: &str = "INSERT INTO sealed_spaces (id, owner_id, goal_id
 const MOVE_PLACEMENT: &str = "UPDATE sealed_spaces SET goal_id = $3
      WHERE id = $1 AND owner_id = $2 AND kind = $4 AND history = $5";
 
-const RESERVATIONS: &str = "SELECT id, owner_id, kind FROM record_reservations
-    WHERE id = ANY($1) ORDER BY id FOR SHARE";
+const RESERVATIONS: &str = "SELECT r.id FROM record_reservations r
+    JOIN unnest($2::uuid[], $3::text[]) AS target(id, kind)
+      ON r.id = target.id AND r.kind = target.kind
+    WHERE r.owner_id = $1 ORDER BY r.id FOR SHARE OF r";
 
 pub struct SharingWrite<'a> {
     pub places: &'a [Membership],
@@ -303,14 +305,37 @@ impl PgSealedRepository {
             {
                 return Err(conflict());
             }
-            // The batch decides whether the provider group should survive this space.
-            sqlx::query("DELETE FROM retired_groups WHERE id = $1")
-                .bind(id)
-                .execute(&mut **tx)
-                .await
-                .map_err(failed)?;
         }
         Ok(())
+    }
+
+    /// Claim new targets in ID order and verify existing claims under the same lock.
+    pub(super) async fn reserve_targets(
+        tx: &mut Transaction<'_, Postgres>,
+        account: Uuid,
+        ids: &[Uuid],
+        kinds: &[&str],
+    ) -> DomainResult<bool> {
+        sqlx::query(
+            "INSERT INTO record_reservations (id, owner_id, kind)
+             SELECT target.id, $1, target.kind
+             FROM unnest($2::uuid[], $3::text[]) AS target(id, kind)
+             ORDER BY target.id ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(account)
+        .bind(ids)
+        .bind(kinds)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+        let reserved = sqlx::query_scalar::<_, Uuid>(RESERVATIONS)
+            .bind(account)
+            .bind(ids)
+            .bind(kinds)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(failed)?;
+        Ok(reserved.len() == ids.len())
     }
 
     async fn place_sharing_spaces(
@@ -330,23 +355,9 @@ impl PgSealedRepository {
             .collect();
         let ids: Vec<_> = targets.iter().map(|target| target.id()).collect();
         let kinds: Vec<_> = targets.iter().map(|target| target.kind()).collect();
-        sqlx::query(
-            "INSERT INTO record_reservations (id, owner_id, kind)
-             SELECT target.id, $1, target.kind
-             FROM unnest($2::uuid[], $3::text[]) AS target(id, kind)
-             ORDER BY target.id ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(account)
-        .bind(&ids)
-        .bind(&kinds)
-        .execute(&mut **tx)
-        .await
-        .map_err(failed)?;
-        let reserved: Vec<(Uuid, Uuid, String)> = sqlx::query_as(RESERVATIONS)
-            .bind(&ids)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(failed)?;
+        if !Self::reserve_targets(tx, account, &ids, &kinds).await? {
+            return Err(conflict());
+        }
         for (scope, history) in &rows.placed {
             let target = scope.shared().ok_or_else(conflict)?;
             let id = target.id();
@@ -355,11 +366,6 @@ impl PgSealedRepository {
                 SpaceScope::Project { goal, .. } => *goal,
                 _ => None,
             };
-            if !reserved.iter().any(|(reserved_id, owner, claimed)| {
-                *reserved_id == id && *owner == account && claimed == kind
-            }) {
-                return Err(conflict());
-            }
             let statement = if let Some(space) = current.iter().find(|space| space.id == id) {
                 if space.history != *history
                     || !matches!(space.scope, SpaceScope::Project { .. })

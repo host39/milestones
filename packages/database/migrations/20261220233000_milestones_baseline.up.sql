@@ -163,7 +163,10 @@ CREATE TABLE retired_groups (id uuid PRIMARY KEY);
 
 CREATE FUNCTION retire_group() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  INSERT INTO retired_groups (id) VALUES (OLD.id) ON CONFLICT DO NOTHING;
+  -- A live account changes its groups in the same transaction that ends its spaces.
+  INSERT INTO retired_groups (id)
+    SELECT OLD.id WHERE NOT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = OLD.owner_id)
+    ON CONFLICT DO NOTHING;
   RETURN OLD;
 END;
 $$;

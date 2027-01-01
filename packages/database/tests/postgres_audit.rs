@@ -3,6 +3,8 @@ mod common;
 mod fixture;
 #[path = "common/sealer.rs"]
 mod fixture_keys;
+#[path = "common/replacement.rs"]
+mod replacement;
 
 use milestones_core::PaginationOptions;
 use milestones_core::domains::sealed::{BackupAudit, SealedRepository};
@@ -12,6 +14,7 @@ use sqlx::PgPool;
 use crate::common::{TestResult, owners};
 use crate::fixture::vaults;
 use crate::fixture_keys::sealer;
+use crate::replacement::replace_private;
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
@@ -26,10 +29,9 @@ async fn audit_reports_one_success_for_a_consumed_restore_preview(pool: PgPool) 
         peer: Some(peer.parse()?),
     };
     let preview = records.backup_position(owner).await?;
-    records.replace_backup(owner, &preview, &[], action).await?;
+    replace_private(&records, owner, &preview, &[], action).await?;
     assert!(
-        records
-            .replace_backup(owner, &preview, &[], action)
+        replace_private(&records, owner, &preview, &[], action)
             .await
             .is_err()
     );
