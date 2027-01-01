@@ -138,8 +138,8 @@ CREATE TABLE sealed_accounts (
 CREATE INDEX sealed_accounts_upkeep_idx ON sealed_accounts (next_upkeep_at, owner_id);
 
 
--- What one key opens. The space of the account itself has the ID of the account, the others have
--- the ID of the RSAuth group that keeps their key.
+-- The private space has the account ID. A shared goal or project, its space and its
+-- RSAuth group all have the same ID.
 -- A restore starts a new history at the position of the backup, because its sequence can overtake a
 -- device that was disconnected.
 CREATE TABLE sealed_spaces (
@@ -147,14 +147,11 @@ CREATE TABLE sealed_spaces (
   restore_seq      bigint NOT NULL DEFAULT 0 CHECK (restore_seq >= 0 AND restore_seq <= seq),
   id               uuid   PRIMARY KEY,
   owner_id         uuid   NOT NULL REFERENCES sealed_accounts (owner_id) ON DELETE CASCADE,
-  record_id        uuid,
   goal_id          uuid,
   history          uuid   NOT NULL DEFAULT gen_random_uuid(),
   previous_history uuid,
   kind             text   NOT NULL CHECK (kind IN ('account', 'goal', 'project')),
-  CONSTRAINT sealed_spaces_owner_record_key UNIQUE (owner_id, record_id),
   CHECK ((kind = 'account') = (id = owner_id)),
-  CHECK ((kind = 'account') = (record_id IS NULL)),
   CHECK (goal_id IS NULL OR kind = 'project')
 );
 
@@ -202,7 +199,8 @@ CREATE VIEW sealed_access AS
 SELECT id AS space_id, owner_id, owner_id AS account_id, 'owner'::text AS role FROM sealed_spaces
 UNION ALL
 SELECT s.id, s.owner_id, m.account_id, m.role FROM sealed_spaces s
-  JOIN sealed_spaces t ON t.id = s.id OR (t.owner_id = s.owner_id AND t.record_id = s.goal_id)
+  JOIN sealed_spaces t ON t.id = s.id
+    OR (t.owner_id = s.owner_id AND t.id = s.goal_id AND t.kind = 'goal')
   JOIN sealed_members m ON m.space_id = t.id
   WHERE m.accepted_at IS NOT NULL;
 

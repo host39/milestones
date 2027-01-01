@@ -8,7 +8,7 @@ use milestones_core::domains::sealed::{
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::domains::taskies::TaskiesFeed;
-use milestones_core::{DomainError, DomainResult, NewMember, Role};
+use milestones_core::{DomainError, DomainResult, Role};
 use rsauth::{AuthError, GroupId, Refusal, RsAuth, Sealer, admit};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::repositories::attachments::{exceeded, lock_file, release};
 use crate::repositories::audit;
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::sealed::invitations::{invitation_place, reserve_invitation};
+use crate::repositories::sealed::invitations::invitation_place;
 
 mod access;
 pub use access::{KeyWriteGuard, KeyWrites};
@@ -25,7 +25,6 @@ mod invitations;
 #[cfg(test)]
 #[path = "../../tests/sealed/pages.rs"]
 mod pages;
-mod publish;
 mod quota;
 mod replacement;
 mod sharing;
@@ -41,7 +40,7 @@ pub(super) const IS_ENCRYPTED: &str =
     "SELECT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)";
 
 // Someone in both a project and its goal has the higher of the two roles.
-const SPACES: &str = "SELECT DISTINCT ON (s.id) s.seq, s.id, s.owner_id, s.record_id, s.goal_id,
+const SPACES: &str = "SELECT DISTINCT ON (s.id) s.seq, s.id, s.owner_id, s.goal_id,
        s.kind, a.role, s.history, s.previous_history, s.restore_seq
      FROM sealed_access a JOIN sealed_spaces s ON s.id = a.space_id
      WHERE a.account_id = $1
@@ -52,7 +51,7 @@ const MEMBERS: &str = "SELECT s.id, m.account_id, m.role,
        CASE WHEN m.accepted_at IS NULL THEN m.invited_as END AS invited_as,
        m.space_id <> s.id AS inherited
      FROM sealed_spaces s
-     LEFT JOIN sealed_spaces g ON g.owner_id = s.owner_id AND g.record_id = s.goal_id
+     LEFT JOIN sealed_spaces g ON g.owner_id = s.owner_id AND g.id = s.goal_id AND g.kind = 'goal'
      JOIN sealed_members m ON m.space_id = s.id
        OR (m.space_id = g.id AND m.accepted_at IS NOT NULL)
      WHERE s.id = ANY($1) ORDER BY inherited, m.created_at, m.account_id";
@@ -63,7 +62,7 @@ const VISIBLE_NAMES: &str = "SELECT DISTINCT candidate.id FROM unnest($2::uuid[]
        WHERE mine.account_id = $1 AND other.account_id = candidate.id
      )";
 
-const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_id, s.kind, m.role,
+const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.goal_id, s.kind, m.role,
        m.title_kid, m.sealed_title, s.history, s.previous_history, s.restore_seq
      FROM sealed_members m JOIN sealed_spaces s ON s.id = m.space_id
      WHERE m.account_id = $1 AND m.accepted_at IS NULL ORDER BY m.created_at, s.id LIMIT $2";
@@ -91,7 +90,7 @@ const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER
 
 const PARENT_SPACES: &str =
     "SELECT child.id, goal.id FROM sealed_spaces child JOIN sealed_spaces goal
-       ON goal.owner_id = child.owner_id AND goal.record_id = child.goal_id AND goal.kind = 'goal'
+       ON goal.owner_id = child.owner_id AND goal.id = child.goal_id AND goal.kind = 'goal'
      WHERE child.id = ANY($1) ORDER BY child.id";
 
 fn refused(refusal: Refusal) -> DomainError {
@@ -171,17 +170,6 @@ const SHARING_HISTORIES: &str = "SELECT s.id, s.history FROM sealed_spaces s
            SELECT FROM sealed_members m WHERE m.space_id = s.id AND m.account_id = $1
        )))
     ORDER BY s.id FOR UPDATE OF s";
-
-const SAVE_SPACE: &str = "INSERT INTO sealed_spaces (id, owner_id, record_id, goal_id, kind)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT DO NOTHING RETURNING history";
-
-const MOVE_SPACE: &str = "UPDATE sealed_spaces SET goal_id = $4
-     WHERE id = $1 AND owner_id = $2 AND record_id = $3 AND kind = $5 RETURNING history";
-
-const DELETE_SPACE: &str = "DELETE FROM sealed_spaces s WHERE s.id = $1 AND s.owner_id = $2
-     AND s.kind <> 'account' AND NOT EXISTS (
-       SELECT FROM sealed_records r WHERE r.space_id = s.id AND NOT r.removed)";
 
 const INVITE: &str =
     "INSERT INTO sealed_members (space_id, account_id, role, invited_as, title_kid, sealed_title)
@@ -275,7 +263,6 @@ struct SpaceRow {
     previous_history: Option<Uuid>,
     id: Uuid,
     owner_id: Uuid,
-    record_id: Option<Uuid>,
     goal_id: Option<Uuid>,
     kind: String,
     role: String,
@@ -293,11 +280,11 @@ impl TryFrom<SpaceRow> for Space {
     type Error = DomainError;
 
     fn try_from(row: SpaceRow) -> DomainResult<Self> {
-        let scope = match (row.kind.as_str(), row.record_id) {
-            ("account", None) => SpaceScope::Account,
-            ("goal", Some(id)) => SpaceScope::Goal(id),
-            ("project", Some(id)) => SpaceScope::Project {
-                id,
+        let scope = match row.kind.as_str() {
+            "account" => SpaceScope::Account,
+            "goal" => SpaceScope::Goal(row.id),
+            "project" => SpaceScope::Project {
+                id: row.id,
                 goal: row.goal_id,
             },
             _ => return Err(invalid(row.kind)),
@@ -312,14 +299,6 @@ impl TryFrom<SpaceRow> for Space {
             role: row.role.parse::<Role>().map_err(invalid)?,
             seq: row.seq,
         })
-    }
-}
-
-fn columns(scope: SpaceScope) -> (Option<Uuid>, Option<Uuid>, &'static str) {
-    match scope {
-        SpaceScope::Account => (None, None, "account"),
-        SpaceScope::Goal(id) => (Some(id), None, "goal"),
-        SpaceScope::Project { id, goal } => (Some(id), goal, "project"),
     }
 }
 
@@ -669,33 +648,6 @@ impl PgSealedRepository {
         Ok(())
     }
 
-    /// Runs one statement on a space and moves its owner's cursor when it changed something.
-    async fn change_member(
-        &self,
-        caller: ObservedAccount,
-        space: &Space,
-        statement: &'static str,
-        account: Uuid,
-        values: &[&str],
-    ) -> DomainResult<bool> {
-        let mut tx = self.begin_observed(caller, space.id).await?;
-        let mut query = sqlx::query(statement).bind(space.id).bind(account);
-        for value in values {
-            query = query.bind(*value);
-        }
-        let changed = query
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?
-            .rows_affected();
-        if changed == 0 {
-            return Ok(false);
-        }
-        notify(&mut tx, space.owner).await?;
-        tx.commit().await.map_err(failed)?;
-        Ok(true)
-    }
-
     async fn answer(
         &self,
         statement: &'static str,
@@ -957,71 +909,18 @@ impl SealedRepository for PgSealedRepository {
         Ok(Some(positions))
     }
 
-    async fn save_space(
-        &self,
-        owner: ObservedAccount,
-        id: Uuid,
-        scope: SpaceScope,
-    ) -> DomainResult<Option<Uuid>> {
-        let (record, goal, kind) = columns(scope);
-        let mut tx = self.begin_observed(owner, id).await?;
-        for statement in [SAVE_SPACE, MOVE_SPACE] {
-            if let Some(history) = sqlx::query_scalar(statement)
-                .bind(id)
-                .bind(owner.id)
-                .bind(record)
-                .bind(goal)
-                .bind(kind)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(failed)?
-            {
-                notify(&mut tx, owner.id).await?;
-                tx.commit().await.map_err(failed)?;
-                return Ok(Some(history));
-            }
-        }
-        Ok(None)
-    }
-
-    async fn delete_space(&self, owner: ObservedAccount, id: Uuid) -> DomainResult<bool> {
-        let mut tx = self.begin_observed(owner, id).await?;
-        let deleted = sqlx::query(DELETE_SPACE)
-            .bind(id)
-            .bind(owner.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?
-            .rows_affected();
-        if deleted == 0 {
-            return Ok(false);
-        }
-        notify(&mut tx, owner.id).await?;
-        tx.commit().await.map_err(failed)?;
-        Ok(true)
-    }
-
-    async fn invite(
+    async fn set_role(
         &self,
         owner: ObservedAccount,
         space: &Space,
-        member: &NewMember,
-        title: Option<&Sealed>,
+        account: Uuid,
+        role: Role,
     ) -> DomainResult<bool> {
         let mut tx = self.begin_observed(owner, space.id).await?;
-        reserve_invitation(&mut tx, member.account).await?;
-        let handle = self.sealer.seal(
-            &invitation_place(space.id, member.account),
-            member.invited_as.as_bytes(),
-        );
-        let changed = sqlx::query(INVITE)
+        let changed = sqlx::query(SET_ROLE)
             .bind(space.id)
-            .bind(member.account)
-            .bind(member.role.as_str())
-            .bind(handle)
-            .bind(title.map(|title| &title.kid))
-            .bind(title.map(|title| &title.data))
-            .bind(space.owner)
+            .bind(account)
+            .bind(role.as_str())
             .execute(&mut *tx)
             .await
             .map_err(failed)?
@@ -1032,27 +931,6 @@ impl SealedRepository for PgSealedRepository {
         notify(&mut tx, space.owner).await?;
         tx.commit().await.map_err(failed)?;
         Ok(true)
-    }
-
-    async fn set_role(
-        &self,
-        owner: ObservedAccount,
-        space: &Space,
-        account: Uuid,
-        role: Role,
-    ) -> DomainResult<bool> {
-        self.change_member(owner, space, SET_ROLE, account, &[role.as_str()])
-            .await
-    }
-
-    async fn remove_member(
-        &self,
-        caller: ObservedAccount,
-        space: &Space,
-        account: Uuid,
-    ) -> DomainResult<bool> {
-        self.change_member(caller, space, REMOVE, account, &[])
-            .await
     }
 
     async fn accept(&self, account: ObservedAccount, space: Uuid) -> DomainResult<bool> {
