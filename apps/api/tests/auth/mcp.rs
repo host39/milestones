@@ -1,5 +1,7 @@
 #[path = "mcp/authorization.rs"]
 mod authorization;
+#[path = "mcp/moves.rs"]
+mod moves;
 #[path = "mcp/undo.rs"]
 mod undo;
 
