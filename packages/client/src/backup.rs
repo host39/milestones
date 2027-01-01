@@ -545,6 +545,7 @@ impl<S: Server> Engine<S> {
     async fn replacement_position(&self, state: &State) -> Result<BackupReplacementDto, Fault> {
         let remote: BackupReplacementDto =
             self.api().get(format!("{SEALED}/backup-position")).await?;
+        state.check_replacement_groups(&remote)?;
         let mut own: Vec<_> = state
             .spaces
             .values()
