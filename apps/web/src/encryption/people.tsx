@@ -171,18 +171,12 @@ function describe({ account, code, count, name, target, title }: Problem) {
       return `${count === 1 ? "1 record" : `${count} records`} in ${place} can’t be opened with your key`;
     case "CLOSED":
       return `The key of ${place} from ${name} can’t be trusted, so it stays closed`;
-    case "SHARE_UNAVAILABLE":
-      return `Couldn’t load ${place} from ${name} (${target?.id}). Refresh to try again`;
-    case "CONTACT_UNAVAILABLE":
-      return `Couldn’t check the key for ${name}. Sharing updates for ${named} are paused. Refresh to try again`;
     case "KEY_MISSING":
       return `Waiting for ${name}’s sharing key before they can open ${place}. Ask them to sign in and open Milestones`;
     case "KEY_NEW":
       return `Sharing with ${name} waits until you check their key`;
     case "KEY_CHANGED":
       return `The key of ${name} changed. Check it to go on sharing with them`;
-    case "MEMBER_LEFT":
-      return `${name} gave up the key of ${place}. They get it again after they open Milestones, or you can remove them there`;
     case "MEMBER_NEW":
       return `Check whether ${name} should have direct access to ${named}. If they shouldn’t, remove them there`;
     case "TASKS_ORPHANED":
