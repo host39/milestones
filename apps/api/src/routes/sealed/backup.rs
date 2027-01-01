@@ -17,8 +17,7 @@ use milestones_contracts::sealed::{
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse};
 use milestones_core::domains::sealed::{
-    BackupAudit, BackupReplacement, BackupTransfer, MAX_SEALED_BODY, SpacePosition,
-    replacement_conflict,
+    BackupAudit, BackupReplacement, BackupTransfer, MAX_SEALED_BODY, SpacePosition, history_changed,
 };
 use milestones_core::{DomainError, DomainResult, MAX_BACKUP_ROWS};
 use milestones_middleware::{Caller, HttpError, JsonBody, deadline};
@@ -32,8 +31,8 @@ use uuid::Uuid;
 use crate::admission::Work;
 use crate::config::AppState;
 use crate::routes::attachments::body;
-use crate::routes::sealed::{change, details, saved_records, sharing_save};
-use crate::sealed::SharingAsker;
+use crate::routes::sealed::{change, details, saved_records, sharing_request, sharing_save};
+use crate::sealed::{ReplaceSnapshot, SharingAsker};
 use rsauth::AuthUser;
 
 const MAX_BODY: usize = MAX_SEALED_BODY;
@@ -230,10 +229,10 @@ async fn restore(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| peer.ip());
     let user = request.extensions().get::<AuthUser>().cloned();
-    let (input, _permit, _held) = receive::<SaveSealedRequest>(request, &state, caller).await?;
+    let (mut input, _permit, _held) = receive::<SaveSealedRequest>(request, &state, caller).await?;
     match (input.archive, &input.transfer, &input.replacement) {
         (None, None, None) | (Some(ArchiveOperationDto::Merge), _, None) => {}
-        (Some(ArchiveOperationDto::Replace), None, Some(_)) if input.sharing.is_none() => {}
+        (Some(ArchiveOperationDto::Replace), None, Some(_)) => {}
         _ => {
             return Err(
                 DomainError::validation("Choose one backup restore operation.")
@@ -243,7 +242,11 @@ async fn restore(
         }
     }
     let audit = input.archive.map(|_| BackupAudit { peer });
-    let result = if input.sharing.is_some() {
+    let result = if let (Some(position), Some(audit)) = (input.replacement.take(), audit) {
+        replace(&state, caller, user.as_ref(), input, position, audit)
+            .await
+            .map(|saved| details(saved).into_response())
+    } else if input.sharing.is_some() {
         let user = user.as_ref().ok_or_else(crate::hosted::write_required)?;
         sharing_save(
             &state,
@@ -291,30 +294,65 @@ async fn apply(
     encryption
         .admit_account_records(caller.user_id, &changes)
         .await?;
-    let positions = if let (Some(position), Some(audit)) = (input.replacement, audit) {
-        let current = encryption.require_vault(caller.user_id).await?;
-        if current.kid.to_string() != position.key_id {
-            return Err(replacement_conflict().into());
-        }
-        let replacement = BackupReplacement {
-            owned_revision: position.owned_revision,
-            spaces: position
-                .spaces
-                .into_iter()
-                .map(|space| (space.id, space.history, space.seq))
-                .collect(),
-        };
-        encryption
-            .service
-            .replace_backup(caller.user_id, &replacement, &changes, audit)
-            .await?;
-        Vec::new()
-    } else {
-        encryption
-            .service
-            .push_transfer(caller.user_id, &spaces, &changes, transfer.as_ref(), audit)
-            .await?
-    };
+    let positions = encryption
+        .service
+        .push_transfer(caller.user_id, &spaces, &changes, transfer.as_ref(), audit)
+        .await?;
     tracing::info!(user_id = %caller.user_id, changes = changes.len(), "api.sealed.restored");
     Ok(positions)
+}
+
+async fn replace(
+    state: &AppState,
+    caller: Caller,
+    user: Option<&AuthUser>,
+    input: SaveSealedRequest,
+    position: BackupReplacementDto,
+    audit: BackupAudit,
+) -> Result<SavedRecordsDto, HttpError> {
+    let expected = BackupReplacement {
+        owned_revision: position.owned_revision,
+        spaces: position
+            .spaces
+            .into_iter()
+            .map(|space| (space.id, space.history, space.seq))
+            .collect(),
+    };
+    let changes = input
+        .changes
+        .into_iter()
+        .map(change)
+        .collect::<DomainResult<Vec<_>>>()?;
+    let (placements, groups) =
+        match input.sharing.map(sharing_request).transpose()? {
+            Some((rows, groups)) => {
+                if !rows.ended.is_empty() || !rows.invited.is_empty() || !rows.removed.is_empty() {
+                    return Err(DomainError::validation(
+                        "A replacement can only place private goals and projects.",
+                    )
+                    .with_field("sharing")
+                    .into());
+                }
+                if !expected.spaces.iter().any(|(id, history, _)| {
+                    *id == caller.user_id && *history == rows.account_history
+                }) {
+                    return Err(history_changed().into());
+                }
+                (rows.placed, groups)
+            }
+            None => (Vec::new(), None),
+        };
+    state
+        .encryption
+        .replace_snapshot(ReplaceSnapshot {
+            account: caller.user_id,
+            principal: user.map(AuthUser::principal),
+            expected: &expected,
+            key_id: &position.key_id,
+            changes: &changes,
+            placements: &placements,
+            groups,
+            audit,
+        })
+        .await
 }

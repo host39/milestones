@@ -5,6 +5,8 @@
 mod history;
 #[path = "sealed/quota.rs"]
 mod quota;
+#[path = "sealed/replacement.rs"]
+mod replacement;
 #[path = "sealed/subtree.rs"]
 mod subtree;
 #[path = "sealed/sharing.rs"]
