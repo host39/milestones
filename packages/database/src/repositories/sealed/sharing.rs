@@ -243,19 +243,7 @@ impl PgSealedRepository {
             .fetch_all(&mut **tx)
             .await
             .map_err(failed)?;
-        // A goal can be placed in the same batch as its projects. Require its
-        // same-owner link even when the caller has a direct seat in the project.
-        for (scope, _) in &rows.placed {
-            if let SpaceScope::Project {
-                id,
-                goal: Some(goal),
-            } = scope
-                && (!parents.contains(&(*id, *goal))
-                    || rows.ended.iter().any(|(ended, _, _)| ended == goal))
-            {
-                return Err(conflict());
-            }
-        }
+        check_placed_parents(rows, &parents)?;
         for space in checked
             .iter()
             .filter(|space| space.scope != SpaceScope::Account)
@@ -528,6 +516,23 @@ async fn sharing_spaces(
         .into_iter()
         .map(Space::try_from)
         .collect()
+}
+
+fn check_placed_parents(rows: &SpaceChanges, parents: &[(Uuid, Uuid)]) -> DomainResult<()> {
+    // A goal can be placed in the same batch as its projects. Require its
+    // same-owner link even when the caller has a direct seat in the project.
+    for (scope, _) in &rows.placed {
+        if let SpaceScope::Project {
+            id,
+            goal: Some(goal),
+        } = scope
+            && (!parents.contains(&(*id, *goal))
+                || rows.ended.iter().any(|(ended, _, _)| ended == goal))
+        {
+            return Err(conflict());
+        }
+    }
+    Ok(())
 }
 
 fn owned_space(current: &[Space], owner: Uuid, id: Uuid) -> DomainResult<&Space> {
