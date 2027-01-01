@@ -124,7 +124,7 @@ async fn thousands_of_broken_records_do_not_keep_the_app_from_opening(pool: DbPo
             .collect();
         for part in changes.chunks(500) {
             let reply = editor.device.save(json!(part)).await;
-            if reply.status == StatusCode::NO_CONTENT {
+            if reply.status == StatusCode::OK {
                 sent += part.len();
             }
         }
@@ -146,7 +146,7 @@ impl Forger<'_> {
             file = json!(self.device.upload(&path, &sealed).await);
         }
         let (status, body) = self.write(kind, id, content, false, file).await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 }
 

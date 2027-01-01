@@ -215,7 +215,7 @@ async fn an_editor_rechecks_project_placement_after_the_write_lock(pool: DbPool)
     let (status, _) = editor
         .write("progress", &id, &progress, false, Value::Null)
         .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(editor.record("progress", &id).await.0, version + 1);
 }
 
@@ -280,7 +280,7 @@ async fn an_editor_changes_the_work_and_not_what_the_project_is(pool: DbPool) {
         let (status, body) = editor
             .write("progress", &id, content, false, Value::Null)
             .await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{index} {body}");
+        assert_eq!(status, StatusCode::OK, "{index} {body}");
         let fresh = line(&router, &user, false);
         let fresh = Engine::open(fresh, me(&user), keys.clone(), None).await;
         for (which, device) in [&owner, &fresh.expect("another device")].iter().enumerate() {

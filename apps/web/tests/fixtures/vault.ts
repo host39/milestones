@@ -218,9 +218,20 @@ export async function encryption(page: Page, server = new VaultServer(), profile
       case "backup-collisions":
         return route.fulfill({ json: { data: [] } });
       case "changes":
-      case "restore":
-        for (const row of request.postDataJSON().changes) server.save(row);
-        return route.fulfill({ status: 204 });
+      case "restore": {
+        const { archive, changes } = request.postDataJSON();
+        for (const row of changes) server.save(row);
+        return route.fulfill({
+          json: {
+            data: {
+              spaces:
+                archive === "replace" || !changes.length
+                  ? []
+                  : [{ id, history: space.history, seq: server.seq }],
+            },
+          },
+        });
+      }
     }
     return route.abort();
   });

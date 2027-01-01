@@ -12,6 +12,7 @@ struct Phone {
     line: Line,
     folder: Folder,
     downloads: Rc<Cell<usize>>,
+    lose_write: Rc<Cell<bool>>,
 }
 
 #[async_trait(?Send)]
@@ -20,7 +21,14 @@ impl Server for Phone {
         if call.path == "/api/v1/sealed/records" {
             self.downloads.set(self.downloads.get() + 1);
         }
-        self.line.send(call).await
+        let lose = call.path == "/api/v1/sealed/changes" && self.lose_write.replace(false);
+        let reply = self.line.send(call).await;
+        if lose {
+            assert!(reply.expect("committed write").is_success());
+            None
+        } else {
+            reply
+        }
     }
 
     async fn kept(&self, space: uuid::Uuid) -> Vec<SealedRecordDto> {
@@ -82,6 +90,7 @@ async fn an_app_unlocks_an_account_and_stays_unlocked(pool: DbPool) {
             line: line.clone(),
             folder: folder.clone(),
             downloads: Rc::clone(&downloads),
+            lose_write: Rc::new(Cell::new(false)),
         })
     };
     let vault = json!(browser.vault().await.expect("vault"));
@@ -197,6 +206,7 @@ async fn forty_projects_take_one_request(pool: DbPool) {
             line: line.clone(),
             folder: folder.clone(),
             downloads: Rc::clone(&downloads),
+            lose_write: Rc::new(Cell::new(false)),
         })
     };
     let vault = guest.vault().await.expect("guest vault");
@@ -221,4 +231,118 @@ async fn forty_projects_take_one_request(pool: DbPool) {
     assert_eq!(downloads.get(), 0);
     let shared = planning(&mut phone, "GET", "/api/v1/shared", Value::Null).await;
     assert_eq!(shared["data"]["projects"].as_array().unwrap().len(), 40);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn own_records_are_not_read_again(pool: DbPool) {
+    edit_with_receipt(pool, ReceiptCase::Contiguous).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_change_in_between_is_read(pool: DbPool) {
+    edit_with_receipt(pool, ReceiptCase::InterveningWrite).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_lost_answer_is_read_again(pool: DbPool) {
+    edit_with_receipt(pool, ReceiptCase::LostAnswer).await;
+}
+
+#[derive(PartialEq)]
+enum ReceiptCase {
+    Contiguous,
+    InterveningWrite,
+    LostAnswer,
+}
+
+async fn edit_with_receipt(pool: DbPool, case: ReceiptCase) {
+    let (router, session, _) = raw_sessions_with_storage(pool, None).await;
+    let wire = line(&router, &session, false);
+    let (first, keys) = start(&wire, &session).await;
+    let vault = first.vault().await.expect("vault");
+    let account = me(&session);
+    let temp = tempfile::tempdir().expect("phone folder");
+    let folder = Folder::new(temp.path().join("records"), temp.path().to_owned());
+    let downloads = Rc::new(Cell::new(0));
+    let lose_write = Rc::new(Cell::new(false));
+    let make_phone = || {
+        let (line, folder, downloads, lose_write) = (
+            wire.clone(),
+            folder.clone(),
+            Rc::clone(&downloads),
+            Rc::clone(&lose_write),
+        );
+        Bridge::new(move |_| Phone {
+            line: line.clone(),
+            folder: folder.clone(),
+            downloads: Rc::clone(&downloads),
+            lose_write: Rc::clone(&lose_write),
+        })
+    };
+    let mut phone = make_phone();
+    let open = |seen| {
+        json!({
+            "account": { "id": account.id, "name": account.name, "username": account.username },
+            "vault": vault,
+            "secret": { "kind": "kept", "keys": keys.export() },
+            "seen": seen,
+        })
+    };
+    tell(&mut phone, "open", open(Value::Null)).await.unwrap();
+    downloads.set(0);
+    if case == ReceiptCase::InterveningWrite {
+        create(&first, PROJECTS, json!({"title":"Elsewhere"})).await;
+    }
+    if case == ReceiptCase::LostAnswer {
+        lose_write.set(true);
+        let reply = tell(
+            &mut phone,
+            "request",
+            json!({
+                "method":"POST", "path":PROJECTS, "headers":[],
+                "body": json!({"title":"Locally"}).to_string(),
+            }),
+        )
+        .await
+        .expect("an answer");
+        assert!(reply["status"].as_u64().unwrap() >= 400);
+    } else {
+        planning(&mut phone, "POST", PROJECTS, json!({"title":"Locally"})).await;
+    }
+    let seen = tell(&mut phone, "sync", Value::Null).await.unwrap();
+    assert_eq!(
+        downloads.get(),
+        usize::from(case != ReceiptCase::Contiguous)
+    );
+
+    tell(&mut phone, "close", Value::Null).await.unwrap();
+    downloads.set(0);
+    let mut restarted = make_phone();
+    tell(&mut restarted, "open", open(seen)).await.unwrap();
+    assert_eq!(downloads.get(), 0);
+    let result = planning(&mut restarted, "GET", PROJECTS, Value::Null).await;
+    let mut actual: Vec<_> = result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["title"].as_str().unwrap())
+        .collect();
+    actual.sort_unstable();
+    let fresh = Engine::open(line(&router, &session, false), account, keys, None)
+        .await
+        .expect("fresh device");
+    let mut expected = titles(&fresh, PROJECTS).await;
+    expected.sort();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        actual,
+        if case == ReceiptCase::InterveningWrite {
+            vec!["Elsewhere", "Locally"]
+        } else {
+            vec!["Locally"]
+        }
+    );
 }

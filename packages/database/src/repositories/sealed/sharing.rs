@@ -249,7 +249,9 @@ impl PgSealedRepository {
         self.change_sharing_members(tx, account, rows, &current, &places, &parents)
             .await?;
         if !changes.is_empty()
-            && !write(tx, &changes.iter().collect(), Some(self.sealed_max_bytes)).await?
+            && write(tx, &changes.iter().collect(), Some(self.sealed_max_bytes))
+                .await?
+                .is_none()
         {
             return Err(conflict());
         }

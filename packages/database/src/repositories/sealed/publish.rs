@@ -131,7 +131,10 @@ impl PgSealedRepository {
         .execute(&mut **tx)
         .await
         .map_err(failed)?;
-        if !write(tx, &changes.iter().collect(), Some(self.sealed_max_bytes)).await? {
+        if write(tx, &changes.iter().collect(), Some(self.sealed_max_bytes))
+            .await?
+            .is_none()
+        {
             return Err(changed());
         }
         Ok(())

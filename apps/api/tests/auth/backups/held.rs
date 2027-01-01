@@ -391,7 +391,7 @@ async fn large_sealed_bodies_need_a_session_when_they_end(pool: DbPool) -> Resul
         json!(changes)
     };
     let saved = owner.save(change(Uuid::now_v7()).await).await;
-    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;

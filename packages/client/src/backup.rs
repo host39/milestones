@@ -9,7 +9,7 @@ use milestones_backup::protected::{SecretString, decrypt, encryptor, password as
 use milestones_backup::{Files, Preview, PreviewError, Writer, merge};
 use milestones_contracts::BackupPreviewDto;
 use milestones_contracts::sealed::{
-    BackupCollisionRequest, BackupPositionDto, BackupReplacementDto, BackupTransferDto,
+    BackupCollisionRequest, BackupReplacementDto, BackupTransferDto, SpacePositionDto,
 };
 use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{DomainError, MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_ROWS, MergePlan};
@@ -549,7 +549,7 @@ impl<S: Server> Engine<S> {
             .spaces
             .values()
             .filter(|space| space.info.owner.id == state.account)
-            .map(|space| BackupPositionDto {
+            .map(|space| SpacePositionDto {
                 id: space.info.id,
                 history: space.info.history,
                 seq: space.info.seq,

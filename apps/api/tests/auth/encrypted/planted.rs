@@ -163,7 +163,7 @@ async fn copies_never_take_the_place_of_what_is_mine(pool: DbPool) {
             for copy in &copies {
                 let status = plant(&client, &keys, target, copy).await;
                 if copy["kind"] == "comment" {
-                    assert_eq!(status, StatusCode::NO_CONTENT);
+                    assert_eq!(status, StatusCode::OK);
                 } else {
                     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{copy}");
                     force(&pool, &keys, target, copy).await;

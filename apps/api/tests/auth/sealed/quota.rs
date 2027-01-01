@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::resources::{failure, raw_sessions_with_config};
-use crate::sealed::{Device, SEALED, done, page_records, record_page, seal, send_file};
+use crate::sealed::{Device, SEALED, page_records, record_page, saved_change, seal, send_file};
 use crate::{config, request};
 
 #[sqlx::test(migrations = false)]
@@ -49,7 +49,7 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
         1,
         &json!({"title":"seed"}),
     );
-    done(&device.save(json!([{"spaceId":space,"kind":"goal","id":id,"version":1,"content":content,"fileId":null}])).await);
+    saved_change(&device.save(json!([{"spaceId":space,"kind":"goal","id":id,"version":1,"content":content,"fileId":null}])).await);
 
     // Seed above the configured quota to model an operator lowering it.
     let account = Uuid::parse_str(space).unwrap();
@@ -139,11 +139,11 @@ async fn three_readers_page_large_existing_records_and_the_owner_can_reduce_usag
         2,
         &json!({"title":"short"}),
     );
-    done(&device.save(change(&id, 2, shorter)).await);
+    saved_change(&device.save(change(&id, 2, shorter)).await);
     let marker = seal(&device.keys, space, "goal", &id, 3, &Value::Null);
     let mut removal = change(&id, 3, marker);
     removal[0]["removed"] = json!(true);
-    done(&device.save(removal).await);
+    saved_change(&device.save(removal).await);
 }
 
 #[sqlx::test(migrations = false)]

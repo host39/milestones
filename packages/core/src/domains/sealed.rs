@@ -254,6 +254,14 @@ pub struct Space {
     pub seq: i64,
 }
 
+/// The committed record position in one space's history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpacePosition {
+    pub id: Uuid,
+    pub history: Uuid,
+    pub seq: i64,
+}
+
 /// The private space and settled audience used to prepare a new inherited project group.
 pub struct ProjectPublication {
     pub account: Space,
@@ -475,7 +483,7 @@ pub trait SealedRepository: Send + Sync {
     /// In request order by space, then by position, after each requested position.
     async fn records(&self, asked: &[(Uuid, i64)], limit: u32) -> DomainResult<SpaceRecords>;
 
-    /// All of it or nothing. `false` when a version is not the next one, or when `spaces` no
+    /// The positions after an atomic write. `None` when a version is not the next one, or when `spaces` no
     /// longer describes what the account may do.
     async fn push(
         &self,
@@ -484,7 +492,7 @@ pub trait SealedRepository: Send + Sync {
         changes: &[SealedChange],
         transfer: Option<&BackupTransfer>,
         audit: Option<BackupAudit>,
-    ) -> DomainResult<bool>;
+    ) -> DomainResult<Option<Vec<SpacePosition>>>;
 
     /// Adds a space for a goal or project, or moves a project's space to another goal. `false`
     /// when the ID or the goal or project has a different space already.
@@ -813,7 +821,7 @@ impl SealedService {
         account: Uuid,
         spaces: &[Space],
         changes: &[SealedChange],
-    ) -> DomainResult<()> {
+    ) -> DomainResult<Vec<SpacePosition>> {
         self.push_transfer(account, spaces, changes, None, None)
             .await
     }
@@ -826,7 +834,7 @@ impl SealedService {
         changes: &[SealedChange],
         transfer: Option<&BackupTransfer>,
         audit: Option<BackupAudit>,
-    ) -> DomainResult<()> {
+    ) -> DomainResult<Vec<SpacePosition>> {
         if let Some(transfer) = transfer {
             let private: HashSet<_> = changes
                 .iter()
@@ -841,15 +849,10 @@ impl SealedService {
             }
             self.count_backup_lookup(account)?;
         }
-        if self
-            .repository
+        self.repository
             .push(account, spaces, changes, transfer, audit)
             .await?
-        {
-            Ok(())
-        } else {
-            Err(conflict())
-        }
+            .ok_or_else(conflict)
     }
 
     pub async fn save_space(
