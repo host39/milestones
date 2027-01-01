@@ -168,7 +168,7 @@ async fn a_shared_space_cannot_change_hands(pool: DbPool) {
     assert_eq!(sealed_in(&pool, space).await, before);
 }
 
-/// A second private device can recover an interrupted invitation, with its own confirmation.
+/// A second private device can recover an interrupted invitation, using the saved verified contact.
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn another_device_finishes_an_invitation(pool: DbPool) {
@@ -190,8 +190,13 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
     ] {
         let (beds, tasks) = project(&owner, "Beds", "Dig").await;
         let members = format!("{PROJECTS}/{beds}/members");
-        let confirmed = confirm_private_invitation(&owner, &members, &invitation).await;
-        interrupt_membership_invite(&owner, &lines[0], confirmed, them, interruption).await;
+        let call = Call {
+            method: "POST".to_owned(),
+            path: members,
+            headers: Vec::new(),
+            payload: Payload::Json(invitation.to_string()),
+        };
+        interrupt_membership_invite(&owner, &lines[0], call.clone(), them, interruption).await;
         let interrupted_space: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE id=$1")
                 .bind(beds)
@@ -203,10 +208,7 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
             .sync()
             .await
             .expect("read the interrupted invitation");
-        friend
-            .sync()
-            .await
-            .expect("check access before confirmation");
+        friend.sync().await.expect("check access before acceptance");
         assert_eq!(titles(&friend, &original).await, ["Fish"]);
         assert_eq!(
             try_ask(&friend, "GET", &tasks, "", Value::Null)
@@ -220,8 +222,7 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
                 assert!(!has_key(&pool, beds, them).await);
                 assert!(second.problems().await.is_empty());
                 assert_eq!(get(&friend, "/api/v1/invitations").await["total"], 0);
-                let confirmed = confirm_private_invitation(&second, &members, &invitation).await;
-                let reply = second.request(confirmed).await;
+                let reply = second.request(call).await;
                 assert!(reply.is_success(), "{:?}", reply.code());
             }
             InvitationInterruption::Answer => {
