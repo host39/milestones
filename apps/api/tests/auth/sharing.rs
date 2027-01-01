@@ -105,7 +105,7 @@ async fn deleting_shared_records_ends_encrypted_access(pool: DbPool) {
                 .await,
         );
         missing(&reader.get(path).await);
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_members m JOIN sealed_spaces s ON s.id=m.space_id WHERE s.record_id=$1")
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_members m JOIN sealed_spaces s ON s.id=m.space_id WHERE s.id=$1")
             .bind(Uuid::parse_str(path.rsplit('/').next().unwrap()).unwrap())
             .fetch_one(&pool)
             .await

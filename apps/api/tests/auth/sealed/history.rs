@@ -43,34 +43,57 @@ async fn stale_membership_actions_leave_the_restored_invitation_untouched(pool: 
     let (router, user, root) = raw_sessions(pool.clone()).await;
     let mut owner = Device::new(&router, &user).await;
     let recipient = Device::new(&router, &root).await;
-    let space = new_id(&mut OsRandom);
-    owner.seat(None, &space, &[]).await;
-    let target = json!({"accountHistory":owner.history().await,
-        "target":{"kind":"project","id":Uuid::now_v7(),"goalId":null}});
+    let space = Uuid::now_v7().to_string();
+    owner.place_group(&space, "project").await;
+    owner.invite_guest(&space, &recipient, None).await;
     let path = format!("{SEALED}/spaces/{space}");
-    let created = owner.client.write("PUT", &path, None, target).await;
-    assert_eq!(created.status, StatusCode::OK);
-    let invitation = json!({"accountId":recipient.account,"role":"viewer","invitedAs":"root"});
-    let members = owner.observed(&format!("{path}/members")).await;
     let role = owner
         .observed(&format!("{path}/members/{}", recipient.account))
         .await;
+    let leave = recipient
+        .observed(&format!("{path}/members/{}", recipient.account))
+        .await;
     let answer = recipient.observed(&format!("{path}/invitation")).await;
-    let end = owner.observed(&path).await;
-    done(
-        &owner
-            .client
-            .write("POST", &members, None, invitation.clone())
+    let listed = owner.spaces().await;
+    let observed = listed["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == space)
+        .expect("project");
+    let stale_sharing = [
+        owner
+            .sharing_body(
+                json!({"invited":[invitation(&space, &recipient.account, None)]}),
+                None,
+            )
             .await,
-    );
+        owner
+            .sharing_body(
+                json!({"removed":[{"spaceId":space,"accountId":recipient.account}]}),
+                None,
+            )
+            .await,
+        owner
+            .sharing_body(
+                json!({"ended":[{"id":space,"history":observed["history"],"seq":observed["seq"]}]}),
+                None,
+            )
+            .await,
+    ];
 
     sqlx::query("UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq")
         .execute(&pool).await.expect("restore");
+    for sharing in stale_sharing {
+        let reply = owner
+            .client
+            .write("POST", &format!("{SEALED}/changes"), None, sharing)
+            .await;
+        conflict(&reply, "SEALED_HISTORY_CHANGED");
+    }
     for (actor, method, url, body) in [
-        (&owner, "POST", &members, invitation),
         (&owner, "PATCH", &role, json!({"role":"editor"})),
-        (&owner, "DELETE", &role, Value::Null),
-        (&owner, "DELETE", &end, Value::Null),
+        (&recipient, "DELETE", &leave, Value::Null),
         (&recipient, "POST", &answer, Value::Null),
         (&recipient, "DELETE", &answer, Value::Null),
     ] {
