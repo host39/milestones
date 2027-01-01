@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::domains::sharing::limit::InviteLimit;
-use crate::domains::sharing::{MAX_INVITED_AS, MAX_MEMBERS, found, grantable, open};
+use crate::domains::sharing::{MAX_INVITED_AS, found, grantable, open};
 use crate::{DomainError, DomainResult, MAX_BACKUP_ROWS, NewMember, Role, Shared};
 
 #[cfg(test)]
@@ -246,7 +246,7 @@ impl SpaceScope {
 /// A space as one account sees it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Space {
-    /// The account for its own space, otherwise the RSAuth group that has the key.
+    /// The account for its own space, otherwise the ID shared by the target and its RSAuth group.
     pub id: Uuid,
     pub owner: Uuid,
     pub scope: SpaceScope,
@@ -265,15 +265,6 @@ pub struct SpacePosition {
     pub id: Uuid,
     pub history: Uuid,
     pub seq: i64,
-}
-
-/// The private space and settled audience used to prepare a new inherited project group.
-pub struct ProjectPublication {
-    pub account: Space,
-    pub goal: Space,
-    pub project: Space,
-    pub members: Vec<(Uuid, Role)>,
-    pub kid: String,
 }
 
 /// An account in the space of a goal or project.
@@ -499,40 +490,12 @@ pub trait SealedRepository: Send + Sync {
         audit: Option<BackupAudit>,
     ) -> DomainResult<Option<Vec<SpacePosition>>>;
 
-    /// Adds a space for a goal or project, or moves a project's space to another goal. `false`
-    /// when the ID or the goal or project has a different space already.
-    async fn save_space(
-        &self,
-        owner: ObservedAccount,
-        id: Uuid,
-        scope: SpaceScope,
-    ) -> DomainResult<Option<Uuid>>;
-
-    /// `false` while it still has records.
-    async fn delete_space(&self, owner: ObservedAccount, id: Uuid) -> DomainResult<bool>;
-
-    /// `false` when the account is in the space already.
-    async fn invite(
-        &self,
-        owner: ObservedAccount,
-        space: &Space,
-        member: &NewMember,
-        title: Option<&Sealed>,
-    ) -> DomainResult<bool>;
-
     async fn set_role(
         &self,
         owner: ObservedAccount,
         space: &Space,
         account: Uuid,
         role: Role,
-    ) -> DomainResult<bool>;
-
-    async fn remove_member(
-        &self,
-        caller: ObservedAccount,
-        space: &Space,
-        account: Uuid,
     ) -> DomainResult<bool>;
 
     async fn accept(&self, account: ObservedAccount, space: Uuid) -> DomainResult<bool>;
@@ -870,34 +833,6 @@ impl SealedService {
         Ok(())
     }
 
-    pub async fn save_space(
-        &self,
-        owner: ObservedAccount,
-        id: Uuid,
-        scope: SpaceScope,
-    ) -> DomainResult<Uuid> {
-        self.repository
-            .save_space(owner, id, scope)
-            .await?
-            .ok_or_else(conflict)
-    }
-
-    /// The records go back to the account's own space first.
-    pub async fn delete_space(&self, owner: ObservedAccount, id: Uuid) -> DomainResult<()> {
-        let space = self.space(owner.id, id, Role::Owner).await?;
-        if space.scope == SpaceScope::Account {
-            return Err(missing(id));
-        }
-        if self.repository.delete_space(owner, id).await? {
-            Ok(())
-        } else {
-            Err(DomainError::business_rule(
-                "Move the records out of this space first.",
-                "SPACE_NOT_EMPTY",
-            ))
-        }
-    }
-
     /// Counts a lookup of another account: the answer tells whether it exists.
     pub fn count_lookup(&self, account: Uuid) -> DomainResult<()> {
         self.lookups.count(account, crate::clock::now())
@@ -928,44 +863,6 @@ impl SealedService {
         self.sends.count(owner, crate::clock::now())
     }
 
-    pub async fn invite(
-        &self,
-        owner: ObservedAccount,
-        space: Uuid,
-        member: NewMember,
-        title: Option<Sealed>,
-    ) -> DomainResult<()> {
-        self.check_invitation(owner.id, &member, title.as_ref())?;
-        let space = self.space(owner.id, space, Role::Owner).await?;
-        if space.scope == SpaceScope::Account {
-            return Err(missing(space.id));
-        }
-        let people = self.repository.members(&[space.id]).await?;
-        if people.iter().filter(|member| !member.inherited).count() >= MAX_MEMBERS {
-            return Err(DomainError::business_rule(
-                format!("You can share this with at most {MAX_MEMBERS} people."),
-                "TOO_MANY_MEMBERS",
-            ));
-        }
-        if !self.is_initialized(member.account).await? {
-            return Err(DomainError::business_rule(
-                "This person must sign in before they can open a shared space.",
-                "MEMBER_KEY_UNAVAILABLE",
-            ));
-        }
-        if !self
-            .repository
-            .invite(owner, &space, &member, title.as_ref())
-            .await?
-        {
-            return Err(DomainError::business_rule(
-                "This person is a member or invited already.",
-                "ALREADY_MEMBER",
-            ));
-        }
-        Ok(())
-    }
-
     pub async fn set_role(
         &self,
         owner: ObservedAccount,
@@ -978,25 +875,6 @@ impl SealedService {
         found(
             self.repository
                 .set_role(owner, &space, account, role)
-                .await?,
-            account,
-        )
-    }
-
-    /// The owner removes anyone; a member removes only themselves.
-    pub async fn remove_member(
-        &self,
-        caller: ObservedAccount,
-        space: Uuid,
-        account: Uuid,
-    ) -> DomainResult<()> {
-        let space = self.space(caller.id, space, Role::Viewer).await?;
-        if caller.id != space.owner && caller.id != account {
-            return Err(DomainError::forbidden("Only the owner can do this."));
-        }
-        found(
-            self.repository
-                .remove_member(caller, &space, account)
                 .await?,
             account,
         )

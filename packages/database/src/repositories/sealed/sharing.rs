@@ -14,22 +14,21 @@ use uuid::Uuid;
 
 use crate::repositories::audit;
 use crate::repositories::owner::OwnerWrite;
+use crate::repositories::sealed::invitations::{invitation_place, reserve_invitation};
 use crate::repositories::sealed::{
     ACCEPT, DECLINE, INVITE, LOCK_SPACES, PARENT_SPACES, PgSealedRepository, REMOVE, SPACES,
-    SpaceRow, columns, failed, invitation_place, lock_backup_identities, notify, refused,
-    reserve_invitation, write,
+    SpaceRow, failed, lock_backup_identities, notify, refused, write,
 };
 
 const LOCK_OWNERS: &str = "SELECT owner_id FROM sealed_accounts
     WHERE owner_id = $1 OR owner_id IN (SELECT owner_id FROM sealed_spaces WHERE id = ANY($2))
     ORDER BY owner_id FOR UPDATE";
 
-const INSERT_PLACEMENT: &str =
-    "INSERT INTO sealed_spaces (id, owner_id, record_id, goal_id, kind, history)
-     VALUES ($1, $2, $3, $4, $5, $6)";
+const INSERT_PLACEMENT: &str = "INSERT INTO sealed_spaces (id, owner_id, goal_id, kind, history)
+     VALUES ($1, $2, $3, $4, $5)";
 
-const MOVE_PLACEMENT: &str = "UPDATE sealed_spaces SET goal_id = $4
-     WHERE id = $1 AND owner_id = $2 AND record_id = $3 AND kind = $5 AND history = $6";
+const MOVE_PLACEMENT: &str = "UPDATE sealed_spaces SET goal_id = $3
+     WHERE id = $1 AND owner_id = $2 AND kind = $4 AND history = $5";
 
 const RESERVATIONS: &str = "SELECT id, owner_id, kind FROM record_reservations
     WHERE id = ANY($1) ORDER BY id FOR SHARE";
@@ -58,7 +57,7 @@ impl PgSealedRepository {
             return Ok(());
         }
         let reused: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM sealed_spaces WHERE id = ANY($1) OR record_id = ANY($1))
+            "SELECT EXISTS (SELECT FROM sealed_spaces WHERE id = ANY($1))
                  OR EXISTS (SELECT FROM retired_groups WHERE id = ANY($1))",
         )
         .bind(groups)
@@ -244,6 +243,19 @@ impl PgSealedRepository {
             .fetch_all(&mut **tx)
             .await
             .map_err(failed)?;
+        // A goal can be placed in the same batch as its projects. Require its
+        // same-owner link even when the caller has a direct seat in the project.
+        for (scope, _) in &rows.placed {
+            if let SpaceScope::Project {
+                id,
+                goal: Some(goal),
+            } = scope
+                && (!parents.contains(&(*id, *goal))
+                    || rows.ended.iter().any(|(ended, _, _)| ended == goal))
+            {
+                return Err(conflict());
+            }
+        }
         for space in checked
             .iter()
             .filter(|space| space.scope != SpaceScope::Account)
@@ -348,10 +360,15 @@ impl PgSealedRepository {
             .await
             .map_err(failed)?;
         for (scope, history) in &rows.placed {
-            let (record, goal, kind) = columns(*scope);
-            let id = record.ok_or_else(conflict)?;
-            if reserved.iter().any(|(id, owner, claimed)| {
-                Some(*id) == record && (*owner != account || claimed != kind)
+            let target = scope.shared().ok_or_else(conflict)?;
+            let id = target.id();
+            let kind = target.kind();
+            let goal = match scope {
+                SpaceScope::Project { goal, .. } => *goal,
+                _ => None,
+            };
+            if !reserved.iter().any(|(reserved_id, owner, claimed)| {
+                *reserved_id == id && *owner == account && claimed == kind
             }) {
                 return Err(conflict());
             }
@@ -380,7 +397,6 @@ impl PgSealedRepository {
             if sqlx::query(statement)
                 .bind(id)
                 .bind(account)
-                .bind(record)
                 .bind(goal)
                 .bind(kind)
                 .bind(history)
