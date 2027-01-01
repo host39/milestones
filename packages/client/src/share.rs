@@ -25,6 +25,8 @@ mod places;
 pub(crate) use change::Publication;
 use change::Rows;
 mod settle;
+#[cfg(test)]
+mod tests;
 
 /// A change to who is in something.
 pub(crate) enum Action {
@@ -175,6 +177,8 @@ impl State {
         let fingerprint = key.fingerprint(&account.to_string())?;
         let saved = store.contact_name(self.account, &fingerprint);
         let first = saved.is_none();
+        let verified_repeat =
+            confirmed.is_none() && check.standing == "verified" && saved.as_deref() == Some(name);
         check.contact = Some(Box::new(ContactName {
             name: name.to_owned(),
             saved,
@@ -185,7 +189,9 @@ impl State {
                 .circle
                 .trust
                 .accept(&account.to_string(), &key, false)?,
-            Access::EndToEnd if !check.is_accepted() || confirmed != Some(&expected) => {
+            Access::EndToEnd
+                if !check.is_accepted() || (!verified_repeat && confirmed != Some(&expected)) =>
+            {
                 return Err(Fault::Key(check));
             }
             Access::EndToEnd => {}
