@@ -15,8 +15,8 @@ use axum::{Extension, Json};
 use milestones_contracts::sealed::{
     ArchiveOperationDto, EnvelopeDto, FindPersonRequest, IdDto, NamesRequest, PersonDto,
     ReadRecordsRequest, SaveSealedRequest, SavedRecordsDto, SealedChangeDto, SealedRecordDto,
-    SpaceDto, SpaceInvitationDto, SpaceMemberDto, SpacePositionDto, SpaceRecordsDto,
-    SpaceTargetDto, SpacesDto,
+    SharingChangeDto, SpaceDto, SpaceInvitationDto, SpaceMemberDto, SpacePositionDto,
+    SpaceRecordsDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
@@ -414,7 +414,25 @@ pub(crate) async fn sharing_save(
         }),
         _ => return Err(invalid().into()),
     };
-    let input_rows = input.sharing.ok_or_else(invalid)?;
+    let (rows, batch) = sharing_request(input.sharing.ok_or_else(invalid)?)?;
+    let changes = input
+        .changes
+        .into_iter()
+        .map(change)
+        .collect::<DomainResult<Vec<_>>>()?;
+    let saved = state
+        .encryption
+        .save_sharing(account, asker, &rows, &changes, batch, archive.as_ref())
+        .await?;
+    Ok(details(saved).into_response())
+}
+
+fn sharing_request(
+    input_rows: SharingChangeDto,
+) -> DomainResult<(
+    SpaceChanges,
+    Option<rsauth::contracts::SharingChangesRequest>,
+)> {
     let batch = input_rows
         .groups
         .map(|value| {
@@ -429,7 +447,11 @@ pub(crate) async fn sharing_save(
         .map(|space| {
             let scope = match (space.target.kind, space.target.goal_id) {
                 (SharedKindDto::Goal, None) => SpaceScope::Goal(space.target.id),
-                (SharedKindDto::Goal, Some(_)) => return Err(invalid()),
+                (SharedKindDto::Goal, Some(_)) => {
+                    return Err(
+                        DomainError::validation("A goal cannot be in a goal.").with_field("goalId")
+                    );
+                }
                 (SharedKindDto::Project, goal) => SpaceScope::Project {
                     id: space.target.id,
                     goal,
@@ -469,16 +491,7 @@ pub(crate) async fn sharing_save(
             .map(|person| (person.space_id, person.account_id))
             .collect(),
     };
-    let changes = input
-        .changes
-        .into_iter()
-        .map(change)
-        .collect::<DomainResult<Vec<_>>>()?;
-    let saved = state
-        .encryption
-        .save_sharing(account, asker, &rows, &changes, batch, archive.as_ref())
-        .await?;
-    Ok(details(saved).into_response())
+    Ok((rows, batch))
 }
 
 /// Finds the account to invite, so that the owner can check its key first.

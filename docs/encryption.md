@@ -23,7 +23,7 @@ Open **Settings → Download Backup** to export your whole account from your dev
 
 The [local AI connector](./mcp.md#backups) can also save a checked backup on your computer after you configure it in a terminal. Hosted AI connections do not have a backup tool.
 
-**Settings → Import Backup** shows the archive before applying it. A merge stops if the IDs already belong to your destination account. A transfer to another account on the same server can reassign only IDs owned by other accounts after you confirm the conflict preview. The device preserves references inside the archive, including attachments and external Taskies IDs. Choose **Replace All Planning Data** only with a complete whole-account backup that includes attachments. When replacement commits, access to your shared goals and projects and any pending invitations you sent end, even if a restored record has the same ID. Incoming shares and invitations remain. Invite people again to share restored records.
+**Settings → Import Backup** shows the archive before applying it. A merge stops if the IDs already belong to your destination account. A transfer to another account on the same server can reassign only IDs owned by other accounts after you confirm the conflict preview. The device preserves references inside the archive, including attachments and external Taskies IDs. Choose **Replace All Planning Data** only with a complete whole-account backup that includes attachments. When replacement commits, access to your shared goals and projects and any pending invitations you sent end, even if a restored record has the same ID. Incoming shares and invitations remain. Restored planning records start in your private space. Invite people again to share them.
 
 ### After an Installation Restore
 

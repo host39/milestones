@@ -31,6 +31,13 @@ async fn replacement_revokes_only_reviewed_outgoing_shares_at_commit(
     let group = lies::space_of(&pool, outgoing).await;
     let incoming_group = lies::space_of(&pool, incoming).await;
     let owner_id = me(&user).id;
+    let editor_id = me(&admin).id;
+    let group_key = || {
+        sqlx::query_scalar::<_, String>("SELECT kid FROM auth.sharing_groups WHERE id=$1")
+            .bind(group)
+            .fetch_one(&pool)
+    };
+    let previous_key = group_key().await?;
     let previous_history: Uuid =
         sqlx::query_scalar("SELECT history FROM sealed_spaces WHERE id=$1")
             .bind(owner_id)
@@ -112,6 +119,8 @@ async fn replacement_revokes_only_reviewed_outgoing_shares_at_commit(
         .fetch_one(&pool)
         .await?;
     assert_eq!(unchanged, previous_history);
+    assert_eq!(group_key().await?, previous_key);
+    assert!(lies::has_key(&pool, group, editor_id).await);
     assert!(!lies::sealed_in(&pool, group).await.is_empty());
     assert!(lies::has_key(&pool, incoming_group, owner_id).await);
     sqlx::query("ALTER TABLE security_audit DROP CONSTRAINT refuse_restore_success")
@@ -153,11 +162,31 @@ async fn replacement_revokes_only_reviewed_outgoing_shares_at_commit(
     );
     assert!(lies::sealed_in(&pool, group).await.is_empty());
     assert!(lies::has_key(&pool, incoming_group, owner_id).await);
-    assert!(
-        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM retired_groups WHERE id=$1)")
-            .bind(group)
+    assert_ne!(group_key().await?, previous_key);
+    assert!(!lies::has_key(&pool, group, editor_id).await);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM retired_groups")
             .fetch_one(&pool)
-            .await?
+            .await?,
+        0,
     );
+
+    let session = crate::register(&router, "observer", None).await;
+    let (observer, _) = start(&line(&router, &session, false), &session).await;
+    for (engine, id) in [(&owner, observer.account()), (&observer, owner.account())] {
+        let key = engine.key_of(id).await?.expect("contact key");
+        engine.accept_key(id, &key.code, true).await?;
+    }
+    lies::share(&owner, outgoing, "observer", &observer).await;
+    observer.sync().await?;
+    assert_eq!(titles(&observer, &owned_tasks).await, ["Backed up"]);
+    editor.sync().await?;
+    assert_eq!(
+        try_ask(&editor, "GET", &owned_tasks, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    assert!(!lies::has_key(&pool, group, editor_id).await);
     Ok(())
 }

@@ -1,5 +1,7 @@
 //! Which key a record needs, and where the caller is allowed to store it.
 
+mod replacement;
+
 use std::sync::Arc;
 
 use axum::extract::{OriginalUri, Request, State};
@@ -23,6 +25,8 @@ use rsauth::{
 use uuid::Uuid;
 
 use crate::admission::Queue;
+
+pub(crate) use replacement::ReplaceSnapshot;
 
 /// Whole-account backup imports are admitted separately from ordinary changes.
 const RESTORES: usize = 2;
