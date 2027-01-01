@@ -35,6 +35,7 @@ class VaultServer {
   records = new Map<string, RecordChange & { seq: number; fileId: null }>();
   seq = 0;
   restoreSeq?: number;
+  removedGroup?: { id: string; position: number };
   sent: string[] = [];
 
   install(input: NewVault | Rotation) {
@@ -160,14 +161,16 @@ export async function encryption(page: Page, server = new VaultServer(), profile
       if (!server.vault || !server.sharing) {
         return route.fulfill({ status: 404, json: { error: "Not found", code: "VAULT_MISSING" } });
       }
+      const since = Number(new URL(route.request().url()).searchParams.get("since"));
+      const removed = server.removedGroup;
       const data: SharingPage = {
         history: "01994860-38b2-7123-8316-78234be12241",
         kid: server.vault.kid,
-        position: 0,
+        position: removed?.position ?? 0,
         revision: server.sharing.revision,
         more: false,
         groups: [],
-        gone: [],
+        gone: removed && since < removed.position ? [removed.id] : [],
       };
       return route.fulfill({ json: { data } });
     }

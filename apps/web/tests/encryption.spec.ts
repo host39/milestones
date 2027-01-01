@@ -65,6 +65,34 @@ async function opened(page: Page) {
   return server.records.size;
 }
 
+test("reloading reads only changes since the saved group checkpoint", async ({ page }) => {
+  const server = await encryption(page);
+  const removed = { id: "01994860-38b2-7123-8316-78234be12245", position: 1 };
+  server.removedGroup = removed;
+  const readGroups = () =>
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === "/web/api/auth/sharing/groups"
+    );
+
+  const [initial] = await Promise.all([readGroups(), page.goto("/")]);
+  expect(initial.ok()).toBe(true);
+  expect(new URL(initial.url()).searchParams.get("since")).toBe("0");
+  expect(await initial.json()).toMatchObject({
+    data: { position: removed.position, gone: [removed.id] },
+  });
+  await expect.poll(async () => (await cacheCounts(page))[0]).toBe(1);
+
+  const [reopened] = await Promise.all([readGroups(), page.reload()]);
+  expect(reopened.ok()).toBe(true);
+  expect(new URL(reopened.url()).searchParams.get("since")).toBe(String(removed.position));
+  expect(await reopened.json()).toMatchObject({
+    data: { position: removed.position, groups: [], gone: [] },
+  });
+  await expect(menu(page)).toBeVisible({ timeout: 15000 });
+});
+
 for (const restart of [false, true]) {
   test(`session expiry forgets the key and offers to clear cached records ${restart ? "on reload" : "on focus"}`, async ({
     page,
