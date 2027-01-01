@@ -152,8 +152,8 @@ async fn starting_over_cascades_through_records_memberships_quotas_and_mcp(
     let (_, owner, other) = owners(&pool).await?;
     fixture(&pool, (owner, other)).await?;
     let groups: Vec<Uuid> = sqlx::query_scalar(
-        "INSERT INTO sealed_spaces(id,owner_id,kind,record_id)
-         SELECT uuidv7(),owner_id,'goal',uuidv7() FROM sealed_accounts ORDER BY owner_id
+        "INSERT INTO sealed_spaces(id,owner_id,kind)
+         SELECT uuidv7(),owner_id,'goal' FROM sealed_accounts ORDER BY owner_id
          RETURNING id",
     )
     .fetch_all(&pool)

@@ -4,9 +4,9 @@ mod fixture;
 #[path = "common/sealer.rs"]
 mod fixture_keys;
 
-use milestones_core::domains::sealed::{ObservedAccount, SealedRepository, SpaceScope};
-use milestones_core::{NewMember, Role};
-use milestones_database::repositories::PgSealedRepository;
+use milestones_core::domains::sealed::{ObservedAccount, SealedRepository};
+use milestones_database::repositories::{INVITATION_HANDLE_FIELD, PgSealedRepository};
+use rsauth::UserId;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -21,36 +21,32 @@ async fn pending_handle_opens_only_for_its_invitation_and_is_erased_on_acceptanc
 ) -> TestResult {
     let (auth, owner, recipient) = owners(&pool).await?;
     vaults(&pool, owner, recipient).await?;
-    let records = PgSealedRepository::new(pool.clone(), auth, sealer(), None, 1024);
-    let actor = ObservedAccount {
-        id: owner,
-        history: records.spaces(owner).await?[0].history,
-    };
+    let sealer = sealer();
+    let records = PgSealedRepository::new(pool.clone(), auth, sealer.clone(), None, 1024);
     let other = ObservedAccount {
         id: recipient,
         history: records.spaces(recipient).await?[0].history,
     };
     let message = "private-contact@example.test";
-    let member = NewMember {
-        account: recipient,
-        role: Role::Viewer,
-        invited_as: message.into(),
-    };
     let [good, wrong] = std::array::from_fn(|_| Uuid::now_v7());
     for id in [good, wrong] {
-        assert!(
-            records
-                .save_space(actor, id, SpaceScope::Goal(Uuid::now_v7()))
-                .await?
-                .is_some()
-        );
-        let target = records
-            .spaces(owner)
-            .await?
-            .into_iter()
-            .find(|space| space.id == id)
-            .expect("fixture goal");
-        assert!(records.invite(actor, &target, &member, None).await?);
+        sqlx::query("INSERT INTO sealed_spaces (id, owner_id, kind) VALUES ($1, $2, 'goal')")
+            .bind(id)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        let place =
+            INVITATION_HANDLE_FIELD.at(UserId::from(recipient), format!("({id},{recipient})"));
+        let handle = sealer.seal(&place, message.as_bytes());
+        sqlx::query(
+            "INSERT INTO sealed_members (space_id, account_id, role, invited_as)
+                     VALUES ($1, $2, 'viewer', $3)",
+        )
+        .bind(id)
+        .bind(recipient)
+        .bind(handle)
+        .execute(&pool)
+        .await?;
     }
     let pending = records.members(&[good]).await?;
     assert_eq!(pending[0].invited_as.as_deref(), Some(message));

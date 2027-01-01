@@ -102,7 +102,7 @@ impl Hosted {
         let (permit, keys_guard, user) = tokio::time::timeout(JOB_TIMEOUT, async {
             let turn = self.slots.reserve(owner).await?;
             let permit = self.slots.start(turn).await;
-            let keys_guard = state.encryption.guard_records(owner, &[]).await?;
+            let keys_guard = state.encryption.guard_records(owner).await?;
             let user = self
                 .auth
                 .service()
