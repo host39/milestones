@@ -32,6 +32,7 @@ pub(crate) struct State {
     pub shut: HashMap<Uuid, Fault>,
     pub people: People,
     pub spaces: HashMap<Uuid, Held>,
+    pub unplaced: bool,
     /// Retain the identity of temporarily unavailable guest spaces until a
     /// subsequent list either permits a retry or retires the sealed copy.
     pub deferred: HashMap<Uuid, Held>,
@@ -76,6 +77,7 @@ impl State {
             shut: HashMap::new(),
             people: People::new(),
             spaces: HashMap::new(),
+            unplaced: true,
             deferred: HashMap::new(),
             ending: HashSet::new(),
             invited: HashSet::new(),

@@ -427,3 +427,151 @@ async fn somebody_who_left_is_invited_again(pool: DbPool) {
     assert_eq!(titles(&member, &tasks).await, ["Dig"]);
     assert!(member.problems().await.is_empty());
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_task_move_keeps_its_comment_file_and_account_label(pool: DbPool) {
+    let (folder, files) = storage(&pool).await;
+    let (router, user, root) = raw_sessions_with_storage(pool, Some((files, 1 << 20))).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let wires = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [(owner, _), (old_member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let (new_member, _) = start(&wires[2], &observer).await;
+    let source_goal = create(&owner, GOALS, json!({"title":"Source"})).await;
+    let target_goal = create(&owner, GOALS, json!({"title":"Target"})).await;
+    share_goal(&owner, &source_goal, &old_member).await;
+    share_with(&owner, &target_goal, &new_member, "observer").await;
+    let source = create(
+        &owner,
+        PROJECTS,
+        json!({"title":"Before","goalId":source_goal}),
+    )
+    .await;
+    let target = create(
+        &owner,
+        PROJECTS,
+        json!({"title":"After","goalId":target_goal}),
+    )
+    .await;
+    let first = format!("{PROJECTS}/{source}/tasks");
+    let project = get(&owner, &format!("{PROJECTS}/{source}")).await;
+    let created = ask(
+        &owner,
+        "POST",
+        &first,
+        data(&project, "revision"),
+        json!({"title":"Carry the notes"}),
+    )
+    .await;
+    let task = data(&created, "id");
+    let before = format!("{first}/{task}");
+    let label = create(
+        &owner,
+        "/api/v1/labels",
+        json!({"name":"Reference","color":[1,2,3]}),
+    )
+    .await;
+    ask(
+        &owner,
+        "POST",
+        &format!("{before}/label-assignments"),
+        "",
+        json!({"labelId":label}),
+    )
+    .await;
+    ask(
+        &owner,
+        "POST",
+        &format!("{before}/comments"),
+        "",
+        json!({"body":"Read this first"}),
+    )
+    .await;
+    let file = owner
+        .upload(
+            &format!("{before}/attachments"),
+            "notes.txt",
+            "text/plain",
+            b"Notes",
+        )
+        .await;
+    assert!(file.is_success());
+    let file: Value = serde_json::from_slice(&file.body).expect("attachment");
+    let before_file = format!("{before}/attachments/{}", data(&file, "id"));
+
+    old_member.sync().await.expect("read source");
+    let source_labels = get(
+        &old_member,
+        &format!("{PROJECTS}/{source}/available-labels"),
+    )
+    .await;
+    assert_eq!(source_labels["items"][0]["name"], "Reference");
+    assert_eq!(
+        old_member
+            .download(&before_file)
+            .await
+            .expect("source file")
+            .bytes,
+        b"Notes"
+    );
+
+    let current = get(&owner, &before).await;
+    ask(
+        &owner,
+        "POST",
+        &format!("{before}/move"),
+        data(&current, "revision"),
+        json!({"projectId":target,"confirmSharing":true}),
+    )
+    .await;
+    old_member.sync().await.expect("read removal");
+    new_member.sync().await.expect("receive task");
+    assert!(titles(&old_member, &first).await.is_empty());
+    assert!(old_member.download(&before_file).await.is_err());
+    assert_eq!(
+        try_ask(
+            &old_member,
+            "GET",
+            &format!("{before}/comments"),
+            "",
+            Value::Null
+        )
+        .await
+        .status,
+        404
+    );
+    let source_labels = get(
+        &old_member,
+        &format!("{PROJECTS}/{source}/available-labels"),
+    )
+    .await;
+    assert_eq!(source_labels["total"], 0);
+
+    let after = format!("{PROJECTS}/{target}/tasks/{task}");
+    assert_eq!(
+        get(&new_member, &format!("{after}/comments")).await["items"][0]["body"],
+        "Read this first"
+    );
+    assert_eq!(
+        get(&new_member, &format!("{after}/label-assignments")).await["items"][0]["labelId"],
+        label
+    );
+    let target_labels = get(
+        &new_member,
+        &format!("{PROJECTS}/{target}/available-labels"),
+    )
+    .await;
+    assert_eq!(target_labels["items"][0]["name"], "Reference");
+    let after_file = format!("{after}/attachments/{}", data(&file, "id"));
+    assert_eq!(
+        new_member
+            .download(&after_file)
+            .await
+            .expect("moved file")
+            .bytes,
+        b"Notes"
+    );
+    tokio::fs::remove_dir_all(folder)
+        .await
+        .expect("clean fixture");
+}

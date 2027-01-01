@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use jiff::Timestamp;
@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use jiff::tz::Offset;
 use milestones_core::{
     AssistantReply, Dependency, DomainError, DomainResult, Edit, Goal, Invitation, Label,
-    LabelAssignment, PaginatedResult, PaginationOptions, Record, StatusUpdate, stale,
+    LabelAssignment, PaginatedResult, PaginationOptions, Record, Shared, StatusUpdate, stale,
 };
 use milestones_middleware::Person;
 use serde::Serialize;
@@ -33,6 +33,7 @@ macro_rules! tables {
         #[derive(Default)]
         pub(crate) struct Data {
             pub spaces: Vec<Space>,
+            pub places: HashMap<(Uuid, Shared), usize>,
             pub moves: Vec<Move>,
             pub invitations: Vec<Invitation>,
             pub known: BTreeMap<Uuid, Person>,

@@ -74,6 +74,12 @@ impl<V: Clone> Table<V> {
         self.pending.keys().map(|id| (*id, self.rows.get(id)))
     }
 
+    pub fn replaced(&self) -> impl Iterator<Item = (&V, Option<&V>)> {
+        self.pending
+            .iter()
+            .filter_map(|(id, before)| Some((before.as_ref()?, self.rows.get(id))))
+    }
+
     /// The server has everything.
     pub fn confirm(&mut self) {
         self.pending.clear();
