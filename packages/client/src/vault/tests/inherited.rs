@@ -323,6 +323,7 @@ struct PullServer {
     project: SealedRecordDto,
     beyond_snapshot: Option<SealedRecordDto>,
     provider_read: Cell<bool>,
+    groups_after_listing: bool,
     spaces_read: Cell<usize>,
     child_read: Cell<bool>,
     keep_child: bool,
@@ -376,12 +377,20 @@ impl Server for PullServer {
                 json!({ "data": spaces })
             }
             ("GET", path) if path.starts_with(&format!("{GROUPS}?")) => {
-                assert_eq!(self.spaces_read.get(), 0);
-                assert!(
-                    !self.provider_read.replace(true),
-                    "unexpected second provider round"
-                );
                 let mut page = self.page.clone();
+                if self.provider_read.replace(true) {
+                    assert!(
+                        self.groups_after_listing,
+                        "unexpected second provider round"
+                    );
+                    assert_eq!(self.spaces_read.get(), 1);
+                } else {
+                    assert_eq!(self.spaces_read.get(), 0);
+                    if self.groups_after_listing {
+                        page.position = 0;
+                        page.groups.clear();
+                    }
+                }
                 if path != format!("{GROUPS}?since=0&seen=0") {
                     let position = page.position;
                     assert_eq!(path, format!("{GROUPS}?since={position}&seen={position}"));
@@ -582,6 +591,7 @@ fn pull_with_grants(
         project: project_record,
         beyond_snapshot: None,
         provider_read: Cell::new(false),
+        groups_after_listing: false,
         spaces_read: Cell::new(0),
         child_read: Cell::new(false),
         keep_child: false,
@@ -736,6 +746,27 @@ fn a_record_below_the_mark_never_replaces_the_saved_copy() {
             assert_eq!(server.child_cache.borrow()[0].seq, 1);
         }
     }
+}
+
+#[test]
+fn a_group_first_seen_after_listing_positions_waits_for_the_next_mark() {
+    let (mut state, mut server, store, previous) = inherited_pull(false, false, true);
+    let previous = previous.expect("an earlier child key");
+    let child = server.child.to_string();
+    server.keep_child = true;
+    server.groups_after_listing = true;
+    run(state.pull(&Api(&server), &store)).expect("read a newly listed project");
+    assert!(!server.child_cache.borrow().is_empty());
+    assert!(state.groups.admit(&child, &previous).is_ok());
+
+    server.groups_after_listing = false;
+    server.page.revision = state.circle.vault_state().revision;
+    server.spaces_read.set(0);
+    server.provider_read.set(false);
+    server.child_read.set(false);
+    run(state.pull(&Api(&server), &store)).expect("check the positions against the known group");
+    assert!(!server.child_read.get());
+    assert!(state.groups.admit(&child, &previous).is_err());
 }
 
 #[test]
