@@ -1004,7 +1004,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             routes += 1;
         }
     }
-    assert_eq!(routes, 19);
+    assert_eq!(routes, 16);
     assert_eq!(
         paths["/api/v1/sealed/invitations"]["delete"]["operationId"],
         "declineAllSpaces"
@@ -1510,10 +1510,22 @@ async fn stale_history_refuses_atomic_restore_and_sharing(pool: DbPool) {
             .await;
         conflict(&reply, "SEALED_HISTORY_CHANGED");
     }
-    let share = json!({
-        "changes": [],
-        "sharing": {"accountHistory": history, "spaces": [placement(&id, "goal", None, json!(Uuid::now_v7()))]},
-    });
+    let plan = device
+        .plan_sharing(
+            &[Operation::Create {
+                group: id.clone(),
+                parent: None,
+            }],
+            &People::new(),
+        )
+        .await;
+    let mut share = device
+        .sharing_body(
+            json!({"spaces": [placement(&id, "goal", None, json!(Uuid::now_v7()))]}),
+            Some(&plan),
+        )
+        .await;
+    share["sharing"]["accountHistory"] = history;
     let reply = device
         .client
         .write("POST", &format!("{SEALED}/changes"), None, share)
@@ -1860,14 +1872,13 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let space = Uuid::now_v7().to_string();
     let project = space.clone();
     let path = format!("{SEALED}/spaces/{space}");
-    failure(
+    conflict(
         &owner
             .change_sharing(
                 json!({"spaces":[placement(&space, "project", None, json!(Uuid::now_v7()))]}),
             )
             .await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
+        "SHARING_CONFLICT",
     );
     let group = owner.place_group(&space, "project").await;
 
@@ -2147,7 +2158,16 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         )
         .await;
     let group = format!("/api/auth/sharing/groups/{space}");
-    assert_eq!(owner.client.get(&group).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(owner.client.get(&group).await.status, StatusCode::OK);
+    let queued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM retired_groups WHERE id=$1)")
+        .bind(Uuid::parse_str(&space).expect("project ID"))
+        .fetch_one(&pool)
+        .await
+        .expect("retirement queue");
+    assert!(
+        !queued,
+        "RSAuth retains the owner-only group after ending its space"
+    );
     assert!(
         owner.spaces().await["spaces"]
             .as_array()

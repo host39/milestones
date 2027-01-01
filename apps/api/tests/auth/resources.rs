@@ -141,6 +141,7 @@ impl Client<'_> {
     }
 }
 
+#[track_caller]
 pub fn failure(reply: &Reply, status: StatusCode, code: &str) {
     assert_eq!(reply.status, status);
     assert_eq!(reply.body["code"], code);
