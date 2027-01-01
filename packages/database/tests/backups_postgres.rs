@@ -59,6 +59,7 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
     assert!(
         repo.push(other, &[foreign], &batch(foreign, &[last]), None, None)
             .await?
+            .is_some()
     );
     assert_eq!(
         repo.push(owner, &[account], &batch(account, &ids), None, None)
@@ -68,9 +69,9 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
         "RECORD_ID_RESERVED"
     );
     assert!(
-        !repo
-            .push(other, &[foreign], &batch(foreign, &ids), None, None)
+        repo.push(other, &[foreign], &batch(foreign, &ids), None, None)
             .await?
+            .is_none()
     );
     assert_eq!(changes.cursor(owner).await?, 0);
     assert_eq!(changes.cursor(other).await?, 1);
@@ -79,6 +80,7 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
     assert!(
         repo.push(owner, &[account], &batch(account, &ids[..299]), None, None)
             .await?
+            .is_some()
     );
     assert_eq!(changes.cursor(owner).await?, 1);
     assert!(
@@ -90,6 +92,7 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
             None
         )
         .await?
+        .is_some()
     );
     assert_eq!(
         repo.push(owner, &[account], &batch(account, &[last]), None, None)
@@ -142,8 +145,16 @@ async fn restored_tombstone_gets_one_local_position_without_live_content(
     let account = repo.spaces(owner).await?[0];
     let id = Uuid::now_v7();
     let tombstone = [change(account, id, 1, true)];
-    assert!(repo.push(owner, &[account], &tombstone, None, None).await?);
-    assert!(!repo.push(owner, &[account], &tombstone, None, None).await?);
+    assert!(
+        repo.push(owner, &[account], &tombstone, None, None)
+            .await?
+            .is_some()
+    );
+    assert!(
+        repo.push(owner, &[account], &tombstone, None, None)
+            .await?
+            .is_none()
+    );
     let page = space_records(&repo, owner, 0, 1).await?;
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].seq, 1);
@@ -206,6 +217,7 @@ async fn owner_barrier_blocks_replacement_and_regular_writes(pool: PgPool) -> Te
             repo.push(owner, &[account], &batch(account, &[id]), None, None)
         )
         .await?
+        .is_some()
     );
     let position = repo.backup_position(owner).await?;
     behind_barrier(
@@ -244,6 +256,7 @@ async fn owner_lock_keeps_other_accounts_independent_and_releases_after_rollback
             repo.push(other, &[foreign], &unrelated, None, None)
         )
         .await??
+        .is_some()
     );
     lock.rollback().await?;
     timeout(
@@ -267,7 +280,11 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
     let foreign = repo.spaces(other).await?[0];
     let id = Uuid::now_v7();
     let original = [change(account, id, 1, false)];
-    assert!(repo.push(owner, &[account], &original, None, None).await?);
+    assert!(
+        repo.push(owner, &[account], &original, None, None)
+            .await?
+            .is_some()
+    );
     let position = repo.backup_position(owner).await?;
     let tombstones = [change(account, id, 2, true)];
     let (first, second) = tokio::join!(
@@ -335,6 +352,7 @@ async fn restore_requires_a_successful_audit_write(pool: PgPool) -> TestResult {
     assert!(
         repo.push(owner, &[space], &changes, None, Some(audit))
             .await?
+            .is_some()
     );
     assert_eq!(cursor.cursor(owner).await?, 1);
     let raw: Vec<u8> = sqlx::query_scalar("SELECT peer_address FROM security_audit")

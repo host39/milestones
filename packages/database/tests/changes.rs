@@ -54,7 +54,12 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
     let account = records.spaces(owner).await?[0];
     assert_eq!(changes.cursor(owner).await?, 0);
     let batch = KINDS.map(|kind| change(account, kind, Uuid::now_v7(), 1, false));
-    assert!(records.push(owner, &[account], &batch, None, None).await?);
+    assert!(
+        records
+            .push(owner, &[account], &batch, None, None)
+            .await?
+            .is_some()
+    );
     assert_eq!(changes.cursor(owner).await?, 1);
     assert_eq!(changes.cursor(other).await?, 0);
     let first = space_records(&records, owner, 0, 3).await?;
@@ -65,14 +70,24 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
     assert!(next.iter().all(|row| row.seq > cursor));
     assert!(space_records(&records, other, 0, 10).await?.is_empty());
 
-    assert!(!records.push(owner, &[account], &batch, None, None).await?);
+    assert!(
+        records
+            .push(owner, &[account], &batch, None, None)
+            .await?
+            .is_none()
+    );
     assert_eq!(changes.cursor(owner).await?, 1);
     assert_eq!(space_records(&records, owner, 0, 3).await?, first);
 
     let edits = batch
         .each_ref()
         .map(|old| change(account, old.kind, old.id, 2, false));
-    assert!(records.push(owner, &[account], &edits, None, None).await?);
+    assert!(
+        records
+            .push(owner, &[account], &edits, None, None)
+            .await?
+            .is_some()
+    );
     let updated = space_records(&records, owner, cursor, 10).await?;
     assert_eq!(updated.len(), batch.len());
     assert!(updated.iter().all(|row| row.seq > 8 && row.version == 2));
@@ -85,6 +100,7 @@ async fn committed_envelopes_move_forward_and_failures_leave_the_cursor_alone(
         records
             .push(owner, &[account], &deletions, None, None)
             .await?
+            .is_some()
     );
     let deleted = space_records(&records, owner, 16, 10).await?;
     assert_eq!(deleted.len(), batch.len());
@@ -125,7 +141,17 @@ async fn parallel_device_writes_each_advance_the_owner_cursor_once(pool: PgPool)
         records.push(owner, &spaces, &first, None, None),
         records.push(owner, &spaces, &second, None, None)
     );
-    assert!(one? && two?);
+    let one = one?.expect("first write");
+    let two = two?.expect("second write");
+    assert_eq!(one.len(), 1);
+    assert_eq!(two.len(), 1);
+    for position in [one[0], two[0]] {
+        assert_eq!(position.id, space.id);
+        assert_eq!(position.history, space.history);
+    }
+    let mut committed = [one[0].seq, two[0].seq];
+    committed.sort_unstable();
+    assert_eq!(committed, [1, 2]);
     assert_eq!(changes.cursor(owner).await?, 2);
     assert_eq!(changes.cursor(other).await?, 0);
     let first_page = space_records(&records, owner, 0, 1).await?;
@@ -165,6 +191,7 @@ async fn displacing_the_last_reference_retires_only_the_file_used_by_that_write(
                 None
             )
             .await?
+            .is_some()
     );
 
     let retired = || {
@@ -180,6 +207,7 @@ async fn displacing_the_last_reference_retires_only_the_file_used_by_that_write(
         records
             .push(owner, &[account], &[first], None, None)
             .await?
+            .is_some()
     );
     assert!(retired().await?.is_empty());
 
@@ -190,6 +218,7 @@ async fn displacing_the_last_reference_retires_only_the_file_used_by_that_write(
         records
             .push(owner, &[account], &[second], None, None)
             .await?
+            .is_some()
     );
     assert_eq!(retired().await?, [old]);
     let stored: Vec<Uuid> =

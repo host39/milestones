@@ -16,14 +16,14 @@ use milestones_contracts::sealed::{
     EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest, PersonDto,
     ReadRecordsRequest, SaveSealedRequest, SaveSpaceRequest, SavedRecordsDto, SavedSpaceDto,
     SealedChangeDto, SealedRecordDto, SpaceDto, SpaceInvitationDto, SpaceMemberDto,
-    SpaceRecordsDto, SpaceTargetDto, SpacesDto,
+    SpacePositionDto, SpaceRecordsDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
 };
 use milestones_core::domains::sealed::{
     MAX_CHANGES, ObservedAccount, RecordKind, Sealed, SealedChange, SealedRecord, SpaceChanges,
-    SpaceScope,
+    SpacePosition, SpaceScope,
 };
 use milestones_core::{DomainError, DomainResult, NewMember};
 use milestones_middleware::{Caller, HttpError, JsonBody, Person, deadline};
@@ -407,15 +407,23 @@ async fn records(
     }))
 }
 
+fn saved_records(positions: Vec<SpacePosition>) -> Json<DetailsResponse<SavedRecordsDto>> {
+    details(SavedRecordsDto {
+        spaces: positions
+            .into_iter()
+            .map(|SpacePosition { id, history, seq }| SpacePositionDto { id, history, seq })
+            .collect(),
+        groups: None,
+    })
+}
+
 /// Saves sealed records, all of them or none.
 #[utoipa::path(
     post, path = "/api/v1/sealed/changes", tag = "encryption", operation_id = "saveSealedRecords",
     security(("bearerAuth" = [])),
     request_body = SaveSealedRequest,
     responses(
-        (status = 200, description = "Sharing and records saved", body = DetailsResponse<SavedRecordsDto>),
-        (status = 200, description = "Saved sharing and records", body = DetailsResponse<SavedRecordsDto>),
-        (status = 204, description = "Saved"),
+        (status = 200, description = "Saved records and their committed space positions", body = DetailsResponse<SavedRecordsDto>),
         (status = 400, description = "Invalid record", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
@@ -460,11 +468,11 @@ async fn save(
     let spaces = encryption.service.check(caller.user_id, &changes).await?;
     let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
     encryption.admit(caller.user_id, &spaces, &changes).await?;
-    encryption
+    let positions = encryption
         .service
         .push(caller.user_id, &spaces, &changes)
         .await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    Ok(saved_records(positions).into_response())
 }
 
 pub(crate) async fn sharing_save(

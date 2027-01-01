@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
     BackupAudit, BackupReplacement, BackupTransfer, ObservedAccount, Sealed, SealedChange,
-    SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceRecords,
-    SpaceScope, backup_conflict, history_changed,
+    SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation, SpaceMember, SpacePosition,
+    SpaceRecords, SpaceScope, backup_conflict, history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::domains::taskies::TaskiesFeed;
@@ -148,10 +148,10 @@ const DISPLACED_FILES: &str =
 const RETIRE_DISPLACED: &str = "DELETE FROM sealed_files f WHERE f.id=ANY($1)
      AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id=f.id)";
 
-const ADVANCE: &str = "UPDATE sealed_spaces s SET seq = c.seq
-     FROM (SELECT space_id, max(seq) AS seq FROM sealed_records WHERE space_id = ANY($1)
-       GROUP BY space_id) c
-     WHERE s.id = c.space_id";
+const ADVANCE: &str = "UPDATE sealed_spaces s SET seq = s.seq + c.count
+     FROM (SELECT space_id, count(*) FROM unnest($1::uuid[]) AS space_id GROUP BY space_id) c
+     WHERE s.id = c.space_id
+     RETURNING s.id, s.history, s.seq";
 
 // Everyone in a space follows its owner's cursor.
 const NOTIFY: &str = "INSERT INTO owner_changes (owner_id, revision)
@@ -379,18 +379,19 @@ macro_rules! bind {
     };
 }
 
-/// The caller holds the owner locks and the lock of every space. Reports whether it wrote anything.
+/// The caller holds the owner locks and the lock of every space.
+/// Returns the new positions, or `None` when a version has moved on.
 async fn write(
     tx: &mut Transaction<'_, Postgres>,
     columns: &Columns<'_>,
     limit: Option<u64>,
-) -> DomainResult<bool> {
+) -> DomainResult<Option<Vec<SpacePosition>>> {
     if bind!(sqlx::query_scalar::<_, bool>(STALE), columns)
         .fetch_one(&mut **tx)
         .await
         .map_err(failed)?
     {
-        return Ok(false);
+        return Ok(None);
     }
     if bind!(sqlx::query_scalar::<_, bool>(UNKNOWN_FILE), columns)
         .fetch_one(&mut **tx)
@@ -430,14 +431,20 @@ async fn write(
             .await
             .map_err(failed)?;
     }
-    for statement in [ADVANCE, NOTIFY] {
-        sqlx::query(statement)
-            .bind(&columns.spaces)
-            .execute(&mut **tx)
-            .await
-            .map_err(failed)?;
-    }
-    Ok(true)
+    let positions = sqlx::query_as(ADVANCE)
+        .bind(&columns.spaces)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(|(id, history, seq)| SpacePosition { id, history, seq })
+        .collect();
+    sqlx::query(NOTIFY)
+        .bind(&columns.spaces)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+    Ok(Some(positions))
 }
 
 async fn notify(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> DomainResult<()> {
@@ -837,7 +844,7 @@ impl SealedRepository for PgSealedRepository {
         changes: &[SealedChange],
         transfer: Option<&BackupTransfer>,
         archive: Option<BackupAudit>,
-    ) -> DomainResult<bool> {
+    ) -> DomainResult<Option<Vec<SpacePosition>>> {
         let columns: Columns<'_> = changes.iter().collect();
         let mut ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
         let shared: Vec<_> = spaces
@@ -877,7 +884,7 @@ impl SealedRepository for PgSealedRepository {
                 .await
                 .map_err(failed)?;
             if current_parents != parents {
-                return Ok(false);
+                return Ok(None);
             }
         }
         // The checks ran before the lock. Repeat them on what is true now.
@@ -891,7 +898,7 @@ impl SealedRepository for PgSealedRepository {
             .collect::<DomainResult<Vec<_>>>()?;
         for space in spaces {
             let Some(now) = current.iter().find(|now| now.id == space.id) else {
-                return Ok(false);
+                return Ok(None);
             };
             if now.history != space.history {
                 return Err(history_changed());
@@ -906,7 +913,7 @@ impl SealedRepository for PgSealedRepository {
                 || now.role != space.role
                 || (check_position && now.seq != space.seq)
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let selected = taskies::selected(account, &current)?;
@@ -924,9 +931,9 @@ impl SealedRepository for PgSealedRepository {
                 return Err(backup_conflict());
             }
         }
-        if !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await? {
-            return Ok(false);
-        }
+        let Some(positions) = write(&mut tx, &columns, Some(self.sealed_max_bytes)).await? else {
+            return Ok(None);
+        };
         if let Some(archive) = archive {
             audit::restore(&mut *tx, &self.sealer, account, archive, "succeeded").await?;
         }
@@ -938,7 +945,7 @@ impl SealedRepository for PgSealedRepository {
         if let Some(seq) = position {
             taskies::committed(seq);
         }
-        Ok(true)
+        Ok(Some(positions))
     }
 
     async fn save_space(

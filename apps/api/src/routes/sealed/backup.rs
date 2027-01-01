@@ -12,12 +12,13 @@ use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use milestones_contracts::sealed::{
-    ArchiveOperationDto, BackupCollisionRequest, BackupPositionDto, BackupReplacementDto,
-    SaveSealedRequest, SavedRecordsDto,
+    ArchiveOperationDto, BackupCollisionRequest, BackupReplacementDto, SaveSealedRequest,
+    SavedRecordsDto, SpacePositionDto,
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse};
 use milestones_core::domains::sealed::{
-    BackupAudit, BackupReplacement, BackupTransfer, MAX_SEALED_BODY, replacement_conflict,
+    BackupAudit, BackupReplacement, BackupTransfer, MAX_SEALED_BODY, SpacePosition,
+    replacement_conflict,
 };
 use milestones_core::{DomainError, DomainResult, MAX_BACKUP_ROWS};
 use milestones_middleware::{Caller, HttpError, JsonBody, deadline};
@@ -31,7 +32,7 @@ use uuid::Uuid;
 use crate::admission::Work;
 use crate::config::AppState;
 use crate::routes::attachments::body;
-use crate::routes::sealed::{change, details, sharing_save};
+use crate::routes::sealed::{change, details, saved_records, sharing_save};
 use crate::sealed::SharingAsker;
 use rsauth::AuthUser;
 
@@ -111,7 +112,7 @@ async fn position(
         spaces: position
             .spaces
             .into_iter()
-            .map(|(id, history, seq)| BackupPositionDto { id, history, seq })
+            .map(|(id, history, seq)| SpacePositionDto { id, history, seq })
             .collect(),
     }))
 }
@@ -201,8 +202,7 @@ pub(super) async fn receive<T: DeserializeOwned>(
     security(("bearerAuth" = [])),
     request_body = SaveSealedRequest,
     responses(
-        (status = 200, description = "Saved sharing and records", body = DetailsResponse<SavedRecordsDto>),
-        (status = 204, description = "Saved"),
+        (status = 200, description = "Saved records and their committed space positions", body = DetailsResponse<SavedRecordsDto>),
         (status = 400, description = "Invalid record", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
@@ -261,7 +261,7 @@ async fn restore(
     {
         state.audit.failed_restore(caller.user_id, audit).await;
     }
-    result.map(IntoResponse::into_response)
+    result.map(|positions| saved_records(positions).into_response())
 }
 
 async fn apply(
@@ -269,7 +269,7 @@ async fn apply(
     caller: Caller,
     input: SaveSealedRequest,
     audit: Option<BackupAudit>,
-) -> Result<StatusCode, HttpError> {
+) -> Result<Vec<SpacePosition>, HttpError> {
     let encryption = &state.encryption;
     let transfer = input
         .transfer
@@ -286,7 +286,7 @@ async fn apply(
         .await?;
     let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
     encryption.admit(caller.user_id, &spaces, &changes).await?;
-    if let (Some(position), Some(audit)) = (input.replacement, audit) {
+    let positions = if let (Some(position), Some(audit)) = (input.replacement, audit) {
         let current = encryption.require_vault(caller.user_id).await?;
         if current.kid.to_string() != position.key_id {
             return Err(replacement_conflict().into());
@@ -303,12 +303,13 @@ async fn apply(
             .service
             .replace_backup(caller.user_id, &replacement, &changes, audit)
             .await?;
+        Vec::new()
     } else {
         encryption
             .service
             .push_transfer(caller.user_id, &spaces, &changes, transfer.as_ref(), audit)
-            .await?;
-    }
+            .await?
+    };
     tracing::info!(user_id = %caller.user_id, changes = changes.len(), "api.sealed.restored");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(positions)
 }

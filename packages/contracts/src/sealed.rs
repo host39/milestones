@@ -283,19 +283,11 @@ pub struct SavedGroupsDto {
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BackupPositionDto {
-    pub id: Uuid,
-    pub history: Uuid,
-    pub seq: i64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackupReplacementDto {
     pub key_id: String,
     /// Includes sharing changes that do not alter the record position.
     pub owned_revision: i64,
-    pub spaces: Vec<BackupPositionDto>,
+    pub spaces: Vec<SpacePositionDto>,
 }
 
 /// IDs from one validated archive, used for a cross-account merge preview.

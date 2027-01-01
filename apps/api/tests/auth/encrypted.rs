@@ -1388,7 +1388,7 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     changes.push(json!({"spaceId":space,"kind":"work","id":id,"version":1,
         "content":seal(group.keys(), &space, "work", &id, 1, &json!("nonsense")),"fileId":null}));
     let saved = editor.save(json!(changes)).await;
-    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
 
     owner.sync().await.expect("sync");
     assert_eq!(titles(&owner, &tasks).await, ["Secret"]);
@@ -1409,7 +1409,7 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     let changes = json!([{"spaceId":space,"kind":"work","id":id,"version":version,
         "content":content,"fileId":null}]);
     let saved = editor.save(changes).await;
-    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     let known = Engine::open(device, me(&user), keys.clone(), Some(owner.seen().await))
         .await
         .expect("known device");

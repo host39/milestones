@@ -110,7 +110,11 @@ impl PgSealedRepository {
             return Err(replacement_conflict());
         }
         reset(&mut tx, account).await?;
-        if !changes.is_empty() && !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await? {
+        if !changes.is_empty()
+            && write(&mut tx, &columns, Some(self.sealed_max_bytes))
+                .await?
+                .is_none()
+        {
             return Err(replacement_conflict());
         }
 

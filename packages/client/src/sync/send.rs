@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use milestones_contracts::sealed::{
     ArchiveOperationDto, BackupTransferDto, EnvelopeDto, SaveSealedRequest, SavedRecordsDto,
-    SealedChangeDto, SpaceDto,
+    SealedChangeDto, SealedRecordDto, SpaceDto, SpacePositionDto,
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse, RoleDto};
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
@@ -19,7 +19,7 @@ use crate::server::{Api, Server};
 use crate::share::Publication;
 use crate::state::State;
 use crate::sync::apply::RecordLocations;
-use crate::sync::{Held, Kept, RecordKey, SEALED};
+use crate::sync::{Copy, Held, Kept, RecordKey, SEALED};
 
 /// A larger request takes the slower route, with the budget for a whole backup.
 pub(super) const MAX_UPLOAD: usize = 8 * 1024 * 1024;
@@ -69,6 +69,47 @@ pub(super) struct Outgoing {
     pub(super) keep: bool,
 }
 
+struct Sent {
+    positions: Vec<SpacePositionDto>,
+    changes: Vec<SealedChangeDto>,
+}
+
+impl Sent {
+    fn next_page(
+        position: &SpacePositionDto,
+        held: &Held,
+        changes: Vec<SealedChangeDto>,
+    ) -> Option<Vec<SealedRecordDto>> {
+        let count = i64::try_from(changes.len()).ok()?;
+        if count == 0
+            || held.again.is_some()
+            || position.history != held.info.history
+            || held.seq.checked_add(count)? != position.seq
+            || changes
+                .iter()
+                .any(|change| change.history != position.history)
+        {
+            return None;
+        }
+        Some(
+            changes
+                .into_iter()
+                .zip(held.seq + 1..=position.seq)
+                .map(|(change, seq)| SealedRecordDto {
+                    cached_history: Some(position.history),
+                    kind: change.kind,
+                    id: change.id,
+                    version: change.version,
+                    seq,
+                    content: change.content,
+                    removed: change.removed,
+                    file_id: change.file_id,
+                })
+                .collect(),
+        )
+    }
+}
+
 fn blocked_reseal(fault: &Fault) -> bool {
     let Fault::Refused(reply) = fault else {
         return false;
@@ -103,7 +144,9 @@ impl State {
             sharing: Some(publication.rows),
         };
         let route = Upload::Action.route(0, serde_json::to_vec(&batch)?.len())?;
-        self.send(api, batch, route, publication.plan).await
+        self.send(api, batch, route, publication.plan)
+            .await
+            .map(|_| ())
     }
 
     /// Sends what this device changed, and moves records to the spaces they belong in.
@@ -265,6 +308,7 @@ impl State {
         };
         let empty = serde_json::to_vec(&batch)?.len();
         let mut size = empty;
+        let mut sent = Vec::new();
         for change in outgoing {
             let Some(mut sealed) = self.seal(store, change, &keys[&change.space])? else {
                 continue;
@@ -275,7 +319,7 @@ impl State {
                 && !batch.changes.is_empty()
                 && (batch.changes.len() == MAX_CHANGES || size + 1 + length > MAX_UPLOAD)
             {
-                self.send(api, batch, "changes", None).await?;
+                sent.push(self.send(api, batch, "changes", None).await?);
                 // Refresh the position and byte count after the preceding batch.
                 sealed.expected_seq = self.expected_position(change);
                 length = serde_json::to_vec(&sealed)?.len();
@@ -294,14 +338,70 @@ impl State {
         }
         if !batch.changes.is_empty() || batch.sharing.is_some() {
             let route = upload.route(batch.changes.len(), size)?;
-            self.send(api, batch, route, plan).await?;
+            sent.push(self.send(api, batch, route, plan).await?);
         }
         for held in self.spaces.values_mut() {
             for kept in held.records.values_mut() {
                 kept.version = kept.version.abs();
             }
         }
+        self.take_sent(api, sent).await;
         Ok(())
+    }
+
+    async fn take_sent<S: Server>(&mut self, api: &Api<'_, S>, sent: Vec<Sent>) {
+        let mut incomplete = HashSet::new();
+        for Sent { positions, changes } in sent {
+            let mut by_space: HashMap<_, Vec<_>> = HashMap::new();
+            for change in changes {
+                by_space.entry(change.space_id).or_default().push(change);
+            }
+
+            let mut ids = HashSet::new();
+            if positions.iter().any(|position| !ids.insert(position.id)) {
+                incomplete.extend(by_space.into_keys());
+                continue;
+            }
+            incomplete.extend(by_space.keys().filter(|id| !ids.contains(id)).copied());
+            for position in positions {
+                let id = position.id;
+                let Some(changes) = by_space.remove(&id) else {
+                    continue;
+                };
+                let Some(held) = self
+                    .spaces
+                    .get_mut(&id)
+                    .filter(|_| !incomplete.contains(&id))
+                else {
+                    continue;
+                };
+                let Some(page) = Sent::next_page(&position, held, changes) else {
+                    incomplete.insert(id);
+                    continue;
+                };
+                let after = held.seq;
+                if held.copy == Copy::Whole {
+                    let inbox_removed = id == self.account
+                        && page
+                            .iter()
+                            .any(|row| row.removed && row.kind == RecordKind::Inbox.as_str());
+                    let complete = if inbox_removed {
+                        false
+                    } else if after == 0 {
+                        api.0.kept(id).await.is_empty()
+                    } else {
+                        held.cache_position == Some(after)
+                    };
+                    if complete && api.0.keep(id, after, &page).await {
+                        held.cache_position = Some(position.seq);
+                    } else {
+                        held.copy = Copy::Dropped;
+                        held.cache_position = None;
+                    }
+                }
+                held.seq = position.seq;
+            }
+        }
     }
 
     /// Forgets which records this device sent, so that the next pull reads them again.
@@ -476,18 +576,18 @@ impl State {
         }))
     }
 
-    pub(super) async fn send<S: Server>(
+    async fn send<S: Server>(
         &mut self,
         api: &Api<'_, S>,
         request: SaveSealedRequest,
         route: &str,
         plan: Option<Box<Plan>>,
-    ) -> Result<(), Fault> {
+    ) -> Result<Sent, Fault> {
         let reply = api
             .send("POST", format!("{SEALED}/{route}"), &request)
             .await?;
+        let answer: DetailsResponse<SavedRecordsDto> = serde_json::from_slice(&reply.body)?;
         if let Some(plan) = plan {
-            let answer: DetailsResponse<SavedRecordsDto> = serde_json::from_slice(&reply.body)?;
             let receipt = answer
                 .data
                 .groups
@@ -524,7 +624,7 @@ impl State {
                     || !removed.contains(&(lost.space, lost.key.1))
             });
         }
-        for change in request.changes {
+        for change in &request.changes {
             let Ok(kind) = change.kind.parse::<RecordKind>() else {
                 continue;
             };
@@ -537,14 +637,17 @@ impl State {
                     Kept {
                         // Maintenance can span requests. See `distrust_sent`.
                         version: -change.version,
-                        kid: change.content.kid,
+                        kid: change.content.kid.clone(),
                         removed: change.removed,
                         usable: true,
                     },
                 );
             }
         }
-        Ok(())
+        Ok(Sent {
+            positions: answer.data.spaces,
+            changes: request.changes,
+        })
     }
 
     pub fn renewal_pending(&self) -> bool {
@@ -621,6 +724,72 @@ impl State {
 mod tests {
     use super::*;
     use crate::server::Reply;
+
+    #[test]
+    fn receipts_require_a_contiguous_position_in_the_same_history() {
+        use milestones_contracts::sealed::PersonDto;
+
+        let id = Uuid::from_u128(1);
+        let history = Uuid::from_u128(2);
+        let mut held = Held::new(SpaceDto {
+            id,
+            owner: PersonDto {
+                id,
+                name: String::new(),
+                username: None,
+            },
+            target: None,
+            role: RoleDto::Owner,
+            seq: 6,
+            history,
+            previous_history: None,
+            restore_seq: 0,
+            members: Vec::new(),
+        });
+        held.seq = 6;
+        let change = |version| SealedChangeDto {
+            space_id: id,
+            expected_seq: None,
+            history,
+            kind: "goal".to_owned(),
+            id: Uuid::now_v7(),
+            version,
+            content: EnvelopeDto {
+                kid: "key".to_owned(),
+                sealed: "sealed".to_owned(),
+            },
+            removed: version == 2,
+            file_id: None,
+        };
+        let mut receipt = SpacePositionDto {
+            id,
+            history,
+            seq: 8,
+        };
+        let page =
+            Sent::next_page(&receipt, &held, vec![change(1), change(2)]).expect("contiguous");
+        assert_eq!(page.iter().map(|row| row.seq).collect::<Vec<_>>(), [7, 8]);
+        assert_eq!(page[1].cached_history, Some(history));
+        assert!(page[1].removed);
+
+        assert!(Sent::next_page(&receipt, &held, vec![]).is_none());
+        for position in [0, 6, 9, i64::MAX] {
+            receipt.seq = position;
+            assert!(Sent::next_page(&receipt, &held, vec![change(1), change(2)]).is_none());
+        }
+        receipt.seq = 8;
+        receipt.history = Uuid::nil();
+        assert!(Sent::next_page(&receipt, &held, vec![change(1), change(2)]).is_none());
+        receipt.history = history;
+        held.again = Some(HashSet::new());
+        assert!(Sent::next_page(&receipt, &held, vec![change(1), change(2)]).is_none());
+
+        held.again = None;
+        held.seq = i64::MAX - 1;
+        receipt.seq = i64::MAX;
+        let page = Sent::next_page(&receipt, &held, vec![change(1)]).expect("last position");
+        assert_eq!(page[0].seq, i64::MAX);
+    }
 
     #[test]
     fn an_edit_looks_at_its_own_rows() {
@@ -731,6 +900,120 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, ["activity", "goal"]);
         assert!(outgoing.iter().any(|row| row.key == ("goal", goal.id())));
+    }
+
+    #[test]
+    fn a_failed_second_request_leaves_the_first_batch_to_be_read() {
+        use std::cell::Cell;
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        use milestones_contracts::sealed::PersonDto;
+        use milestones_core::{Goal, Record};
+        use rsauth::vault::Memory;
+
+        use crate::keys::{Circle, Ring};
+        use crate::server::{Call, Payload};
+
+        struct Interrupted {
+            history: Uuid,
+            writes: Cell<usize>,
+            cache_writes: Cell<usize>,
+        }
+
+        #[async_trait::async_trait(?Send)]
+        impl Server for Interrupted {
+            async fn send(&self, call: Call) -> Option<Reply> {
+                assert_eq!(call.path, format!("{SEALED}/changes"));
+                let Payload::Json(body) = call.payload else {
+                    panic!("expected a sealed batch");
+                };
+                let batch: SaveSealedRequest = serde_json::from_str(&body).expect("request");
+                let count = self.writes.get();
+                self.writes.set(count + 1);
+                if count == 1 {
+                    assert_eq!(batch.changes.len(), 1);
+                    return None;
+                }
+                assert_eq!(batch.changes.len(), MAX_CHANGES);
+                Some(Reply::json(
+                    200,
+                    &serde_json::json!({
+                        "data": {"spaces": [{
+                            "id": batch.changes[0].space_id,
+                            "history": self.history,
+                            "seq": MAX_CHANGES
+                        }]}
+                    }),
+                ))
+            }
+
+            async fn keep(&self, _: Uuid, _: i64, _: &[SealedRecordDto]) -> bool {
+                self.cache_writes.set(self.cache_writes.get() + 1);
+                true
+            }
+        }
+
+        let account = Uuid::from_u128(1);
+        let history = Uuid::from_u128(2);
+        let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
+        let circle = Circle::new(&account.to_string()).expect("identity");
+        let mut state = State::new(account, ring, Memory::new(), circle);
+        state.spaces.insert(
+            account,
+            Held::new(SpaceDto {
+                id: account,
+                owner: PersonDto {
+                    id: account,
+                    name: String::new(),
+                    username: None,
+                },
+                target: None,
+                role: RoleDto::Owner,
+                seq: 0,
+                history,
+                previous_history: None,
+                restore_seq: 0,
+                members: Vec::new(),
+            }),
+        );
+        let store = Store::default();
+        let mut outgoing = Vec::new();
+        for _ in 0..=MAX_CHANGES {
+            let goal = Goal::new(
+                Record::new(account, None, jiff::Timestamp::UNIX_EPOCH).expect("record"),
+                "Goal",
+            )
+            .expect("goal");
+            let bytes = serde_json::to_vec(&goal).expect("JSON");
+            store
+                .load([("goal", goal.id(), Some(bytes.as_slice()))])
+                .expect("load");
+            outgoing.push(Outgoing {
+                space: account,
+                key: ("goal", goal.id()),
+                keep: true,
+            });
+        }
+        let server = Interrupted {
+            history,
+            writes: Cell::new(0),
+            cache_writes: Cell::new(0),
+        };
+        let api = Api(&server);
+        {
+            let mut send =
+                std::pin::pin!(state.send_all(&api, &store, &outgoing, Upload::Maintenance));
+            assert!(matches!(
+                send.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(Fault::Offline))
+            ));
+        }
+        assert_eq!(server.writes.get(), 2);
+        assert_eq!(server.cache_writes.get(), 0);
+        assert_eq!(state.spaces[&account].seq, 0);
+        state.distrust_sent();
+        assert!(state.spaces[&account].records.is_empty());
     }
 
     #[test]

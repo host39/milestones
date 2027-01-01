@@ -243,6 +243,12 @@ fn done(reply: &Reply) {
 }
 
 #[track_caller]
+fn saved_change(reply: &Reply) {
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.body["data"]["spaces"].is_array(), "{}", reply.body);
+}
+
+#[track_caller]
 fn conflict(reply: &Reply, code: &str) {
     failure(reply, StatusCode::CONFLICT, code);
 }
@@ -992,7 +998,7 @@ async fn restore_workers_do_not_wait_for_bodies_without_attachment_storage(pool:
     let deadline = std::time::Duration::from_secs(15);
     let restore = async |device: &Device<'_>| {
         let changes = restore_body(device, "Goal").await;
-        done(&device.client.write("POST", path, None, changes).await);
+        saved_change(&device.client.write("POST", path, None, changes).await);
     };
     tokio::time::timeout(deadline, restore(&third))
         .await
@@ -1040,7 +1046,7 @@ async fn restore_rejects_bad_rows_without_logging_record_content(pool: DbPool) {
     );
     assert!(device.records(&device.account).await.is_empty());
 
-    done(&device.client.write("POST", path, None, valid).await);
+    saved_change(&device.client.write("POST", path, None, valid).await);
     let record = device.records(&device.account).await;
     let opened = open(&device.keys, &device.account, &record[0]).expect("opened");
     assert_eq!(opened["title"], TITLE);
@@ -1168,7 +1174,7 @@ async fn only_the_current_confirmed_vault_can_be_retired_with_its_records(pool: 
     let device = Device::new(&router, &user).await;
     let path = "/api/auth/vault/start-over";
     let body = restore_body(&device, SECRET).await;
-    done(
+    saved_change(
         &device
             .client
             .write("POST", "/api/v1/sealed/restore", None, body)
@@ -1227,8 +1233,122 @@ async fn restore_admits_only_unique_changes_with_the_current_key_and_history(poo
         "SEALED_HISTORY_CHANGED",
     );
     assert!(device.records(&device.account).await.is_empty());
-    done(&device.client.write("POST", path, None, valid).await);
+    saved_change(&device.client.write("POST", path, None, valid).await);
     assert_eq!(device.records(&device.account).await.len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_save_answers_the_new_positions(pool: DbPool) {
+    let (router, user, _) = raw_sessions(pool).await;
+    let mut owner = Device::new(&router, &user).await;
+    let space = new_id(&mut OsRandom);
+    let project = Uuid::now_v7().to_string();
+    let group = owner.seat(None, &space, &[]).await;
+    let account_history = owner.history().await;
+    let created = owner
+        .client
+        .write(
+            "PUT",
+            &format!("{SEALED}/spaces/{space}"),
+            None,
+            json!({
+                "accountHistory": account_history,
+                "target": { "kind": "project", "id": project, "goalId": null },
+            }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let shared_history = &created.body["data"]["history"];
+    let [first, second] = [(); 2].map(|()| Uuid::now_v7().to_string());
+    let change = |id: &str, kind: &str, space: &str, keys: &Keys, version| {
+        json!({
+            "spaceId": space, "kind": kind, "id": id, "version": version, "fileId": null,
+            "content": seal(keys, space, kind, id, version, &json!({"title": "Garden"})),
+        })
+    };
+    let private = |id, version| change(id, "goal", &owner.account, &owner.keys, version);
+    let shared = |version| change(&project, "project", &space, group.keys(), version);
+    let check = |reply: Reply, private_seq, shared_seq| {
+        saved_change(&reply);
+        let data = &reply.body["data"];
+        assert!(data.get("groups").is_none());
+        let spaces = data["spaces"].as_array().unwrap();
+        assert_eq!(spaces.len(), 2);
+        assert!(spaces.contains(&json!({
+            "id": owner.account, "history": account_history, "seq": private_seq,
+        })));
+        assert!(spaces.contains(&json!({
+            "id": space, "history": shared_history, "seq": shared_seq,
+        })));
+    };
+
+    check(
+        owner
+            .save(json!([private(&first, 1), shared(1), private(&second, 1)]))
+            .await,
+        2,
+        1,
+    );
+    check(
+        owner.save(json!([shared(2), private(&first, 2)])).await,
+        3,
+        2,
+    );
+
+    let private_records = owner.records(&owner.account).await;
+    assert_eq!(private_records[0]["id"], second);
+    assert_eq!(private_records[0]["seq"], 2);
+    assert_eq!(private_records[1]["id"], first);
+    assert_eq!(private_records[1]["seq"], 3);
+    assert_eq!(owner.records(&space).await[0]["seq"], 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_merge_reports_positions_and_a_replacement_leaves_them_empty(pool: DbPool) {
+    let (router, user, _) = raw_sessions(pool).await;
+    let device = Device::new(&router, &user).await;
+    let path = format!("{SEALED}/restore");
+    let mut merge = restore_body(&device, "Merged").await;
+    merge["archive"] = json!("merge");
+    let id = merge["changes"][0]["id"].as_str().unwrap().to_owned();
+    let merged = device.client.write("POST", &path, None, merge).await;
+    saved_change(&merged);
+    assert_eq!(
+        merged.body["data"],
+        json!({"spaces": [{
+            "id": device.account, "history": device.history().await, "seq": 1,
+        }]})
+    );
+
+    let preview = device
+        .client
+        .get(&format!("{SEALED}/backup-position"))
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    let tombstone = json!({
+        "spaceId": device.account, "history": device.history().await,
+        "kind": "goal", "id": id, "version": 2, "removed": true, "fileId": null,
+        "content": seal(&device.keys, &device.account, "goal", &id, 2, &Value::Null),
+    });
+    let replaced = device
+        .client
+        .write(
+            "POST",
+            &path,
+            None,
+            json!({
+                "archive": "replace", "changes": [tombstone], "replacement": preview.body["data"],
+            }),
+        )
+        .await;
+    saved_change(&replaced);
+    assert_eq!(replaced.body["data"], json!({"spaces": []}));
+    let records = device.records(&device.account).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["removed"], true);
+    assert_eq!(records[0]["seq"], 2);
 }
 
 #[sqlx::test(migrations = false)]
@@ -1246,7 +1366,7 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
     // A created vault already has an empty private space and accepts its first sealed write.
     assert!(device.records(&space).await.is_empty());
     let cursor = device.client.get("/api/v1/changes").await.body;
-    done(&device.save(change(&device.keys, 1)).await);
+    saved_change(&device.save(change(&device.keys, 1)).await);
     assert_ne!(device.client.get("/api/v1/changes").await.body, cursor);
 
     for version in [1, 3] {
@@ -1299,7 +1419,7 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
     );
     let marker = seal(&device.keys, &space, "goal", &id, 2, &Value::Null);
     removal[0]["content"] = marker.clone();
-    done(&device.save(removal).await);
+    saved_change(&device.save(removal).await);
     let records = device.records(&space).await;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["removed"], true);
@@ -1319,7 +1439,7 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
         "RECORD_ID_RESERVED",
     );
     assert!(stranger.records(&stranger.account).await.is_empty());
-    done(&stranger.save(json!([add(&other)])).await);
+    saved_change(&stranger.save(json!([add(&other)])).await);
 
     let body = json!({"history":device.history().await,"seq":1,"records":[]});
     let path = format!("{SEALED}/disable");
@@ -1373,7 +1493,7 @@ async fn stale_history_refuses_atomic_restore_and_sharing(pool: DbPool) {
         1
     );
     changes["changes"][0]["history"] = device.history().await;
-    done(
+    saved_change(
         &device
             .client
             .write("POST", &format!("{SEALED}/restore"), None, changes)
@@ -1603,7 +1723,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         let content = seal(keys, &space, kind, id, version, &title);
         json!([{"spaceId":space,"kind":kind,"id":id,"version":version,"content":content,"fileId":file}])
     };
-    done(
+    saved_change(
         &owner
             .save(row(group.keys(), "project", &project, 1, Value::Null))
             .await,
@@ -1730,7 +1850,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     );
     let place = owner.observed(&place).await;
     done(&owner.client.write("PATCH", &place, None, role).await);
-    done(&member.save(new_work).await);
+    saved_change(&member.save(new_work).await);
     let reserved_for: Uuid = sqlx::query_scalar(
         "SELECT owner_id FROM record_reservations WHERE id = $1 AND kind = 'work'",
     )
@@ -1775,7 +1895,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         "SEALED_CONFLICT",
     );
     attachment_row[0]["expectedSeq"] = json!(position);
-    done(&member.save(attachment_row).await);
+    saved_change(&member.save(attachment_row).await);
     let bytes = download(&owner.client, &file_path).await;
     assert_eq!(open_file(&file_key, &attachment, &bytes), SECRET.as_bytes());
     let upload = format!("{path}/files");
@@ -1836,7 +1956,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
             .await,
         "ENCRYPTION_KEY_REPLACED",
     );
-    done(
+    saved_change(
         &owner
             .save(row(next.keys(), "work", &work, 2, Value::Null))
             .await,
@@ -1875,7 +1995,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
                 "content":marker,"removed":true,"fileId":null})
         })
         .collect();
-    done(&owner.save(json!(removals)).await);
+    saved_change(&owner.save(json!(removals)).await);
     done(
         &owner
             .client
