@@ -5,16 +5,18 @@ mod fixture;
 mod fixture_keys;
 #[path = "common/records.rs"]
 mod fixture_records;
+#[path = "common/replacement.rs"]
+mod replacement;
 
 use std::future::Future;
 use std::time::Duration;
 
 use milestones_core::domains::sealed::{
-    BackupAudit, RecordKind, Sealed, SealedChange, SealedRepository, Space,
+    BackupAudit, RecordKind, Sealed, SealedChange, SealedRepository, Space, SpaceScope,
 };
 use milestones_core::{ChangeRepository, PaginationOptions};
 use milestones_database::repositories::{
-    PgAuditRepository, PgChangeRepository, PgSealedRepository,
+    PgAuditRepository, PgChangeRepository, PgSealedRepository, ReplacementLayout,
 };
 use sqlx::PgPool;
 use tokio::time::{sleep, timeout};
@@ -24,6 +26,7 @@ use crate::common::{TestResult, owners};
 use crate::fixture::vaults;
 use crate::fixture_keys::sealer;
 use crate::fixture_records::space_records;
+use crate::replacement::replace_private;
 
 fn change(account: Space, id: Uuid, version: i64, removed: bool) -> SealedChange {
     SealedChange {
@@ -223,7 +226,8 @@ async fn owner_barrier_blocks_replacement_and_regular_writes(pool: PgPool) -> Te
     behind_barrier(
         &pool,
         owner,
-        repo.replace_backup(
+        replace_private(
+            &repo,
             owner,
             &position,
             &[change(account, id, 2, true)],
@@ -261,9 +265,55 @@ async fn owner_lock_keeps_other_accounts_independent_and_releases_after_rollback
     lock.rollback().await?;
     timeout(
         Duration::from_secs(5),
-        repo.replace_backup(owner, &preview, &[], BackupAudit { peer: None }),
+        replace_private(&repo, owner, &preview, &[], BackupAudit { peer: None }),
     )
     .await??;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_new_space_cannot_cover_a_missing_private_marker(pool: PgPool) -> TestResult {
+    let (auth, owner, other) = owners(&pool).await?;
+    vaults(&pool, owner, other).await?;
+    let repo = PgSealedRepository::new(pool, auth, sealer(), None, 100_000);
+    let account = repo.spaces(owner).await?[0];
+    let id = Uuid::now_v7();
+    repo.push(owner, &[account], &batch(account, &[id]), None, None)
+        .await?
+        .expect("private goal");
+    let expected = repo.backup_position(owner).await?;
+    let history = Uuid::now_v7();
+    let mut moved = change(account, id, 1, false);
+    moved.space = id;
+    moved.history = Some(history);
+    moved.content.kid = "A".repeat(22);
+    let place = rsauth::Membership {
+        group: id.into(),
+        kid: rsauth::ports::Kid::parse(&moved.content.kid, "kid")?,
+        epoch: 1,
+        through: None,
+        manager: true,
+        accepted: true,
+    };
+    let mut tx = repo.begin_sharing_write().await?;
+    let refused = repo
+        .replace_sharing_snapshot(
+            &mut tx,
+            owner,
+            &expected,
+            &[moved],
+            BackupAudit { peer: None },
+            ReplacementLayout {
+                placements: &[(SpaceScope::Goal(id), history)],
+                places: &[place],
+            },
+        )
+        .await
+        .expect_err("the private space needs its own marker");
+    assert_eq!(refused.code(), "BACKUP_REPLACE_CONFLICT");
+    tx.rollback().await?;
+    assert_eq!(repo.backup_position(owner).await?, expected);
     Ok(())
 }
 
@@ -288,8 +338,20 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
     let position = repo.backup_position(owner).await?;
     let tombstones = [change(account, id, 2, true)];
     let (first, second) = tokio::join!(
-        repo.replace_backup(owner, &position, &tombstones, BackupAudit { peer: None }),
-        repo.replace_backup(owner, &position, &tombstones, BackupAudit { peer: None }),
+        replace_private(
+            &repo,
+            owner,
+            &position,
+            &tombstones,
+            BackupAudit { peer: None }
+        ),
+        replace_private(
+            &repo,
+            owner,
+            &position,
+            &tombstones,
+            BackupAudit { peer: None }
+        ),
     );
     assert_ne!(first.is_ok(), second.is_ok());
     let page = space_records(&repo, owner, 1, 5).await?;
@@ -310,10 +372,9 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
         "RECORD_ID_RESERVED"
     );
     let current = repo.backup_position(owner).await?;
-    repo.replace_backup(owner, &current, &[], BackupAudit { peer: None })
-        .await?;
+    replace_private(&repo, owner, &current, &[], BackupAudit { peer: None }).await?;
     assert!(
-        repo.replace_backup(owner, &current, &[], BackupAudit { peer: None })
+        replace_private(&repo, owner, &current, &[], BackupAudit { peer: None })
             .await
             .is_err()
     );

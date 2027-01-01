@@ -18,5 +18,5 @@ pub use crate::repositories::mcp::{MCP_UNDO_FIELD, PgMcpRepository};
 pub use crate::repositories::owner::{WriteSession, with_mcp_write, with_write_session};
 pub use crate::repositories::sealed::{
     INVITATION_HANDLE_FIELD, KeyWriteGuard, KeyWrites, PgSealedRepository, PgVaultCleanup,
-    SharingWrite, with_taskies_edit,
+    ReplacementLayout, SharingWrite, with_taskies_edit,
 };
