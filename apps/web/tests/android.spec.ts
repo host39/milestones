@@ -1161,7 +1161,7 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
         return {
           items: [
             {
-              code: "SHARE_UNAVAILABLE",
+              code: "CLOSED",
               target: { kind: "project", id: task.id },
               account: "01994860-38b2-7123-8316-78234be12234",
               name: "Robin Diaz",
@@ -1169,11 +1169,11 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
               count: 1,
             },
             {
-              code: "CONTACT_UNAVAILABLE",
-              target: { kind: "project", id: project.id },
-              account: "01994860-38b2-7123-8316-78234be12235",
-              name: "Jordan Lee",
-              title: project.title,
+              code: "UNFINISHED",
+              target: null,
+              account: null,
+              name: null,
+              title: null,
               count: 1,
             },
           ],
@@ -1219,13 +1219,11 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   expect(secrets.at(-1)).toMatchObject({ reviewedKey: kid, reviewedEpoch: 1 });
   await expect(
     page.getByText(
-      `Couldn’t load a shared project from Robin Diaz (${task.id}). Refresh to try again`
+      "The key of a shared project from Robin Diaz can’t be trusted, so it stays closed"
     )
   ).toBeVisible();
   await expect(
-    page.getByText(
-      `Couldn’t check the key for Jordan Lee. Sharing updates for “${project.title}” are paused. Refresh to try again`
-    )
+    page.getByText("A sharing change isn’t finished. Refresh, then check who still has access")
   ).toBeVisible();
   await accountMenu(page).click();
   await page.getByRole("button", { name: "Settings" }).click();
