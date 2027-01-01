@@ -13,7 +13,7 @@ use crate::server::{Api, Server};
 use crate::state::State;
 use crate::sync::read::open_record;
 use crate::sync::send::{Outgoing, Upload};
-use crate::sync::{Copy, FILES_PER_SYNC, Held, Resent};
+use crate::sync::{Copy, EarlierRings, FILES_PER_SYNC, Held, Resent};
 
 impl State {
     /// Sends what the server lost, for example because it was restored from a backup.
@@ -183,12 +183,62 @@ impl State {
             .collect()
     }
 
+    pub(super) fn preserve_missing(&mut self, current: &HashSet<Uuid>) {
+        let earlier = EarlierRings::new();
+        let missing: Vec<_> = self
+            .record_snapshots
+            .keys()
+            .copied()
+            .filter(|id| !current.contains(id) && !self.lost_copies.contains(id))
+            .filter(|id| self.owned_snapshot_target(*id, &earlier).is_some())
+            .collect();
+        if !self.restore_pull {
+            self.check_gone.extend(missing.iter().copied());
+        }
+        self.lost_copies.extend(missing);
+    }
+
+    pub(super) async fn forget_observed_deletions<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+    ) {
+        let gone = std::mem::take(&mut self.check_gone);
+        if self.restore_pull {
+            return;
+        }
+        let earlier = EarlierRings::new();
+        for id in gone {
+            let Some(target) = self.owned_snapshot_target(id, &earlier) else {
+                continue;
+            };
+            let kind = match target.kind {
+                milestones_contracts::SharedKindDto::Goal => RecordKind::Goal,
+                milestones_contracts::SharedKindDto::Project => RecordKind::Project,
+            };
+            if self.has_usable_private_record(kind, target.id)
+                && (store.is_deleted(self.account, super::shared(target))
+                    || store.belongs(kind.as_str(), target.id, self.account, self.account))
+            {
+                api.0.drop_kept(id).await;
+                self.lost_copies.remove(&id);
+                self.record_snapshots.remove(&id);
+            }
+        }
+    }
+
+    pub(super) fn may_rewind_private_copy(&self, private: bool) -> bool {
+        private && self.lost_copies.is_empty()
+    }
+
     pub fn require_recovered(&self) -> Result<(), Fault> {
         if !self.resent.is_empty()
+            || !self.lost_copies.is_empty()
             || self
                 .spaces
                 .values()
-                .any(|held| held.copy == Copy::Preserved)
+                .chain(self.deferred.values())
+                .any(|held| held.info.owner.id == self.account && held.has_preserved_copy())
         {
             return Err(Fault::rule(
                 "Some records still need recovery. Keep this device’s copy before changing encryption.",
@@ -198,19 +248,57 @@ impl State {
         Ok(())
     }
 
-    /// Never offer the account's private recovery action for a shared space or while
-    /// an interrupted replay still needs the old copy.
-    pub fn private_fork(&self) -> Option<Uuid> {
-        let held = self.spaces.get(&self.account)?;
-        (held.copy == Copy::Preserved && !self.resent.iter().any(|lost| lost.space == self.account))
-            .then_some(held.info.history)
+    pub(crate) fn earlier_copies(&self) -> Vec<(Uuid, Uuid)> {
+        let mut copies: Vec<_> = self
+            .spaces
+            .values()
+            .chain(self.deferred.values())
+            .filter(|held| held.info.owner.id == self.account && held.has_preserved_copy())
+            .map(|held| (held.info.id, held.info.history))
+            .collect();
+        copies.extend(
+            self.lost_copies
+                .iter()
+                .filter(|id| !self.spaces.contains_key(id) && !self.deferred.contains_key(id))
+                .map(|id| (*id, Uuid::nil())),
+        );
+        copies.sort_unstable_by_key(|(id, _)| *id);
+        if self.resent.iter().any(|row| {
+            copies
+                .binary_search_by_key(&row.space, |(id, _)| *id)
+                .is_ok()
+        }) {
+            copies.clear();
+        }
+        copies
     }
 
-    pub fn accepted_server_copy(&mut self) {
-        if let Some(held) = self.spaces.get_mut(&self.account) {
-            // This session already read the current history. Rebuild a complete cache
-            // from zero at the next unlock, never an incremental fragment.
-            held.copy = Copy::Dropped;
+    pub(crate) fn archive_context(
+        &self,
+        excluded: &HashSet<Uuid>,
+    ) -> impl Iterator<Item = (Uuid, super::RecordKey)> {
+        self.spaces
+            .values()
+            .filter(|held| held.info.owner.id == self.account && !excluded.contains(&held.info.id))
+            .flat_map(|held| {
+                held.records.iter().filter_map(|(key, row)| {
+                    (row.usable && !row.removed).then_some((held.info.id, *key))
+                })
+            })
+    }
+
+    pub(crate) fn accepted_server_copy(&mut self, spaces: &[Uuid]) {
+        for id in spaces {
+            if let Some(held) = self
+                .spaces
+                .get_mut(id)
+                .or_else(|| self.deferred.get_mut(id))
+            {
+                // Rebuild the complete cache from zero on the next unlock.
+                held.copy = Copy::Dropped;
+            }
+            self.record_snapshots.remove(id);
+            self.lost_copies.remove(id);
         }
     }
 }

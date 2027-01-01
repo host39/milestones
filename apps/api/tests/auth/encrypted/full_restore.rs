@@ -1,5 +1,6 @@
 //! Exercise an installation restore on a separate PostgreSQL database, including RSAuth tables.
 
+use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 
 use futures_util::FutureExt;
@@ -77,6 +78,93 @@ async fn create_snapshot(
         )))
         .await?;
     Ok(snapshot)
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn restore_keeps_missing_owned_shares_only_in_the_earlier_archive(
+    source: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&source, true).await?;
+    let settings = settings();
+    let live = server(source.clone(), settings.clone()).await;
+    let member = register(&live, "root", Some(SETUP)).await;
+    let owner = register(&live, "gardener", None).await;
+    let wires = [line(&live, &owner, false), line(&live, &member, false)];
+    let [(first, keys), (second, other_keys)] =
+        lies::friends([&wires[0], &wires[1]], [&owner, &member]).await;
+    let seen = first.seen().await;
+    let other_seen = second.seen().await;
+    let copies = wires.map(|wire| wire.copies);
+    drop((first, second, live));
+
+    let options = source.connect_options().as_ref().clone();
+    let mut admin = PgConnection::connect_with(&options.clone().database("postgres")).await?;
+    let snapshot = create_snapshot(source, &options, &mut admin).await?;
+    let result = AssertUnwindSafe(Box::pin(async {
+        let current = DbPool::connect_with(options.clone()).await?;
+        let live = server(current.clone(), settings.clone()).await;
+        let wire = resume(&copies[0], &live, &owner);
+        let device = Engine::open(wire.clone(), me(&owner), keys.clone(), Some(seen))
+            .await
+            .expect("same default vault");
+        let peer = Engine::open(
+            resume(&copies[1], &live, &member),
+            me(&member),
+            other_keys,
+            Some(other_seen),
+        )
+        .await
+        .expect("peer opens");
+
+        let (owned, tasks) = lies::project(&device, "Orchard", "Plant pear trees").await;
+        lies::share(&device, owned, "root", &peer).await;
+        let (guest, guest_tasks) = lies::project(&peer, "Workshop", "Repair tools").await;
+        lies::share(&peer, guest, "gardener", &device).await;
+        device.sync().await.expect("cache both shared projects");
+        assert_eq!(titles(&device, &guest_tasks).await, ["Repair tools"]);
+        let seen = device.seen().await;
+        assert!(seen.record_snapshots.contains_key(&owned));
+        assert!(seen.record_snapshots.contains_key(&guest));
+        let earlier = wire.kept(owned).await;
+        assert!(!earlier.is_empty());
+        drop((device, peer, live));
+
+        let recovered = DbPool::connect_with(options.database(&snapshot)).await?;
+        restore::end_access(&recovered).await?;
+        let restored = server(recovered.clone(), settings).await;
+        let owner = login(&restored, "gardener", PASSWORD).await;
+        let restarted = resume(&copies[0], &restored, &owner);
+        let reopened = Engine::open(restarted.clone(), me(&owner), keys, Some(seen))
+            .await
+            .expect("same-key device reopens after restore");
+        assert_eq!(
+            try_ask(&reopened, "GET", &tasks, "", Value::Null)
+                .await
+                .status,
+            404
+        );
+        assert_eq!(restarted.kept(owned).await, earlier);
+
+        let (archive, _) = reopened
+            .previous_backup()
+            .await
+            .expect("earlier owner copy");
+        let (preview, plan) =
+            milestones_backup::merge::plan(Cursor::new(archive), me(&owner).id, |_, _| Ok(None))
+                .expect("earlier archive passes merge validation");
+        assert!(preview.full_digest.is_none());
+        assert_eq!((plan.data().projects.len(), plan.data().work.len()), (1, 1));
+        assert_eq!(plan.data().projects[0].id(), owned);
+        assert_eq!(plan.data().projects[0].fields().title, "Orchard");
+        assert_eq!(plan.data().work[0].1.fields().title, "Plant pear trees");
+        assert!(lies::sealed_in(&recovered, owned).await.is_empty());
+        assert!(!lies::has_key(&recovered, owned, me(&member).id).await);
+        Ok::<(), BoxError>(())
+    }))
+    .catch_unwind()
+    .await;
+    finish_snapshot(&mut admin, &snapshot, result).await
 }
 
 async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxError> {
@@ -325,6 +413,14 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
     })
     .catch_unwind()
     .await;
+    finish_snapshot(&mut admin, &snapshot, result).await
+}
+
+async fn finish_snapshot(
+    admin: &mut PgConnection,
+    snapshot: &str,
+    result: std::thread::Result<Result<(), BoxError>>,
+) -> Result<(), BoxError> {
     admin
         .execute(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE \"{snapshot}\" WITH (FORCE)"

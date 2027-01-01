@@ -173,6 +173,8 @@ impl<S: Server> Engine<S> {
         state.restored_at = seen.restored_at;
         state.sealed_groups = seen.sealed_groups;
         state.record_snapshots = seen.record_snapshots;
+        state.earlier_group_rings = seen.earlier_group_rings;
+        state.lost_copies = seen.lost_copies;
         state.groups = groups;
         state.name = me.name;
         state.username = me.username;
@@ -559,10 +561,9 @@ impl<S: Server> Engine<S> {
                 self.store.orphaned_tasks(self.account),
             ))
             .chain(state.missing_files(&self.store))
-            .chain(
-                (state.went_back || state.restored_at.is_some())
-                    .then(|| Problem::went_back(state.private_fork().map(|_| self.account))),
-            )
+            .chain((state.went_back || state.restored_at.is_some()).then(|| {
+                Problem::went_back((!state.earlier_copies().is_empty()).then_some(self.account))
+            }))
             .chain(state.closed.iter().cloned())
             .chain(state.invitation_problems.iter().cloned())
             .chain(state.waiting.iter().cloned())

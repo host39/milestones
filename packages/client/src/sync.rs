@@ -26,6 +26,8 @@ mod restore;
 mod send;
 mod snapshot;
 
+pub(crate) use snapshot::EarlierRings;
+
 pub(crate) use read::open_record;
 pub(crate) use send::Upload;
 
@@ -250,6 +252,8 @@ impl State {
     /// Reads everything that changed on the server. Nothing may be waiting for upload.
     pub async fn pull<S: Server>(&mut self, api: &Api<'_, S>, store: &Store) -> Result<(), Fault> {
         self.behind = true;
+        self.restore_pull = false;
+        self.check_gone.clear();
         self.ending.clear();
         let mut retry = None;
         let before = loop {
@@ -269,6 +273,8 @@ impl State {
         self.check_targets();
         self.show_spaces(store);
         self.apply(store);
+        self.forget_observed_deletions(api, store).await;
+        self.went_back |= !self.lost_copies.is_empty();
         self.name_authors(api, store).await?;
         if !api.0.hosted() {
             self.circle.save(api, &self.ring).await?;
@@ -311,9 +317,17 @@ impl State {
                 .get(&info.id)
                 .or_else(|| self.deferred.get(&info.id))
                 .is_some_and(|held| held.info.history != info.history)
+                || self
+                    .record_snapshots
+                    .get(&info.id)
+                    .is_some_and(|saved| saved.history != info.history)
         });
+        self.restore_pull |= restored;
         self.went_back |= restored;
         let current: HashSet<Uuid> = spaces.iter().map(|space| space.id).collect();
+        if !api.0.hosted() {
+            self.preserve_missing(&current);
+        }
         let gone = |id: &Uuid| !current.contains(id);
         let gone: Vec<Uuid> = self
             .spaces
@@ -330,7 +344,8 @@ impl State {
             {
                 // A restored installation can be older than an invitation this device accepted.
                 // Keep its sealed copy separate even though the workspace can no longer open it.
-                let keep = restored
+                let keep = self.restore_pull
+                    || self.lost_copies.contains(&id)
                     || held.has_preserved_copy()
                     || self
                         .closed
@@ -342,7 +357,7 @@ impl State {
                 }
             }
         }
-        Ok((spaces, private))
+        Ok((spaces, self.may_rewind_private_copy(private)))
     }
 
     /// Reconcile invitations and a group created between the group and space reads.

@@ -26,6 +26,47 @@ function cachedHistory(row: Row): string | undefined {
   }
 }
 
+function reviewedCopies(copies: string) {
+  let entries: unknown;
+  try {
+    entries = JSON.parse(copies);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(entries) || !entries.length) return;
+  const reviewed = new Map<string, unknown[]>();
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2) return;
+    const [space, rows] = entry;
+    if (typeof space !== "string" || !space || reviewed.has(space)) return;
+    if (!Array.isArray(rows) || !rows.length) return;
+    reviewed.set(space, rows);
+  }
+  return reviewed;
+}
+
+function matchReviewed(
+  store: IDBObjectStore,
+  key: [account: string, identity: string, space: string],
+  lease: string,
+  rows: unknown[],
+  matched: () => void
+) {
+  const marker: IDBRequest<Marker | undefined> = store.get(key);
+  marker.onsuccess = () => {
+    const complete = marker.result?.complete;
+    if (marker.result?.lease !== lease || complete?.identity !== key[1]) return;
+    if (complete.count !== rows.length) return;
+    const active = IDBKeyRange.bound(key, [...key, []], true, true);
+    const request: IDBRequest<Row[]> = store.getAll(active);
+    request.onsuccess = () => {
+      const current = request.result.sort((a, b) => a.seq - b.seq);
+      if (current.length !== rows.length || current.at(-1)?.seq !== complete.seq) return;
+      if (current.every((row, index) => row.record === JSON.stringify(rows[index]))) matched();
+    };
+  };
+}
+
 let opening: Promise<IDBDatabase> | undefined;
 
 function result<T>(request: IDBRequest<T>) {
@@ -304,22 +345,45 @@ export function recordCache(account: string, place: string, before: string | und
       if (leases.get(space) === session) leases.delete(space);
       return false;
     },
-    async forgetReviewed(space: string, expected: string) {
-      const session = leases.get(space);
-      if (account !== space || !session || session.replace) return false;
+    async forgetReviewed(copies: string) {
+      const reviewed = reviewedCopies(copies);
+      if (!reviewed) return false;
+      const expected = before;
+      const cacheIdentity = identity;
+      const selected = new Map<string, string>();
+      for (const space of reviewed.keys()) {
+        const session = leases.get(space);
+        if (!session || session.replace) return false;
+        selected.set(space, session.lease);
+      }
+
       let removed = false;
-      await access(space, (store, rows, marker) => {
-        if (marker?.lease !== session.lease || marker.complete?.identity !== identity) return;
-        const request: IDBRequest<Row[]> = store.getAll(rows);
-        request.onsuccess = () => {
-          const current = request.result.sort((a, b) => a.seq - b.seq);
-          if (!current.length || `[${current.map((row) => row.record).join(",")}]` !== expected)
+      await locked(account, (store) => {
+        const remaining = reviewed.entries();
+        // Read one space at a time. Only the final match queues the deletes in this transaction.
+        function checkNext() {
+          const entry = remaining.next();
+          if (entry.done) {
+            for (const space of selected.keys())
+              store.delete(under(account, cacheIdentity, spaceKey(space)));
+            removed = true;
             return;
-          store.delete(under(account, identity, spaceKey(space)));
-          removed = true;
+          }
+          const [space, rows] = entry.value;
+          const lease = selected.get(space);
+          if (lease)
+            matchReviewed(store, [account, cacheIdentity, spaceKey(space)], lease, rows, checkNext);
+        }
+        const seen = store.transaction.objectStore(memory).get(place);
+        seen.onsuccess = () => {
+          if (seen.result === expected) checkNext();
         };
       });
-      if (removed) leases.delete(space);
+      if (removed) {
+        for (const [space, lease] of selected) {
+          if (leases.get(space)?.lease === lease) leases.delete(space);
+        }
+      }
       return removed;
     },
     async dropKept(space: string) {

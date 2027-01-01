@@ -31,7 +31,7 @@ The [local AI connector](./mcp.md#backups) can also save a checked backup on you
 
 A server restore may bring back older records, keys or shares. An account the server can open opens automatically. When a private account sees older vault information or sharing history, ask the administrator to confirm the restore before accepting it. The device still needs one of the restored vault’s unlock methods. Review the current members before sharing again, since a restored copy can bring back earlier members.
 
-When the app reports missing work or conflicts, review the server’s current records. You can save the available earlier private planning copy from the recovery notice. Earlier shared copies can stay on the device for recovery work. This release offers no automatic shared replay and no way to open or export an earlier shared copy. **Signing out clears the copies kept by this browser.** Read the recovery notice before signing out or clearing site data.
+When the app reports missing work or conflicts, review the server’s current records. The recovery notice can save one merge-only ZIP with verified earlier planning records from goals and projects you own, including a space missing from the restored server. Work shared with you, attachments, comments and status updates are excluded. **Keep Server Version** deletes the reviewed local copies together after you confirm the ZIP. **Signing out clears the copies kept by this browser.** Read the recovery notice before signing out or clearing site data.
 
 The Android app can also show the restore notice. If missing work was saved on your phone, keep Milestones installed and leave its app data in place. To download an earlier ZIP, use a browser that saved its own copy of the work before the restore.
 

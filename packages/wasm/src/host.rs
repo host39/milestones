@@ -51,7 +51,7 @@ extern "C" {
     async fn drop_space(this: &Host, space: String) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = forgetReviewed)]
-    async fn forget(this: &Host, space: String, records: String) -> Result<JsValue, JsValue>;
+    async fn forget(this: &Host, copies: String) -> Result<JsValue, JsValue>;
 }
 
 pub fn payload(body: JsValue) -> Payload {
@@ -165,11 +165,11 @@ impl Server for Host {
         let _ = Host::drop_space(self, space.to_string()).await;
     }
 
-    async fn forget_reviewed(&self, space: Uuid, expected: &[SealedRecordDto]) -> bool {
-        let Ok(records) = serde_json::to_string(expected) else {
+    async fn forget_reviewed(&self, expected: &[(Uuid, Vec<SealedRecordDto>)]) -> bool {
+        let Ok(copies) = serde_json::to_string(expected) else {
             return false;
         };
-        Host::forget(self, space.to_string(), records)
+        Host::forget(self, copies)
             .await
             .is_ok_and(|value| value.as_bool() == Some(true))
     }

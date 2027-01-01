@@ -311,3 +311,84 @@ test("different sign-in names do not displace each other's shared cache", async 
   expect(await read(page)).toEqual(["reviewed"]);
   expect(await read(other)).toEqual(["other-copy"]);
 });
+
+test("discard checks every reviewed space before deleting any copy or checkpoint", async ({
+  page,
+}) => {
+  await open(page, "identity");
+  const result = await page.evaluate(async () => {
+    const cache = window.cache;
+    const spaces = ["account", "project", "other"];
+    const row = (id: string, seq: number) => ({ kind: "task", id, cachedHistory: "history", seq });
+    const reviewed = spaces.slice(0, 2).map((id) => [id, [row(id, 2)]]);
+    const discard = (copies: unknown) => cache.forgetReviewed(JSON.stringify(copies));
+    const inspect = async () =>
+      Promise.all(
+        spaces.map(async (id) => ({
+          copy: JSON.parse(await cache.kept(id)),
+          checkpoint: JSON.parse(await cache.keptCheckpoint(id, "history", "1")),
+        }))
+      );
+    for (const id of spaces) {
+      await cache.kept(id);
+      await cache.keep(id, "0", JSON.stringify([row(id, 1)]));
+      await cache.keep(id, "1", JSON.stringify([row(id, 2)]), "history/1");
+    }
+    const before = await inspect();
+    const empty = await discard([]);
+    const duplicate = await discard([reviewed[0], reviewed[0]]);
+    const stale = await discard([reviewed[0], ["project", [row("changed", 2)]]]);
+    const retained = await inspect();
+    const removed = await discard(reviewed);
+    return { before, empty, duplicate, stale, retained, removed, after: await inspect() };
+  });
+  expect(result.empty).toBe(false);
+  expect(result.duplicate).toBe(false);
+  expect(result.stale).toBe(false);
+  expect(result.retained).toEqual(result.before);
+  for (const saved of result.before) {
+    expect(saved).toMatchObject({ copy: [{ seq: 2 }], checkpoint: [{ seq: 1 }] });
+  }
+  expect(result.removed).toBe(true);
+  expect(result.after).toEqual([
+    { copy: [], checkpoint: [] },
+    { copy: [], checkpoint: [] },
+    result.before[2],
+  ]);
+});
+
+test("discard requires the current reader and observation even when the rows still match", async ({
+  page,
+  context,
+}) => {
+  await open(page, "identity");
+  const selected = ["account", "project"];
+  const rows = [{ id: "one", kind: "task", seq: 1 }];
+  const copies = JSON.stringify(selected.map((id) => [id, rows]));
+  await page.evaluate(
+    async ({ selected, rows }) => {
+      for (const id of selected) {
+        await window.cache.kept(id);
+        await window.cache.keep(id, "0", JSON.stringify(rows));
+      }
+    },
+    { selected, rows }
+  );
+
+  const other = await context.newPage();
+  await open(other, "identity");
+  const readCopy = (tab: Page, id: string) => tab.evaluate((id) => window.cache.kept(id), id);
+  expect(await readCopy(other, "project")).toBe(JSON.stringify(rows));
+  expect(await page.evaluate((copies) => window.cache.forgetReviewed(copies), copies)).toBe(false);
+  expect(await readCopy(page, "project")).toBe(JSON.stringify(rows));
+  expect(await other.evaluate(() => window.cache.remember("{}"))).toBe(true);
+  expect(await page.evaluate((copies) => window.cache.forgetReviewed(copies), copies)).toBe(false);
+
+  expect(await readCopy(other, "account")).toBe(JSON.stringify(rows));
+  const accountOnly = JSON.stringify([["account", rows]]);
+  expect(await other.evaluate((copies) => window.cache.forgetReviewed(copies), accountOnly)).toBe(
+    true
+  );
+  expect(await readCopy(other, "account")).toBe("[]");
+  expect(await readCopy(other, "project")).toBe(JSON.stringify(rows));
+});
