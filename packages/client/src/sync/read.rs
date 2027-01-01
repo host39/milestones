@@ -1,7 +1,12 @@
-//! Reads and opens the sealed records of a space.
+//! Reads and opens the sealed records of the listed spaces.
 
-use milestones_contracts::sealed::{SealedRecordDto, SpaceDto};
-use milestones_core::domains::sealed::RecordKind;
+use std::collections::{HashMap, HashSet};
+
+use milestones_contracts::sealed::{
+    ReadRecordsRequest, RecordPositionDto, SealedRecordDto, SpaceDto, SpaceRecordsDto,
+};
+use milestones_core::domains::sealed::{MAX_RECORD_READ_SPACES, RecordKind};
+use milestones_device::rows::ProjectRow;
 use rsauth::vault::{Envelope, Keys, VaultError};
 use uuid::Uuid;
 
@@ -10,8 +15,14 @@ use crate::keys::open;
 use crate::problem::Problem;
 use crate::server::{Api, Reply, Server};
 use crate::state::State;
-use crate::sync::{Copy, Held, Kept, Opened, PAGE, RecordKey, Resent, SEALED};
-use milestones_device::rows::ProjectRow;
+use crate::sync::{Copy, FILES_PER_SYNC, Held, Kept, Opened, RecordKey, Resent, SEALED};
+
+struct Reading {
+    held: Held,
+    // A complete reread may contain records sealed under earlier group keys.
+    admit: bool,
+    earlier: Option<Vec<SealedRecordDto>>,
+}
 
 /// A position before the backup belongs to both histories. A position after the backup
 /// can only use the normal rewind when no device has written on the new history yet.
@@ -23,6 +34,13 @@ fn diverged(info: &SpaceDto, previous: Uuid, seq: i64, private: bool) -> bool {
         return true;
     }
     seq > info.restore_seq && (!private || info.seq > info.restore_seq)
+}
+
+fn sharing_changed() -> Fault {
+    Fault::rule(
+        "Sharing changed while reading your records. Try again.",
+        "SHARING_CONFLICT",
+    )
 }
 
 pub(crate) fn open_record(
@@ -44,15 +62,56 @@ pub(crate) fn open_record(
     )
 }
 
+fn incomplete_records() -> Fault {
+    Fault::Refused(Reply::error(
+        503,
+        "The server did not finish sending this space. Try again.".to_owned(),
+        "TEMPORARILY_UNAVAILABLE",
+    ))
+}
+
 impl State {
-    /// Opens what is new in one space.
-    pub(super) async fn read_space<S: Server>(
+    pub(super) async fn read_spaces<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        spaces: Vec<SpaceDto>,
+        private: bool,
+    ) -> Result<(), Fault> {
+        let mut reading = Vec::with_capacity(spaces.len());
+        let result = async {
+            for info in spaces {
+                if let Some(previous) = self.deferred.remove(&info.id) {
+                    self.spaces.insert(info.id, previous);
+                }
+                if let Some(space) = self.prepare(api, info, private).await? {
+                    reading.push(Some(space));
+                }
+            }
+            self.read_pages(api, &mut reading).await
+        }
+        .await;
+        let mut file_budget = FILES_PER_SYNC;
+        for mut space in reading.into_iter().flatten() {
+            if result.is_ok() {
+                if space.held.seq >= space.held.info.seq {
+                    self.finish(api, &mut space, &mut file_budget).await;
+                } else {
+                    // An incomplete group read must not advance its key ring checkpoint.
+                    space.held.cache_position = None;
+                }
+                space.held.info.seq = space.held.seq;
+            }
+            self.spaces.insert(space.held.info.id, space.held);
+        }
+        result
+    }
+
+    async fn prepare<S: Server>(
         &mut self,
         api: &Api<'_, S>,
         info: SpaceDto,
         private: bool,
-        file_budget: &mut usize,
-    ) -> Result<(), Fault> {
+    ) -> Result<Option<Reading>, Fault> {
         let id = info.id;
         if self
             .spaces
@@ -64,7 +123,7 @@ impl State {
             if let Some(held) = self.spaces.remove(&id) {
                 self.forget(held);
             }
-            return Ok(());
+            return Ok(None);
         }
         let mut held = match self.spaces.remove(&id) {
             Some(held) if diverged(&info, held.info.history, held.seq, private) => {
@@ -90,67 +149,177 @@ impl State {
             Some(held) => Held { info, ..held },
             None => Held::new(info),
         };
-        let result = self
-            .read_records(api, &mut held, private, file_budget)
-            .await;
-        if result.is_ok() {
-            held.info.seq = held.seq;
-        }
-        self.spaces.insert(id, held);
-        result
+        let earlier = match self.read_kept(api, &mut held, private).await {
+            Ok(earlier) => earlier,
+            Err(fault) => {
+                self.give_up(api, held, fault).await?;
+                return Ok(None);
+            }
+        };
+        let admit = held.is_shared() && held.seq > 0;
+        Ok(Some(Reading {
+            held,
+            admit,
+            earlier,
+        }))
     }
 
-    async fn read_records<S: Server>(
+    async fn read_pages<S: Server>(
         &mut self,
         api: &Api<'_, S>,
-        held: &mut Held,
-        private: bool,
-        file_budget: &mut usize,
+        reading: &mut [Option<Reading>],
     ) -> Result<(), Fault> {
-        let id = held.info.id;
-        let earlier = self.read_kept(api, held, private).await?;
-        let through = held.info.seq;
-        // A complete reread may contain records sealed under earlier group keys.
-        let admit = held.is_shared() && held.seq > 0;
-        while held.seq < through {
-            let after = held.seq;
-            let path = format!("{SEALED}/spaces/{id}/records?after={after}&limit={PAGE}");
-            let mut page: Vec<SealedRecordDto> = api.list(path).await?;
-            if page.first().is_none_or(|record| {
-                record.seq <= after || (held.is_shared() && record.seq > through)
-            }) || !page.windows(2).all(|rows| rows[0].seq < rows[1].seq)
-            {
-                return Err(Fault::Refused(Reply::error(
-                    503,
-                    "The server did not finish sending this space. Try again.".to_owned(),
-                    "TEMPORARILY_UNAVAILABLE",
-                )));
+        let mut stopped = HashSet::new();
+        loop {
+            let batch: Vec<_> = reading
+                .iter()
+                .enumerate()
+                .filter_map(|(index, space)| {
+                    let held = &space.as_ref()?.held;
+                    let id = held.info.id;
+                    (held.seq < held.info.seq && !stopped.contains(&id)).then_some((
+                        index,
+                        RecordPositionDto {
+                            id,
+                            after: held.seq,
+                        },
+                    ))
+                })
+                .take(MAX_RECORD_READ_SPACES)
+                .collect();
+            if batch.is_empty() {
+                return Ok(());
             }
-            if held.is_shared() {
-                page.truncate(page.partition_point(|record| record.seq <= through));
-            }
-            if held.copy == Copy::Whole
-                && id == self.account
-                && page
+            let request = ReadRecordsRequest {
+                spaces: batch.iter().map(|&(_, position)| position).collect(),
+            };
+            let answer: Vec<SpaceRecordsDto> =
+                api.post_list(format!("{SEALED}/records"), &request).await?;
+            if answer.is_empty() {
+                if batch
                     .iter()
-                    .any(|record| record.kind == RecordKind::Inbox.as_str() && record.removed)
-            {
-                // Keep the last sealed copy until the account can be read again.
-                held.copy = Copy::Dropped;
-            }
-            // Verify removals before overwriting the last local copy.
-            self.open_page(api, held, &page, admit).await?;
-            if held.copy == Copy::Whole {
-                for record in &mut page {
-                    record.cached_history = Some(held.info.history);
+                    .any(|(_, position)| position.id == self.account)
+                {
+                    // The account's own space cannot disappear from its active vault.
+                    return Err(incomplete_records());
                 }
-                if api.0.keep(id, after, &page).await {
-                    held.cache_position = Some(held.seq);
-                } else {
-                    held.copy = Copy::Dropped;
+                // Removals between the two requests can leave a whole batch without records.
+                stopped.extend(batch.iter().map(|(_, position)| position.id));
+                continue;
+            }
+            let mut asked: HashMap<_, _> = batch
+                .into_iter()
+                .map(|(index, position)| (position.id, (index, position.after)))
+                .collect();
+            let mut pages = Vec::with_capacity(answer.len());
+            for page in answer {
+                let (index, after) = asked.remove(&page.space_id).ok_or_else(|| {
+                    Fault::Answer("unexpected space in a records page".to_owned())
+                })?;
+                if page
+                    .records
+                    .first()
+                    .is_none_or(|record| record.seq <= after)
+                    || !page
+                        .records
+                        .windows(2)
+                        .all(|rows| rows[0].seq < rows[1].seq)
+                {
+                    return Err(Fault::Answer(
+                        "invalid positions in a records page".to_owned(),
+                    ));
+                }
+                pages.push((index, after, page.records));
+            }
+            pages.sort_unstable_by_key(|(index, _, _)| *index);
+            for (index, after, mut page) in pages {
+                let space = reading[index].as_mut().expect("validated records space");
+                if space.held.is_shared() {
+                    page.truncate(page.partition_point(|record| record.seq <= space.held.info.seq));
+                }
+                if page.is_empty() {
+                    let space = reading[index].take().expect("validated records space");
+                    self.give_up(api, space.held, incomplete_records()).await?;
+                    continue;
+                }
+                if let Err(fault) = self.keep_page(api, space, after, page).await {
+                    let space = reading[index].take().expect("validated records space");
+                    self.give_up(api, space.held, fault).await?;
                 }
             }
         }
+    }
+
+    async fn keep_page<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        space: &mut Reading,
+        after: i64,
+        mut page: Vec<SealedRecordDto>,
+    ) -> Result<(), Fault> {
+        let held = &mut space.held;
+        let id = held.info.id;
+        if held.copy == Copy::Whole
+            && id == self.account
+            && page
+                .iter()
+                .any(|record| record.kind == RecordKind::Inbox.as_str() && record.removed)
+        {
+            // Keep the last sealed copy until the account can be read again.
+            held.copy = Copy::Dropped;
+        }
+        // Verify removals before overwriting the last local copy.
+        self.open_page(api, held, &page, space.admit).await?;
+        if held.copy == Copy::Whole {
+            for record in &mut page {
+                record.cached_history = Some(held.info.history);
+            }
+            if api.0.keep(id, after, &page).await {
+                held.cache_position = Some(held.seq);
+            } else {
+                held.copy = Copy::Dropped;
+            }
+        }
+        Ok(())
+    }
+
+    async fn give_up<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        held: Held,
+        fault: Fault,
+    ) -> Result<(), Fault> {
+        let id = held.info.id;
+        if held.info.owner.id == self.account {
+            self.spaces.insert(id, held);
+            return Err(fault);
+        }
+        if fault.is_temporary_read() || fault.code() == "SHARING_CONFLICT" {
+            self.closed.push(Problem::unavailable(&held.info));
+            let mut previous = Held::new(held.info.clone());
+            if held.has_preserved_copy() {
+                previous.copy = Copy::Preserved;
+            }
+            self.deferred.insert(id, previous);
+            self.forget(held);
+        } else if fault.is_missing() {
+            // A seat can disappear while the device is reading its group.
+            self.forget(held);
+            api.0.drop_kept(id).await;
+        } else {
+            self.spaces.insert(id, held);
+            return Err(fault);
+        }
+        Ok(())
+    }
+
+    async fn finish<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        space: &mut Reading,
+        file_budget: &mut usize,
+    ) {
+        let held = &mut space.held;
         // Successful replays of other rows advance the restored server. On a
         // restart this looks like a fork, so do not resend anything automatically.
         // Still name attachments missing from the restored records.
@@ -159,14 +328,13 @@ impl State {
             && held.has_preserved_copy()
             && !held.earlier_files.finished
         {
-            let rows = match earlier {
+            let rows = match space.earlier.take() {
                 Some(rows) => rows,
-                None => api.0.kept(id).await,
+                None => api.0.kept(held.info.id).await,
             };
             self.read_earlier_files(held, &rows, file_budget);
         }
         self.find_lost(held);
-        Ok(())
     }
 
     /// Opens the copy of the last start. Returns it when it belongs to another history.
@@ -245,15 +413,16 @@ impl State {
         }
         let space = held.info.id;
         let lookup = (space, kid.to_owned());
+        if held.is_shared() && held.info.owner.id != self.account {
+            // A failed guest page keeps its trusted copy and retries with a fresh group view.
+            return Err(sharing_changed());
+        }
         if self.unknown.contains(&lookup) {
             return Ok(Err(VaultError::OtherKey));
         }
         if held.is_shared() {
             self.unknown.insert(lookup);
-            return Err(Fault::rule(
-                "Sharing changed while reading your records. Try again.",
-                "SHARING_CONFLICT",
-            ));
+            return Err(sharing_changed());
         }
         self.require_current_key(api).await?;
         let key = held.key(self, kid);

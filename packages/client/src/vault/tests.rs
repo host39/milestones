@@ -445,13 +445,11 @@ fn first_sign_in_creates_a_server_slot_and_refuses_plain_records() {
                         members: vec![],
                     }] } })
                 }
-                ("GET", path)
-                    if path.starts_with(&format!("{SEALED}/spaces/{}/records?", self.account)) =>
-                {
-                    json!({ "items": [{
+                ("POST", "/api/v1/sealed/records") => {
+                    json!({ "items": [{ "spaceId": self.account, "records": [{
                         "kind": "goal", "id": Uuid::from_u128(3), "version": 1, "seq": 1,
                         "content": { "item": { "title": "Plain goal" } }, "removed": false,
-                    }] })
+                    }] }] })
                 }
                 (_, path) => panic!("unexpected request {path}"),
             };

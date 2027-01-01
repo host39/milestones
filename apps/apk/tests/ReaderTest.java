@@ -949,7 +949,7 @@ public final class ReaderTest {
         assert server.sealed(server.sealedConnection("/api/auth/vault"), plain, "GET", null).equals(body);
         status = 200;
         body = "{}";
-        String records = "/api/v1/sealed/spaces/" + project + "/records?after=0&limit=1000";
+        String records = "/api/v1/sealed/records";
         assert server.sealed(server.sealedConnection(records), locked, "POST", "{\"sealed\":\"x\"}").equals("{}");
         assert connection.getURL().toString().equals(ORIGIN + records);
         assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);

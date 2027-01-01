@@ -301,7 +301,7 @@ async fn an_editor_changes_the_work_and_not_what_the_project_is(pool: DbPool) {
     ask(&owner, "DELETE", &member, "", Value::Null).await;
     owner.sync().await.expect("sync");
     assert_eq!(owner.problems().await, []);
-    let path = format!("/api/v1/sealed/spaces/{}/records?after=0", editor.space);
-    let refused = editor.device.client.get(&path).await;
-    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+    let reply = crate::sealed::record_page(&editor.device.client, editor.space, 0).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["total"], 0);
 }

@@ -30,7 +30,6 @@ pub(crate) use send::Upload;
 
 pub(crate) const SEALED: &str = "/api/v1/sealed";
 pub(crate) const INVITATION: &str = "invitation";
-const PAGE: usize = 1000;
 /// Recovery attempts each file independently. Bound the work on one synchronization.
 const FILES_PER_SYNC: usize = 16;
 
@@ -307,41 +306,7 @@ impl State {
                 }
             }
         }
-        let mut file_budget = FILES_PER_SYNC;
-        for info in spaces {
-            let id = info.id;
-            let owned = info.owner.id == self.account;
-            if let Some(previous) = self.deferred.remove(&id) {
-                self.spaces.insert(id, previous);
-            }
-            if let Err(fault) = self.read_space(api, info, private, &mut file_budget).await {
-                if owned {
-                    return Err(fault);
-                }
-                if fault.is_temporary_read()
-                    && let Some(held) = self.spaces.remove(&id)
-                {
-                    self.closed.push(Problem::unavailable(&held.info));
-                    let mut previous = Held::new(held.info.clone());
-                    if held.has_preserved_copy() {
-                        previous.copy = Copy::Preserved;
-                    }
-                    self.deferred.insert(id, previous);
-                    self.forget(held);
-                    continue;
-                }
-                if !fault.is_missing() {
-                    return Err(fault);
-                }
-                // A membership can disappear after listing, or the owner can
-                // finish removing the group seat before the membership itself.
-                // Discard just this guest copy, including any partially read page.
-                if let Some(held) = self.spaces.remove(&id) {
-                    self.forget(held);
-                }
-                api.0.drop_kept(id).await;
-            }
-        }
+        self.read_spaces(api, spaces, private).await?;
         self.check_targets();
         self.show_spaces(store);
         self.apply(store);

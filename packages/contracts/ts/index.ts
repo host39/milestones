@@ -33,6 +33,7 @@ import type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint
 import type { DependencyPath } from "@contracts/generated/DependencyPath";
 import type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 import type { EncryptionDto } from "@contracts/generated/EncryptionDto";
+import type { EnvelopeDto } from "@contracts/generated/EnvelopeDto";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { ExportRequest } from "@contracts/generated/ExportRequest";
 import type { FieldDto } from "@contracts/generated/FieldDto";
@@ -83,7 +84,9 @@ import type { ProviderGoalChatRequest } from "@contracts/generated/ProviderGoalC
 import type { ProviderProjectChatRequest } from "@contracts/generated/ProviderProjectChatRequest";
 import type { ProviderTaskChatRequest } from "@contracts/generated/ProviderTaskChatRequest";
 import type { ProviderViewChatRequest } from "@contracts/generated/ProviderViewChatRequest";
+import type { ReadRecordsRequest } from "@contracts/generated/ReadRecordsRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+import type { RecordPositionDto } from "@contracts/generated/RecordPositionDto";
 import type { RelocateTaskRequest } from "@contracts/generated/RelocateTaskRequest";
 import type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
@@ -92,11 +95,13 @@ import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { SaveAssistantReply } from "@contracts/generated/SaveAssistantReply";
 import type { SaveStatusUpdateRequest } from "@contracts/generated/SaveStatusUpdateRequest";
+import type { SealedRecordDto } from "@contracts/generated/SealedRecordDto";
 import type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 import type { SetAssigneesRequest } from "@contracts/generated/SetAssigneesRequest";
 import type { SharedDto } from "@contracts/generated/SharedDto";
 import type { SharedGoalDto } from "@contracts/generated/SharedGoalDto";
 import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
+import type { SpaceRecordsDto } from "@contracts/generated/SpaceRecordsDto";
 import type { StatusUpdateDto } from "@contracts/generated/StatusUpdateDto";
 import type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
@@ -391,6 +396,40 @@ export const encryptionSchema = z.strictObject({
   available: z.boolean(),
   encrypted: z.boolean(),
 }) satisfies z.ZodType<EncryptionDto>;
+
+const recordPositionSchema = z.strictObject({
+  id: z.uuid(),
+  after: z.number().int().nonnegative(),
+}) satisfies z.ZodType<RecordPositionDto>;
+
+export const readRecordsSchema = z.strictObject({
+  spaces: z
+    .array(recordPositionSchema)
+    .min(1)
+    .max(1000)
+    .refine((spaces) => new Set(spaces.map(({ id }) => id)).size === spaces.length),
+}) satisfies z.ZodType<ReadRecordsRequest>;
+
+const envelopeSchema = z.strictObject({
+  kid: z.string(),
+  sealed: z.string(),
+}) satisfies z.ZodType<EnvelopeDto>;
+
+const sealedRecordSchema = z.strictObject({
+  cachedHistory: z.uuid().optional(),
+  kind: z.string(),
+  id: z.uuid(),
+  version: z.number().int().positive(),
+  seq: z.number().int().positive(),
+  content: envelopeSchema,
+  removed: z.boolean(),
+  fileId: z.uuid().nullable(),
+}) satisfies z.ZodType<SealedRecordDto>;
+
+export const spaceRecordsSchema = z.strictObject({
+  spaceId: z.uuid(),
+  records: z.array(sealedRecordSchema),
+}) satisfies z.ZodType<SpaceRecordsDto>;
 
 export const mcpSettingsSchema = z.strictObject({
   enabled: z.boolean(),

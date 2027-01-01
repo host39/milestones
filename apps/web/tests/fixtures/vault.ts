@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { readRecordsSchema, spaceRecordsSchema } from "@milestones/contracts";
 import type { Page } from "@playwright/test";
 import type { SharingPage } from "@rsauth/contracts";
 import type { Change, Header, NewVault, RetiredKey, Rotation, Sharing } from "@rsauth/vault";
@@ -21,7 +22,7 @@ type RecordChange = {
   kind: string;
   id: string;
   version: number;
-  content: object;
+  content: { kid: string; sealed: string };
   removed?: boolean;
 };
 
@@ -78,6 +79,24 @@ class VaultServer {
       fileId: null,
       seq: ++this.seq,
     });
+  }
+
+  readRecords(id: string, input: unknown) {
+    const { spaces } = readRecordsSchema.parse(input);
+    const position = spaces.find((space) => space.id === id);
+    const rows = [...this.records.values()]
+      .filter((row) => position && row.seq > position.after)
+      .sort((a, b) => a.seq - b.seq)
+      .slice(0, 1000);
+    let used = 0;
+    const records = [];
+    for (const row of rows) {
+      used += Buffer.byteLength(row.content.kid) + Buffer.byteLength(row.content.sealed);
+      if (used > 4 * 1024 * 1024) break;
+      records.push(row);
+    }
+    const items = records.length ? [spaceRecordsSchema.parse({ spaceId: id, records })] : [];
+    return { items, total: items.length };
   }
 
   loseVault(startedOver: boolean) {
@@ -184,13 +203,8 @@ export async function encryption(page: Page, server = new VaultServer(), profile
         return route.fulfill({ json: { data: { spaces: [space] } } });
       case "invitations":
         return route.fulfill({ json: { items: [], total: 0 } });
-      case `spaces/${id}/records`: {
-        const after = Number(url.searchParams.get("after"));
-        const items = [...server.records.values()]
-          .filter((row) => row.seq > after)
-          .sort((a, b) => a.seq - b.seq);
-        return route.fulfill({ json: { items, total: items.length } });
-      }
+      case "records":
+        return route.fulfill({ json: server.readRecords(id, request.postDataJSON()) });
       case "backup-position":
         return route.fulfill({
           json: {

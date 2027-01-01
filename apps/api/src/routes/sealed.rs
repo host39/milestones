@@ -14,8 +14,9 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use milestones_contracts::sealed::{
     EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest, PersonDto,
-    SaveSealedRequest, SaveSpaceRequest, SavedRecordsDto, SavedSpaceDto, SealedChangeDto,
-    SealedRecordDto, SpaceDto, SpaceInvitationDto, SpaceMemberDto, SpaceTargetDto, SpacesDto,
+    ReadRecordsRequest, SaveSealedRequest, SaveSpaceRequest, SavedRecordsDto, SavedSpaceDto,
+    SealedChangeDto, SealedRecordDto, SpaceDto, SpaceInvitationDto, SpaceMemberDto,
+    SpaceRecordsDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
@@ -39,8 +40,6 @@ use uuid::Uuid;
 use crate::config::AppState;
 use crate::sealed::SharingAsker;
 
-/// Records in one answer, unless the device asks for fewer.
-const PAGE: u32 = 1000;
 /// Enough for the most changes at a usual size, or for a few of the largest.
 pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
 /// Shown for an account that was deleted while the request ran.
@@ -368,51 +367,39 @@ async fn delete_space(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-#[serde(deny_unknown_fields)]
-struct After {
-    /// The position of the last record the device has, or 0.
-    #[serde(default)]
-    #[param(default = 0, minimum = 0)]
-    after: i64,
-    #[param(default = 1000, minimum = 1, maximum = 1000)]
-    limit: Option<u32>,
-}
-
-/// The records of a space that changed after a position, in order. Ask again after the last one
-/// until the list is empty.
+/// The records that changed after the requested positions, grouped in request order.
 #[utoipa::path(
-    get, path = "/api/v1/sealed/spaces/{spaceId}/records", tag = "encryption",
-    operation_id = "listSealedRecords", security(("bearerAuth" = [])),
-    params(("spaceId" = Uuid, Path), After),
+    post, path = "/api/v1/sealed/records", tag = "encryption",
+    operation_id = "readSealedRecords", security(("bearerAuth" = [])),
+    request_body = ReadRecordsRequest,
     responses(
-        (status = 200, body = ListResponse<SealedRecordDto>),
-        (status = 400, description = "Invalid position or limit", body = ErrorResponse),
+        (status = 200, body = ListResponse<SpaceRecordsDto>),
+        (status = 400, description = "Invalid spaces or positions", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 404, description = "No such space", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
 async fn records(
     State(state): State<AppState>,
     caller: Caller,
-    ResourceId(id): ResourceId,
-    query: Result<Query<After>, QueryRejection>,
-) -> Result<Json<ListResponse<SealedRecordDto>>, HttpError> {
-    let invalid = || DomainError::validation("Use a position and a limit between 1 and 1000.");
-    let Query(page) = query.map_err(|_| invalid())?;
-    let limit = page.limit.unwrap_or(PAGE);
-    if page.after < 0 || !(1..=PAGE).contains(&limit) {
-        return Err(invalid().into());
-    }
+    hosted: Option<Extension<crate::hosted::HostedRead>>,
+    JsonBody(input): JsonBody<ReadRecordsRequest>,
+) -> Result<Json<ListResponse<SpaceRecordsDto>>, HttpError> {
+    let asked: Vec<_> = input
+        .spaces
+        .into_iter()
+        .map(|position| (position.id, position.after))
+        .collect();
     let items: Vec<_> = state
         .encryption
         .service
-        .records(caller.user_id, id, page.after, limit)
+        .records(caller.user_id, &asked, hosted.is_some())
         .await?
         .into_iter()
-        .map(record)
+        .map(|(space_id, records)| SpaceRecordsDto {
+            space_id,
+            records: records.into_iter().map(record).collect(),
+        })
         .collect();
     Ok(Json(ListResponse {
         total: items.len() as u64,

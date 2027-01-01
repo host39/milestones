@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
     BackupAudit, BackupReplacement, BackupTransfer, ObservedAccount, Sealed, SealedChange,
-    SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceScope,
-    backup_conflict, history_changed,
+    SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceRecords,
+    SpaceScope, backup_conflict, history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::domains::taskies::TaskiesFeed;
@@ -68,15 +68,22 @@ const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_i
 
 const PAGE_BYTES: i64 = 4 * 1024 * 1024;
 // octet_length reads the size from the TOAST pointer without loading the payload.
-const RECORDS: &str = "SELECT version, seq, id, file_id, kind, kid, sealed, removed
+const RECORDS: &str = "SELECT space_id, version, seq, id, file_id, kind, kid, sealed, removed
 FROM (
-    SELECT candidates.*, SUM(octet_length(kid) + octet_length(sealed)) OVER (ORDER BY seq) AS used
+    SELECT candidates.*,
+        SUM(octet_length(kid) + octet_length(sealed)) OVER (ORDER BY place, seq) AS used
     FROM (
-        SELECT version, seq, id, file_id, kind, kid, sealed, removed
-        FROM sealed_records WHERE space_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
+        SELECT asked.place, r.*
+        FROM unnest($1::uuid[], $2::bigint[]) WITH ORDINALITY AS asked (space_id, after, place)
+        CROSS JOIN LATERAL (
+            SELECT space_id, version, seq, id, file_id, kind, kid, sealed, removed
+            FROM sealed_records WHERE space_id = asked.space_id AND seq > asked.after
+            ORDER BY seq LIMIT $3
+        ) AS r
+        ORDER BY asked.place, r.seq LIMIT $3
     ) AS candidates
 ) AS page
-WHERE used <= $4 ORDER BY seq";
+WHERE used <= $4 ORDER BY place, seq";
 
 const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER BY id FOR UPDATE";
 
@@ -298,6 +305,7 @@ fn columns(scope: SpaceScope) -> (Option<Uuid>, Option<Uuid>, &'static str) {
 
 #[derive(sqlx::FromRow)]
 struct RecordRow {
+    space_id: Uuid,
     version: i64,
     seq: i64,
     id: Uuid,
@@ -799,23 +807,27 @@ impl SealedRepository for PgSealedRepository {
             .collect()
     }
 
-    async fn records(
-        &self,
-        space: Uuid,
-        after: i64,
-        limit: u32,
-    ) -> DomainResult<Vec<SealedRecord>> {
-        sqlx::query_as::<_, RecordRow>(RECORDS)
-            .bind(space)
-            .bind(after)
+    async fn records(&self, asked: &[(Uuid, i64)], limit: u32) -> DomainResult<SpaceRecords> {
+        let (spaces, positions): (Vec<_>, Vec<_>) = asked.iter().copied().unzip();
+        let rows = sqlx::query_as::<_, RecordRow>(RECORDS)
+            .bind(spaces)
+            .bind(positions)
             .bind(i64::from(limit))
             .bind(PAGE_BYTES)
             .fetch_all(&self.pool)
             .await
-            .map_err(failed)?
-            .into_iter()
-            .map(SealedRecord::try_from)
-            .collect()
+            .map_err(failed)?;
+        let mut grouped: SpaceRecords = Vec::new();
+        for row in rows {
+            let space = row.space_id;
+            let record = SealedRecord::try_from(row)?;
+            if let Some((_, records)) = grouped.last_mut().filter(|(id, _)| *id == space) {
+                records.push(record);
+            } else {
+                grouped.push((space, vec![record]));
+            }
+        }
+        Ok(grouped)
     }
 
     async fn push(

@@ -36,7 +36,7 @@ fn observe(wire: &Line) -> Changes {
     changes
 }
 
-async fn share_goal(owner: &Engine<Line>, goal: &str, member: &Engine<Line>) {
+pub(super) async fn share_goal(owner: &Engine<Line>, goal: &str, member: &Engine<Line>) {
     share_with(owner, goal, member, "root").await;
 }
 

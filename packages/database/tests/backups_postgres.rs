@@ -3,6 +3,8 @@ mod common;
 mod fixture;
 #[path = "common/sealer.rs"]
 mod fixture_keys;
+#[path = "common/records.rs"]
+mod fixture_records;
 
 use std::future::Future;
 use std::time::Duration;
@@ -21,6 +23,7 @@ use uuid::Uuid;
 use crate::common::{TestResult, owners};
 use crate::fixture::vaults;
 use crate::fixture_keys::sealer;
+use crate::fixture_records::space_records;
 
 fn change(account: Space, id: Uuid, version: i64, removed: bool) -> SealedChange {
     SealedChange {
@@ -71,8 +74,8 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
     );
     assert_eq!(changes.cursor(owner).await?, 0);
     assert_eq!(changes.cursor(other).await?, 1);
-    assert!(repo.records(owner, 0, 1000).await?.is_empty());
-    assert_eq!(repo.records(other, 0, 1000).await?.len(), 1);
+    assert!(space_records(&repo, owner, 0, 1000).await?.is_empty());
+    assert_eq!(space_records(&repo, other, 0, 1000).await?.len(), 1);
     assert!(
         repo.push(owner, &[account], &batch(account, &ids[..299]), None, None)
             .await?
@@ -122,7 +125,7 @@ async fn cursor_failure_rolls_back_merged_envelopes_and_public_reservations(
             .is_err()
     );
     assert_eq!(changes.cursor(owner).await?, i64::MAX);
-    assert!(repo.records(owner, 0, 100).await?.is_empty());
+    assert!(space_records(&repo, owner, 0, 100).await?.is_empty());
     assert!(repo.backup_collisions(other, &ids).await?.is_empty());
     Ok(())
 }
@@ -141,14 +144,14 @@ async fn restored_tombstone_gets_one_local_position_without_live_content(
     let tombstone = [change(account, id, 1, true)];
     assert!(repo.push(owner, &[account], &tombstone, None, None).await?);
     assert!(!repo.push(owner, &[account], &tombstone, None, None).await?);
-    let page = repo.records(owner, 0, 1).await?;
+    let page = space_records(&repo, owner, 0, 1).await?;
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].seq, 1);
     assert_eq!(page[0].id, id);
     assert_eq!(page[0].kind, RecordKind::Goal);
     assert!(page[0].removed);
-    assert!(repo.records(owner, 1, 1).await?.is_empty());
-    assert!(repo.records(other, 0, 1).await?.is_empty());
+    assert!(space_records(&repo, owner, 1, 1).await?.is_empty());
+    assert!(space_records(&repo, other, 0, 1).await?.is_empty());
     assert_eq!(changes.cursor(owner).await?, 1);
     Ok(())
 }
@@ -272,7 +275,7 @@ async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
         repo.replace_backup(owner, &position, &tombstones, BackupAudit { peer: None }),
     );
     assert_ne!(first.is_ok(), second.is_ok());
-    let page = repo.records(owner, 1, 5).await?;
+    let page = space_records(&repo, owner, 1, 5).await?;
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].id, id);
     assert!(page[0].removed);
@@ -324,7 +327,7 @@ async fn restore_requires_a_successful_audit_write(pool: PgPool) -> TestResult {
             .is_err()
     );
     assert_eq!(cursor.cursor(owner).await?, 0);
-    assert!(repo.records(owner, 0, 100).await?.is_empty());
+    assert!(space_records(&repo, owner, 0, 100).await?.is_empty());
     assert!(repo.backup_collisions(other, &[id]).await?.is_empty());
     sqlx::query("ALTER TABLE security_audit DROP CONSTRAINT reject_restore")
         .execute(&pool)

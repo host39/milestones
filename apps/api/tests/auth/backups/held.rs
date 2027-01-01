@@ -342,13 +342,8 @@ async fn prepared_edit(
     let key = ring
         .group(&group_id)
         .expect("editor can open the shared group");
-    let records = client
-        .get(&format!("/api/v1/sealed/spaces/{group}/records?after=0"))
-        .await
-        .body;
-    let task = records["items"]
-        .as_array()
-        .expect("records")
+    let records = crate::sealed::record_page(client, group, 0).await.body;
+    let task = crate::sealed::page_records(&records)
         .iter()
         .find(|row| row["kind"] == "work" && row["removed"] == false)
         .expect("work record");

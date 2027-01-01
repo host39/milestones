@@ -387,7 +387,8 @@ impl Transport {
                     .await?;
                 Ok(data(to_group(&view)))
             }
-            ("GET", "/api/v1/sealed/spaces") | ("POST", "/api/v1/sealed/names") => {
+            ("GET", "/api/v1/sealed/spaces")
+            | ("POST", "/api/v1/sealed/names" | "/api/v1/sealed/records") => {
                 self.sealed(call).await
             }
             ("POST", "/api/v1/sealed/changes" | "/api/v1/sealed/restore") => {
@@ -415,20 +416,6 @@ impl Transport {
                     .space(owner, id, Role::Owner)
                     .await?;
                 self.write_sealed(call).await
-            }
-            ("GET", path)
-                if path.starts_with("/api/v1/sealed/spaces/") && path.ends_with("/records") =>
-            {
-                let id = path
-                    .trim_start_matches("/api/v1/sealed/spaces/")
-                    .trim_end_matches("/records");
-                let id = Uuid::try_parse(id).map_err(|_| AuthError::not_found("Space"))?;
-                self.state
-                    .encryption
-                    .service
-                    .space(owner, id, Role::Owner)
-                    .await?;
-                self.sealed(call).await
             }
             _ => Err(HttpError::Status {
                 status: StatusCode::FORBIDDEN,

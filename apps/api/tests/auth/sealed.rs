@@ -38,6 +38,195 @@ const SEALED: &str = "/api/v1/sealed";
 /// In every text the tests write, so that a search of the database finds what is not encrypted.
 const SECRET: &str = "Rhubarb";
 
+pub async fn record_page(client: &Client<'_>, space: impl serde::Serialize, after: i64) -> Reply {
+    client
+        .write(
+            "POST",
+            &format!("{SEALED}/records"),
+            None,
+            json!({
+                "spaces": [{ "id": space, "after": after }]
+            }),
+        )
+        .await
+}
+
+pub fn page_records(page: &Value) -> &[Value] {
+    let items = page["items"].as_array().expect("space pages");
+    items
+        .first()
+        .map_or(&[], |item| item["records"].as_array().expect("records"))
+}
+
+fn no_records(reply: &Reply) {
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body, json!({ "items": [], "total": 0 }));
+}
+
+async fn seed_record_space(pool: &DbPool, device: &Device<'_>, count: i32, bytes: i32) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sealed_spaces (id, owner_id, kind, record_id, seq)
+                 VALUES ($1, $2, 'project', $1, $3)",
+    )
+    .bind(id)
+    .bind(Uuid::parse_str(&device.account).unwrap())
+    .bind(i64::from(count))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sealed_records (space_id, id, seq, kind, version, kid, sealed)
+                 SELECT $1, gen_random_uuid(), seq, 'work', 1, repeat('A',22), repeat('B',$3)
+                 FROM generate_series(1, $2) seq",
+    )
+    .bind(id)
+    .bind(count)
+    .bind(bytes)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+async fn pages(device: &Device<'_>, asked: Value) -> Reply {
+    device
+        .client
+        .write(
+            "POST",
+            &format!("{SEALED}/records"),
+            None,
+            json!({"spaces": asked}),
+        )
+        .await
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn records_of_many_spaces_come_in_order(pool: DbPool) {
+    let (router, user, _) = raw_sessions(pool.clone()).await;
+    let device = Device::new(&router, &user).await;
+    let first = seed_record_space(&pool, &device, 3, 8).await;
+    let second = seed_record_space(&pool, &device, 3, 8).await;
+    let reply = pages(
+        &device,
+        json!([
+            {"id": second, "after": 2},
+            {"id": device.account, "after": 0},
+            {"id": first, "after": 1},
+        ]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["total"], 2);
+    let items = reply.body["items"].as_array().unwrap();
+    assert_eq!(items[0]["spaceId"], json!(second));
+    assert_eq!(items[1]["spaceId"], json!(first));
+    let positions = |index: usize| {
+        items[index]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["seq"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(0), [3]);
+    assert_eq!(positions(1), [2, 3]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_page_ends_at_1000_records_and_4_mb(pool: DbPool) {
+    let (router, user, _) = raw_sessions(pool.clone()).await;
+    let device = Device::new(&router, &user).await;
+    let first = seed_record_space(&pool, &device, 600, 8).await;
+    let second = seed_record_space(&pool, &device, 600, 8).await;
+    let read = |first, second| {
+        pages(
+            &device,
+            json!([
+                {"id": first, "after": 0},
+                {"id": second, "after": 0},
+            ]),
+        )
+    };
+    let reply = read(first, second).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["total"], 2);
+    assert_eq!(
+        reply.body["items"][0]["records"].as_array().unwrap().len(),
+        600
+    );
+    assert_eq!(
+        reply.body["items"][1]["records"].as_array().unwrap().len(),
+        400
+    );
+    let remaining = record_page(&device.client, second, 400).await;
+    assert_eq!(page_records(&remaining.body).len(), 200);
+    assert_eq!(page_records(&remaining.body)[0]["seq"], 401);
+
+    const HALF_PAGE: i32 = (2 * 1024 * 1024) - 22;
+    let first = seed_record_space(&pool, &device, 1, HALF_PAGE).await;
+    let second = seed_record_space(&pool, &device, 2, HALF_PAGE).await;
+    let reply = read(first, second).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["total"], 2);
+    for group in reply.body["items"].as_array().unwrap() {
+        let records = group["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1);
+        let content = &records[0]["content"];
+        assert_eq!(
+            content["kid"].as_str().unwrap().len() + content["sealed"].as_str().unwrap().len(),
+            2 * 1024 * 1024
+        );
+    }
+    let remaining = record_page(&device.client, second, 1).await;
+    assert_eq!(page_records(&remaining.body)[0]["seq"], 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_space_without_access_is_left_out(pool: DbPool) {
+    let (router, user, root) = raw_sessions(pool.clone()).await;
+    let owner = Device::new(&router, &user).await;
+    let other = Device::new(&router, &root).await;
+    let visible = seed_record_space(&pool, &owner, 1, 8).await;
+    let hidden = seed_record_space(&pool, &other, 1, 8).await;
+    let reply = pages(
+        &owner,
+        json!([
+            {"id": hidden, "after": 0},
+            {"id": Uuid::now_v7(), "after": 0},
+            {"id": visible, "after": 0},
+        ]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["total"], 1);
+    assert_eq!(reply.body["items"][0]["spaceId"], json!(visible));
+    assert_eq!(page_records(&reply.body).len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_wrong_list_is_refused(pool: DbPool) {
+    let (router, user, _) = raw_sessions(pool).await;
+    let device = Device::new(&router, &user).await;
+    let positions: Vec<_> = (0..1001)
+        .map(|_| json!({"id": Uuid::now_v7(), "after": 0}))
+        .collect();
+    let own = json!({"id": device.account, "after": 0});
+    for asked in [
+        json!([]),
+        json!(positions),
+        json!([own, own]),
+        json!([{"id": device.account, "after": -1}]),
+    ] {
+        let reply = pages(&device, asked).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    }
+}
+
 /// An account and the keys that its device holds.
 pub struct Device<'a> {
     pub client: Client<'a>,
@@ -118,15 +307,14 @@ impl<'a> Device<'a> {
         loop {
             let after = records
                 .last()
-                .map_or(json!(0), |last: &Value| last["seq"].clone());
-            let path = format!("{SEALED}/spaces/{space}/records?after={after}&limit=7");
-            let reply = self.client.get(&path).await;
+                .map_or(0, |last: &Value| last["seq"].as_i64().expect("position"));
+            let reply = record_page(&self.client, space, after).await;
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-            let page = reply.body["items"].as_array().expect("records").clone();
+            let page = page_records(&reply.body);
             if page.is_empty() {
                 return records;
             }
-            records.extend(page);
+            records.extend_from_slice(page);
         }
     }
 
@@ -326,13 +514,9 @@ pub async fn work_tombstone(
     use crate::encrypted::{line, me, start};
 
     let space = me(session).id.to_string();
-    let page = client
-        .get(&format!("{SEALED}/spaces/{space}/records"))
-        .await;
+    let page = record_page(client, &space, 0).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let envelope = page.body["items"]
-        .as_array()
-        .expect("sealed records")
+    let envelope = page_records(&page.body)
         .iter()
         .find(|row| row["id"] == id && row["kind"] == "work")
         .expect("sealed work tombstone");
@@ -1075,15 +1259,12 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
         &device.save(change(&stranger.keys, 2)).await,
         "ENCRYPTION_KEY_REPLACED",
     );
-    for reply in [
-        stranger.save(change(&stranger.keys, 2)).await,
-        stranger
-            .client
-            .get(&format!("{SEALED}/spaces/{space}/records"))
-            .await,
-    ] {
-        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
-    }
+    failure(
+        &stranger.save(change(&stranger.keys, 2)).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    no_records(&record_page(&stranger.client, &space, 0).await);
     // One stale change stops all of them.
     let other = Uuid::now_v7().to_string();
     let content = seal(&device.keys, &space, "goal", &other, 1, &json!({}));
@@ -1483,12 +1664,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let preview =
         json!({"kind":"invitation","id":project,"version":1,"content":open_invitation["title"]});
     assert_eq!(open(group.keys(), &space, &preview), Some(json!(SECRET)));
-    let records = format!("{path}/records");
-    failure(
-        &member.client.get(&records).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
+    no_records(&record_page(&member.client, &space, 0).await);
     let seen = owner.spaces().await["spaces"].clone();
     let shared = |spaces: &Value| {
         let spaces = spaces.as_array().expect("spaces");
@@ -1608,11 +1784,12 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     failure(&plain, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     for reply in [
         outsider.client.get(&file_path).await,
-        outsider.client.get(&records).await,
         send_file(&outsider.client, &upload, &sealed).await,
     ] {
         failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
     }
+
+    no_records(&record_page(&outsider.client, &space, 0).await);
 
     // Someone who left cannot read or write anymore, and the next key is not for them.
     let foreign = member
@@ -1650,11 +1827,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         "FORBIDDEN",
     );
     assert_eq!(files(&folder), before);
-    failure(
-        &member.client.get(&records).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
+    no_records(&record_page(&member.client, &space, 0).await);
     let next = owner.seat(Some(&group), &space, &[]).await;
     assert_ne!(next.keys().kid().to_string(), key.keys().kid().to_string());
     conflict(
