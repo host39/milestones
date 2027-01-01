@@ -69,8 +69,8 @@ importers:
         specifier: ^5.3.2
         version: 5.3.2
       '@fontsource-variable/outfit':
-        specifier: ^5.3.1
-        version: 5.3.1
+        specifier: ^6.0.1
+        version: 6.0.1
       '@milestones/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -82,7 +82,7 @@ importers:
         version: https://codeload.github.com/atb00ker/rsauth/tar.gz/3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99#path:packages/contracts(zod@4.6.7)
       '@rsauth/vault':
         specifier: github:atb00ker/rsauth#3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99&path:packages/vault
-        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99#path:packages/vault
+        version: git+https://git@github.com:atb00ker/rsauth.git#3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99&path:packages/vault
       '@serenity-kit/opaque':
         specifier: 1.1.0
         version: 1.1.0
@@ -657,8 +657,8 @@ packages:
   '@fontsource-variable/inter@5.3.2':
     resolution: {integrity: sha512-uCZvVMkXSHx/ZIfx4ahVFFH1iyI+Lm2utPI5X12NXXfoAjWBm50tC6N9clm5vBrAl0Fm0sa5Vrnr1qYGcEs67A==}
 
-  '@fontsource-variable/outfit@5.3.1':
-    resolution: {integrity: sha512-o4c2iq5H9aqz5Rwq+JIG+HWDWms24n1FBPsAFp8r5a02iez7e6OYfv5bjpopzeDEhm+UC2k4azdkyMyFlLNfxg==}
+  '@fontsource-variable/outfit@6.0.1':
+    resolution: {integrity: sha512-uo9HQ8HgdLlCWJhcKh7O+YGFtN4NJ4WPCDXjJxuNdTd1WkaTcABAagokdaMVbwEufoC57bvpfCz2qKvqgVTIZQ==}
 
   '@google-cloud/secret-manager@6.3.0':
     resolution: {integrity: sha512-TUuzu8CchbCd2cXd0pYJSXvDBsEVX3wpZu4iOpdLrXLbYbvCDKhdjDyOyC7vo14qQRE9J6Z0AL2hfX08H+fh3A==}
@@ -768,8 +768,8 @@ packages:
     peerDependencies:
       zod: ^4.0.0
 
-  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99#path:packages/vault':
-    resolution: {path: packages/vault, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99}
+  '@rsauth/vault@git+https://git@github.com:atb00ker/rsauth.git#3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99&path:packages/vault':
+    resolution: {commit: 3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99, path: packages/vault, repo: git@github.com:atb00ker/rsauth.git, type: git}
     version: 0.1.0
 
   '@rsbuild/core@2.3.10':
@@ -4046,7 +4046,7 @@ snapshots:
 
   '@fontsource-variable/inter@5.3.2': {}
 
-  '@fontsource-variable/outfit@5.3.1': {}
+  '@fontsource-variable/outfit@6.0.1': {}
 
   '@google-cloud/secret-manager@6.3.0':
     dependencies:
@@ -4161,7 +4161,7 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@rsauth/vault@https://codeload.github.com/atb00ker/rsauth/tar.gz/3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99#path:packages/vault': {}
+  '@rsauth/vault@git+https://git@github.com:atb00ker/rsauth.git#3f8c37d8d79d494f0d7d4c15c7aedaaa9554eb99&path:packages/vault': {}
 
   '@rsbuild/core@2.3.10':
     dependencies:
@@ -4685,7 +4685,7 @@ snapshots:
       '@usebruno/js': 0.56.0(debug@4.4.3)
       '@usebruno/lang': 0.42.0
       '@usebruno/requests': 0.23.0
-      aws4-axios: 3.4.0(axios@1.21.0(debug@4.4.3))
+      aws4-axios: 3.4.0(axios@1.21.0)
       axios: 1.21.0(debug@4.4.3)
       axios-ntlm: 1.4.6(debug@4.4.3)
       chai: 4.5.0
@@ -4885,7 +4885,7 @@ snapshots:
 
   atob@2.1.2: {}
 
-  aws4-axios@3.4.0(axios@1.21.0(debug@4.4.3)):
+  aws4-axios@3.4.0(axios@1.21.0):
     dependencies:
       '@aws-sdk/client-sts': 3.1191.0
       aws4: 1.13.2
