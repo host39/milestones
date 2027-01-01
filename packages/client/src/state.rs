@@ -7,7 +7,7 @@ use rsauth::vault::{Access, Caller, Header, KeyRing, Memory, People};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, Ring, Seen};
+use crate::keys::{Circle, Ring, Seen, SpaceSnapshot};
 use crate::problem::Problem;
 use crate::server::{Api, Server};
 use crate::sync::{Held, Opened, Resent};
@@ -22,6 +22,7 @@ pub(crate) struct State {
     pub memory: Memory,
     pub restored_at: Option<String>,
     pub(crate) sealed_groups: Option<String>,
+    pub(crate) record_snapshots: HashMap<Uuid, SpaceSnapshot>,
     /// See [`Seen::settled`].
     pub settled: Option<String>,
     /// Rejected maintenance needs a repaired record. An ordinary edit can trigger
@@ -70,6 +71,7 @@ impl State {
             memory,
             restored_at: None,
             sealed_groups: None,
+            record_snapshots: HashMap::new(),
             settled: None,
             reseal_blocked: false,
             circle,
@@ -110,6 +112,7 @@ impl State {
             restored_at: self.restored_at.clone(),
             sharing: Some(self.circle.seen(&self.ring)),
             sealed_groups: self.sealed_groups.clone(),
+            record_snapshots: self.record_snapshots.clone(),
             settled: self.settled.clone(),
         }
     }

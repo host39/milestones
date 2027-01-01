@@ -172,6 +172,7 @@ impl<S: Server> Engine<S> {
         state.settled = settled;
         state.restored_at = seen.restored_at;
         state.sealed_groups = seen.sealed_groups;
+        state.record_snapshots = seen.record_snapshots;
         state.groups = groups;
         state.name = me.name;
         state.username = me.username;

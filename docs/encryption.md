@@ -17,6 +17,8 @@ A shared project or goal has its own encryption key. The server still enforces t
 
 When an owner removes a member, the group key change and the membership update commit together. New records use the updated key. A member can keep copies they already opened. See [Data on the Server](./server-data.md) for what the installation can still see.
 
+Your device can repair a missing shared record from a saved sync snapshot when it can verify the exact encrypted version it previously read. A partial repair leaves the saved sync position in place. The device keeps the last reviewed copy available while it writes a newer cache, so an interruption between those saves can be retried.
+
 ## Backup and Restore
 
 Open **Settings → Download Backup** to export your whole account from your device. You can leave out attachments or protect the download with a password. The device reports records or files it could not include. Keep a complete backup before replacing your account’s contents.

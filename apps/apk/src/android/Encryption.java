@@ -152,7 +152,7 @@ final class Encryption {
         JSONObject account = new JSONObject().put("id", session.owner)
                 .put("name", user.getString("displayName")).put("username", user.getString("username"));
         engine.open(server, session, place, new JSONObject()
-                .put("server", session.origin)
+                .put("server", session.origin).put("place", place)
                 .put("account", account).put("vault", vault).put("secret", secret)
                 .put("reviewRestore", reviewRestore)
                 .put("seen", seen == null ? JSONObject.NULL : new JSONObject(seen)));

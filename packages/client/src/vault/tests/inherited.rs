@@ -328,7 +328,9 @@ struct PullServer {
     child_read: Cell<bool>,
     keep_child: bool,
     omit_child_end: bool,
+    omit_child_start: bool,
     child_cache: RefCell<Vec<SealedRecordDto>>,
+    child_checkpoint: Vec<SealedRecordDto>,
     remember: bool,
     seen: RefCell<Option<Seen>>,
 }
@@ -338,6 +340,19 @@ impl Server for PullServer {
     async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {
         if space == self.child {
             self.child_cache.borrow().clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn kept_checkpoint(&self, space: Uuid, history: Uuid, seq: i64) -> Vec<SealedRecordDto> {
+        if space == self.child
+            && self
+                .child_checkpoint
+                .last()
+                .is_some_and(|row| row.seq == seq && row.cached_history == Some(history))
+        {
+            self.child_checkpoint.clone()
         } else {
             Vec::new()
         }
@@ -425,6 +440,9 @@ impl Server for PullServer {
                         assert_eq!(position.id, self.child);
                         assert_eq!(position.after, self.project.seq - 1);
                         self.child_read.set(true);
+                        if self.omit_child_start && position.after == 0 {
+                            continue;
+                        }
                         let records: Vec<_> = std::iter::once(&self.project)
                             .chain(self.beyond_snapshot.as_ref())
                             .collect();
@@ -596,7 +614,9 @@ fn pull_with_grants(
         child_read: Cell::new(false),
         keep_child: false,
         omit_child_end: false,
+        omit_child_start: false,
         child_cache: RefCell::new(Vec::new()),
+        child_checkpoint: Vec::new(),
         remember: true,
         seen: RefCell::new(None),
     };
@@ -701,6 +721,207 @@ fn ordinary_pull_marks_only_a_complete_saved_child() {
                 .is_ok()
         );
         assert_eq!(ring.admit(&child, &previous).is_err(), saved);
+    }
+}
+
+#[test]
+fn a_restarted_device_commits_only_a_complete_exact_cache_repair() {
+    #[derive(Debug)]
+    enum Case {
+        Intact,
+        Exact,
+        Displaced,
+        Moved,
+        Different,
+        Incomplete,
+        SaveFailed,
+    }
+    for case in [
+        Case::Intact,
+        Case::Exact,
+        Case::Displaced,
+        Case::Moved,
+        Case::Different,
+        Case::Incomplete,
+        Case::SaveFailed,
+    ] {
+        let (mut state, mut server, store, previous) = inherited_pull(false, false, true);
+        let previous = previous.expect("an earlier child key");
+        let id = server.child.to_string();
+        server.keep_child = true;
+
+        let provider = TestServer::new(json!(server.page));
+        let mut groups = KeyRing::new();
+        run(read_group_round(
+            &Api(&provider),
+            Caller {
+                identity: &state.circle.identity,
+                keys: &state.ring.current,
+                access: Access::Server,
+            },
+            0,
+            &mut groups,
+            &mut Trust::new(),
+        ))
+        .expect("verify the shared group");
+        let group = groups.group(&id).unwrap();
+        let historical = group.key(&previous).unwrap();
+        let row = &mut server.project;
+        let plaintext = crate::sync::open_record(group.keys(), server.child, row).unwrap();
+        let original = seal(
+            &historical,
+            server.child,
+            "project",
+            row.id,
+            row.version,
+            &plaintext,
+        )
+        .unwrap();
+        row.content = EnvelopeDto {
+            kid: original.kid,
+            sealed: original.sealed,
+        };
+        server.provider_read.set(false);
+        run(state.pull(&Api(&server), &store)).expect("save the verified historical record");
+        assert!(state.groups.admit(&id, &previous).is_err());
+        let mut seen = server.seen.borrow().clone().unwrap();
+        assert!(seen.record_snapshots.contains_key(&server.child));
+        if matches!(case, Case::Displaced | Case::Moved) {
+            server.child_checkpoint = server.child_cache.borrow().clone();
+            if matches!(case, Case::Moved) {
+                let old = &mut server.child_checkpoint[0];
+                let old_goal = Uuid::now_v7();
+                let history = old.cached_history.unwrap();
+                let mut prior: serde_json::Value = serde_json::from_str(&plaintext).unwrap();
+                prior["header"]["goal_id"] = json!(old_goal);
+                let envelope = seal(
+                    &historical,
+                    server.child,
+                    "project",
+                    old.id,
+                    old.version,
+                    &prior.to_string(),
+                )
+                .unwrap();
+                let snapshot = groups
+                    .record_snapshot(
+                        rsauth::vault::SnapshotScope {
+                            account: &state.account.to_string(),
+                            group: &id,
+                            feed: &history.to_string(),
+                            boundary: &format!("1/{old_goal}"),
+                        },
+                        None,
+                        [rsauth::vault::SnapshotRecord {
+                            group: &id,
+                            kind: "project",
+                            id: &old.id.to_string(),
+                            version: "1/1/false/",
+                            envelope: &envelope,
+                        }],
+                    )
+                    .unwrap();
+                let prior = seen.record_snapshots.get_mut(&server.child).unwrap();
+                prior.goal_id = Some(old_goal);
+                prior.sealed = snapshot.seal(&mut random, &state.ring.current).unwrap();
+                old.content = EnvelopeDto {
+                    kid: envelope.kid,
+                    sealed: envelope.sealed,
+                };
+            }
+            let row = &mut server.project;
+            row.seq += 1;
+            row.version += 1;
+            let changed = seal(
+                group.keys(),
+                server.child,
+                "project",
+                row.id,
+                row.version,
+                &plaintext,
+            )
+            .unwrap();
+            row.content = EnvelopeDto {
+                kid: changed.kid,
+                sealed: changed.sealed,
+            };
+            server.authoritative.spaces[1].seq = row.seq;
+            let mut active = row.clone();
+            active.cached_history = server.child_checkpoint[0].cached_history;
+            server.child_cache.replace(vec![active]);
+        } else if !matches!(case, Case::Intact) {
+            server.child_cache.borrow_mut().clear();
+        }
+        server.omit_child_start = matches!(case, Case::Incomplete);
+        if matches!(case, Case::Incomplete | Case::SaveFailed) {
+            server.keep_child = false;
+        }
+        if matches!(case, Case::Different) {
+            let row = &mut server.project;
+            row.version += 1;
+            let changed = seal(
+                &historical,
+                server.child,
+                "project",
+                row.id,
+                row.version,
+                &plaintext,
+            )
+            .unwrap();
+            row.content = EnvelopeDto {
+                kid: changed.kid,
+                sealed: changed.sealed,
+            };
+        }
+
+        state = State::new(state.account, state.ring, seen.memory, state.circle);
+        state.groups = state
+            .ring
+            .checked_groups(state.account, seen.sealed_groups.as_deref().unwrap())
+            .unwrap();
+        state.sealed_groups = seen.sealed_groups;
+        state.record_snapshots = seen.record_snapshots;
+        server.page.revision = state.circle.vault_state().revision;
+        server.spaces_read.set(0);
+        server.provider_read.set(false);
+        server.child_read.set(false);
+        let reopened = Store::default();
+        let result = run(state.pull(&Api(&server), &reopened));
+        assert_eq!(
+            server.child_read.get(),
+            !matches!(case, Case::Intact),
+            "{case:?}"
+        );
+        match case {
+            Case::Intact | Case::Exact | Case::Displaced | Case::Moved => {
+                result.expect("open the exact reviewed record");
+                assert_eq!(
+                    server.child_cache.borrow()[0].content,
+                    server.project.content
+                );
+                assert!(
+                    reopened
+                        .content("project", server.project.id)
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            Case::Different | Case::Incomplete | Case::SaveFailed => {
+                if matches!(case, Case::Different) {
+                    assert!(matches!(result, Err(Fault::Vault(VaultError::Restored))));
+                } else {
+                    result.expect("isolate the unfinished guest repair");
+                    assert_eq!(state.closed.len(), 1);
+                }
+                assert!(server.child_cache.borrow().is_empty());
+                assert!(
+                    reopened
+                        .content("project", server.project.id)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
     }
 }
 

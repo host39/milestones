@@ -94,6 +94,8 @@ impl State {
         api: &Api<'_, S>,
         before: &BTreeMap<String, String>,
     ) -> Result<(), Fault> {
+        let mut seen = self.seen();
+        self.update_snapshots(&mut seen.record_snapshots)?;
         let saved: Vec<_> = self
             .spaces
             .values()
@@ -101,17 +103,22 @@ impl State {
                 held.is_shared()
                     && held.copy == super::Copy::Whole
                     && held.cache_position == Some(held.seq)
-                    && held.records.values().all(|record| record.usable)
+                    && seen
+                        .record_snapshots
+                        .get(&held.info.id)
+                        .is_some_and(|saved| {
+                            saved.history == held.info.history && saved.seq == held.seq
+                        })
             })
             .map(|held| held.info.id.to_string())
             .collect();
         let mut groups = self.groups.clone();
         groups.after_records(before, &saved);
-        let mut seen = self.seen();
         seen.sealed_groups =
             Some(groups.seal(&mut random, &self.ring.current, &self.account.to_string())?);
         api.0.remember(&seen).await?;
         self.sealed_groups = seen.sealed_groups;
+        self.record_snapshots = seen.record_snapshots;
         self.groups = groups;
         Ok(())
     }

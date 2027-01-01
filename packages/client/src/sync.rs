@@ -24,6 +24,7 @@ mod read;
 mod replacement;
 mod restore;
 mod send;
+mod snapshot;
 
 pub(crate) use read::open_record;
 pub(crate) use send::Upload;
@@ -43,6 +44,7 @@ struct Kept {
     /// `false` when it does not open, or claims to be something that is not in this space. It is
     /// neither shown nor touched.
     usable: bool,
+    witness: Option<Box<snapshot::Witness>>,
 }
 
 pub(crate) type RecordKey = (&'static str, Uuid);
@@ -50,6 +52,7 @@ pub(crate) type RecordKey = (&'static str, Uuid);
 pub(crate) struct Held {
     pub info: SpaceDto,
     cache_position: Option<i64>,
+    rebuild_cache: bool,
     seq: i64,
     records: HashMap<RecordKey, Kept>,
     /// Reads all of it again, because the server went back. Has what was found so far.
@@ -102,6 +105,7 @@ impl Held {
         Self {
             info,
             cache_position: None,
+            rebuild_cache: false,
             seq: 0,
             records: HashMap::new(),
             again: None,
@@ -170,6 +174,7 @@ impl Held {
                 kid: record.content.kid.clone(),
                 removed: true,
                 usable: false,
+                witness: None,
             },
         );
         None
@@ -178,6 +183,7 @@ impl Held {
     fn start_again(&mut self) {
         self.seq = 0;
         self.cache_position = None;
+        self.rebuild_cache = false;
         self.again = Some(HashSet::new());
         // A second restore can rewind the current view while the original fork
         // is still on disk. Acknowledging this replay must not erase that fork.
@@ -254,7 +260,8 @@ impl State {
             let (spaces, private) = self.spaces_to_read(api, retry.is_some()).await?;
             // A guest can see a record made just after a key rotation. Recheck the
             // signed placement, membership and positions before opening it.
-            retry = self.read_spaces(api, spaces, private, retry).await?;
+            // Record-page repair can hold more than one decoder across awaits.
+            retry = Box::pin(self.read_spaces(api, spaces, private, retry)).await?;
             if retry.is_none() {
                 break before;
             }

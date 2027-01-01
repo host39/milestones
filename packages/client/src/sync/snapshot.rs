@@ -1,0 +1,344 @@
+use std::collections::{HashMap, HashSet};
+
+use milestones_contracts::sealed::{
+    ReadRecordsRequest, RecordPositionDto, SealedRecordDto, SpaceRecordsDto,
+};
+use rsauth::vault::{Envelope, RecordSnapshot, SnapshotRecord, SnapshotScope, VaultError};
+use uuid::Uuid;
+
+use crate::fault::Fault;
+use crate::keys::SpaceSnapshot;
+use crate::random;
+use crate::server::{Api, Server};
+use crate::state::State;
+use crate::sync::read::{incomplete_records, open_record};
+use crate::sync::{Copy, Held, SEALED};
+
+// Android limits the complete observation to 16 MiB, including the sealed ring and vault memory.
+const SNAPSHOT_BUDGET: usize = 8 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(super) struct Witness {
+    seq: i64,
+    row_version: i64,
+    removed: bool,
+    file_id: Option<Uuid>,
+    id: String,
+    version: String,
+    envelope: Envelope,
+}
+
+impl Witness {
+    // The feed boundary covers positions, including tombstones and attachment references.
+    fn version(record: &SealedRecordDto) -> String {
+        format!(
+            "{}/{}/{}/{}",
+            record.seq,
+            record.version,
+            record.removed,
+            record
+                .file_id
+                .map(|file| file.to_string())
+                .unwrap_or_default()
+        )
+    }
+
+    pub(super) fn matches(&self, record: &SealedRecordDto) -> bool {
+        self.version == Self::version(record)
+            && self.envelope.kid == record.content.kid
+            && self.envelope.sealed == record.content.sealed
+    }
+
+    pub(super) fn row(&self, key: super::RecordKey, history: Uuid) -> SealedRecordDto {
+        SealedRecordDto {
+            cached_history: Some(history),
+            kind: key.0.to_owned(),
+            id: key.1,
+            version: self.row_version,
+            seq: self.seq,
+            content: milestones_contracts::sealed::EnvelopeDto {
+                kid: self.envelope.kid.clone(),
+                sealed: self.envelope.sealed.clone(),
+            },
+            removed: self.removed,
+            file_id: self.file_id,
+        }
+    }
+
+    fn entry<'a>(&'a self, group: &'a str, kind: &'a str) -> SnapshotRecord<'a> {
+        SnapshotRecord {
+            group,
+            kind,
+            id: &self.id,
+            version: &self.version,
+            envelope: &self.envelope,
+        }
+    }
+}
+
+impl From<&SealedRecordDto> for Witness {
+    fn from(record: &SealedRecordDto) -> Self {
+        Self {
+            seq: record.seq,
+            row_version: record.version,
+            removed: record.removed,
+            file_id: record.file_id,
+            id: record.id.to_string(),
+            version: Self::version(record),
+            envelope: Envelope {
+                kid: record.content.kid.clone(),
+                sealed: record.content.sealed.clone(),
+            },
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum CacheRead {
+    Unobserved,
+    Verified,
+    Repaired,
+}
+
+fn boundary(seq: i64, goal_id: Option<Uuid>) -> String {
+    format!(
+        "{seq}/{}",
+        goal_id.map(|id| id.to_string()).unwrap_or_default()
+    )
+}
+
+impl SpaceSnapshot {
+    fn storage_bytes(&self) -> usize {
+        self.sealed.len() + 192
+    }
+}
+
+impl State {
+    pub(super) fn cache_checkpoint(&self, id: Uuid) -> Option<(Uuid, i64)> {
+        self.record_snapshots
+            .get(&id)
+            .map(|saved| (saved.history, saved.seq))
+    }
+
+    fn open_snapshot(&self, id: Uuid, saved: &SpaceSnapshot) -> Result<RecordSnapshot, VaultError> {
+        let (kid, _) = saved.sealed.split_once('.').ok_or(VaultError::Restored)?;
+        self.groups.open_record_snapshot(
+            self.ring.key(kid)?,
+            SnapshotScope {
+                account: &self.account.to_string(),
+                group: &id.to_string(),
+                feed: &saved.history.to_string(),
+                boundary: &boundary(saved.seq, saved.goal_id),
+            },
+            Some(&saved.sealed),
+        )
+    }
+
+    pub(super) fn update_snapshots(
+        &self,
+        snapshots: &mut HashMap<Uuid, SpaceSnapshot>,
+    ) -> Result<(), VaultError> {
+        snapshots.retain(|id, _| self.spaces.contains_key(id) || self.deferred.contains_key(id));
+        let account = self.account.to_string();
+        let current = &self.ring.current;
+        let kid = current.kid().to_string();
+        for (&id, saved) in snapshots.iter_mut() {
+            if saved
+                .sealed
+                .split_once('.')
+                .is_some_and(|(old, _)| old == kid)
+            {
+                continue;
+            }
+            if let Ok(snapshot) = self.open_snapshot(id, saved) {
+                saved.sealed = snapshot.seal(&mut random, current)?;
+            }
+        }
+        let mut used: usize = snapshots.values().map(SpaceSnapshot::storage_bytes).sum();
+        for held in self.spaces.values().filter(|held| held.is_shared()) {
+            let id = held.info.id;
+            let history = held.info.history;
+            let goal_id = held.info.target.and_then(|target| target.goal_id);
+            let prior = snapshots.get(&id).filter(|saved| saved.history == history);
+            if prior.is_some_and(|saved| {
+                saved.seq == held.seq
+                    && saved.goal_id == goal_id
+                    && saved
+                        .sealed
+                        .split_once('.')
+                        .is_some_and(|(old, _)| old == kid)
+            }) {
+                continue;
+            }
+            let previous = prior
+                .map(|saved| self.open_snapshot(id, saved))
+                .transpose()?;
+            if held.copy != Copy::Whole || held.cache_position != Some(held.seq) {
+                continue;
+            }
+            let last = held
+                .records
+                .values()
+                .filter_map(|row| row.witness.as_ref().map(|w| w.seq))
+                .max();
+            if last != Some(held.seq) {
+                continue;
+            }
+            let group = id.to_string();
+            let records: Option<Vec<_>> = held
+                .records
+                .iter()
+                .map(|(key, kept)| {
+                    kept.witness
+                        .as_deref()
+                        .filter(|_| kept.usable)
+                        .map(|w| w.entry(&group, key.0))
+                })
+                .collect();
+            let Some(records) = records else {
+                continue;
+            };
+            let Ok(snapshot) = self.groups.record_snapshot(
+                SnapshotScope {
+                    account: &account,
+                    group: &group,
+                    feed: &history.to_string(),
+                    boundary: &boundary(held.seq, goal_id),
+                },
+                previous.as_ref(),
+                records,
+            ) else {
+                continue;
+            };
+            let Ok(sealed) = snapshot.seal(&mut random, current) else {
+                continue;
+            };
+            let next = SpaceSnapshot {
+                history,
+                seq: held.seq,
+                goal_id,
+                sealed,
+            };
+            let without_previous =
+                used - snapshots.get(&id).map_or(0, SpaceSnapshot::storage_bytes);
+            if without_previous + next.storage_bytes() <= SNAPSHOT_BUDGET {
+                used = without_previous + next.storage_bytes();
+                snapshots.insert(id, next);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn remember_sent_snapshots<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+    ) -> Result<(), Fault> {
+        let mut seen = self.seen();
+        self.update_snapshots(&mut seen.record_snapshots)?;
+        if seen.record_snapshots != self.record_snapshots {
+            api.0.remember(&seen).await?;
+            self.record_snapshots = seen.record_snapshots;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn repair_kept<S: Server>(
+        &self,
+        api: &Api<'_, S>,
+        held: &Held,
+        kept: &mut Vec<SealedRecordDto>,
+    ) -> Result<CacheRead, Fault> {
+        let id = held.info.id;
+        let Some(saved) = self.record_snapshots.get(&id).filter(|saved| {
+            held.is_shared() && held.info.history == saved.history && held.info.seq >= saved.seq
+        }) else {
+            return Ok(CacheRead::Unobserved);
+        };
+        let group = id.to_string();
+        let snapshot = self.open_snapshot(id, saved)?;
+        let mut repair = snapshot.repair(&self.groups)?;
+        let mut retained = HashSet::new();
+        let mut repaired = Vec::new();
+        for (index, row) in kept.iter().enumerate() {
+            if row.cached_history == Some(saved.history)
+                && row.seq <= saved.seq
+                && repair.retain(Witness::from(row).entry(&group, &row.kind))
+                && retained.insert((&row.kind, row.id))
+            {
+                repaired.push(index);
+            }
+        }
+        if repair.missing().next().is_none() && repaired.len() == kept.len() {
+            return Ok(CacheRead::Verified);
+        }
+        let mut verified: Vec<_> = repaired
+            .into_iter()
+            .map(|index| kept[index].clone())
+            .collect();
+        let mut after = 0;
+        if repair.missing().next().is_some() {
+            let earlier = api.0.kept_checkpoint(id, saved.history, saved.seq).await;
+            let mut known: HashSet<_> = verified
+                .iter()
+                .map(|row| (row.kind.clone(), row.id))
+                .collect();
+            for row in earlier {
+                if row.cached_history == Some(saved.history)
+                    && row.seq <= saved.seq
+                    && !known.contains(&(row.kind.clone(), row.id))
+                    && repair.retain(Witness::from(&row).entry(&group, &row.kind))
+                {
+                    known.insert((row.kind.clone(), row.id));
+                    verified.push(row);
+                }
+            }
+        }
+        let mut missing: HashSet<_> = repair
+            .missing()
+            .map(|(kind, id)| (kind.to_owned(), id.to_owned()))
+            .collect();
+        while after < saved.seq && !missing.is_empty() {
+            let mut pages: Vec<SpaceRecordsDto> = api
+                .post_list(
+                    format!("{SEALED}/records"),
+                    &ReadRecordsRequest {
+                        spaces: vec![RecordPositionDto { id, after }],
+                    },
+                )
+                .await?;
+            let [page] = pages.as_mut_slice() else {
+                return Err(incomplete_records());
+            };
+            if page.space_id != id || page.records.is_empty() {
+                return Err(incomplete_records());
+            }
+            for mut row in page.records.drain(..) {
+                if row.seq <= after {
+                    return Err(incomplete_records());
+                }
+                after = row.seq;
+                if after > saved.seq {
+                    break;
+                }
+                let record_id = row.id.to_string();
+                if !missing.remove(&(row.kind.clone(), record_id)) {
+                    continue;
+                }
+                let witness = Witness::from(&row);
+                let key = repair.accept(witness.entry(&group, &row.kind))?;
+                open_record(&key, id, &row)?;
+                row.cached_history = Some(saved.history);
+                verified.push(row);
+            }
+        }
+        if !repair.finish()? {
+            return Err(incomplete_records());
+        }
+        verified.sort_unstable_by_key(|row| row.seq);
+        if verified.last().map_or(0, |row| row.seq) != saved.seq {
+            return Err(incomplete_records());
+        }
+        *kept = verified;
+        Ok(CacheRead::Repaired)
+    }
+}

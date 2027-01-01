@@ -73,6 +73,27 @@ pub trait Server {
         false
     }
 
+    /// The preceding durable record checkpoint, if a cache write displaced it.
+    async fn kept_checkpoint(
+        &self,
+        _space: Uuid,
+        _history: Uuid,
+        _seq: i64,
+    ) -> Vec<SealedRecordDto> {
+        Vec::new()
+    }
+
+    /// Preserves a locally reviewed copy before changing the active cache.
+    async fn keep_checkpoint(
+        &self,
+        space: Uuid,
+        after: i64,
+        records: &[SealedRecordDto],
+        _checkpoint: Option<(Uuid, i64)>,
+    ) -> bool {
+        self.keep(space, after, records).await
+    }
+
     /// Forgets a space.
     async fn drop_kept(&self, _space: Uuid) {}
 

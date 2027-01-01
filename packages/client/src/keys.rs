@@ -55,11 +55,22 @@ pub struct Seen {
     /// RSAuth seals the group keys and their read positions under the account key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sealed_groups: Option<String>,
+    /// Sealed record evidence and its local feed boundary, stored with the group ring.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub record_snapshots: HashMap<Uuid, SpaceSnapshot>,
     /// Identifies the new cache after a vault restore. The earlier cache stays untouched.
     pub restored_at: Option<String>,
     /// The key that all records of the account are sealed with. The ones it replaced then open
     /// nothing any more.
     pub settled: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct SpaceSnapshot {
+    pub(crate) history: Uuid,
+    pub(crate) seq: i64,
+    pub(crate) goal_id: Option<Uuid>,
+    pub(crate) sealed: String,
 }
 
 impl Seen {
@@ -76,6 +87,7 @@ impl Seen {
         self.memory = memory;
         self.sharing = None;
         self.sealed_groups = None;
+        self.record_snapshots.clear();
     }
 
     /// Called only after RSAuth has accepted the current header and key.
@@ -92,6 +104,7 @@ impl Seen {
         {
             self.restored_at = Some(milestones_core::clock::identifier().to_string());
             self.sealed_groups = None;
+            self.record_snapshots.clear();
         }
         self.memory = memory;
     }

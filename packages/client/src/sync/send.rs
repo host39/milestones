@@ -351,6 +351,7 @@ impl State {
 
     async fn take_sent<S: Server>(&mut self, api: &Api<'_, S>, sent: Vec<Sent>) {
         let mut incomplete = HashSet::new();
+        let mut saved_shared = false;
         for Sent { positions, changes } in sent {
             let mut by_space: HashMap<_, Vec<_>> = HashMap::new();
             for change in changes {
@@ -368,6 +369,7 @@ impl State {
                 let Some(changes) = by_space.remove(&id) else {
                     continue;
                 };
+                let checkpoint = self.cache_checkpoint(id);
                 let Some(held) = self
                     .spaces
                     .get_mut(&id)
@@ -392,15 +394,33 @@ impl State {
                     } else {
                         held.cache_position == Some(after)
                     };
-                    if complete && api.0.keep(id, after, &page).await {
+                    if complete && api.0.keep_checkpoint(id, after, &page, checkpoint).await {
                         held.cache_position = Some(position.seq);
+                        saved_shared |= held.is_shared();
                     } else {
                         held.copy = Copy::Dropped;
                         held.cache_position = None;
                     }
                 }
+                if held.is_shared() {
+                    for row in &page {
+                        let kind = row.kind.parse::<RecordKind>().expect("sent record kind");
+                        if let Some(kept) = held.records.get_mut(&(kind.as_str(), row.id)) {
+                            kept.witness =
+                                Some(Box::new(crate::sync::snapshot::Witness::from(row)));
+                        }
+                    }
+                }
                 held.seq = position.seq;
             }
+        }
+        if saved_shared
+            && !api.0.hosted()
+            && let Err(fault) = self.remember_sent_snapshots(api).await
+        {
+            // A local cache failure cannot undo a confirmed server edit.
+            self.behind = true;
+            tracing::warn!(code = fault.code(), "client.snapshot.remember.failed");
         }
     }
 
@@ -620,6 +640,7 @@ impl State {
                         kid: change.content.kid.clone(),
                         removed: change.removed,
                         usable: true,
+                        witness: None,
                     },
                 );
             }
@@ -692,7 +713,15 @@ impl State {
             return Ok(());
         }
         self.reseal_blocked = false;
-        if self.spaces.contains_key(&self.account) && !self.has_unreadable() {
+        if self.spaces.contains_key(&self.account)
+            && !self.has_unreadable()
+            && self.record_snapshots.values().all(|saved| {
+                saved
+                    .sealed
+                    .split_once('.')
+                    .is_some_and(|(kid, _)| kid == current)
+            })
+        {
             self.ring.retire();
             self.settled = Some(current);
         }
@@ -811,6 +840,7 @@ mod tests {
             kid: "key".into(),
             removed: false,
             usable: true,
+            witness: None,
         };
         for _ in 0..400 {
             let goal =
