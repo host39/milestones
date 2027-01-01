@@ -229,10 +229,17 @@ impl Store {
     }
 
     /// The spaces that the account can open now, and its open invitations.
-    pub fn set_spaces(&self, spaces: Vec<Space>, invitations: Vec<Invitation>) {
+    pub fn set_spaces(&self, spaces: Vec<Space>, invitations: Vec<Invitation>) -> bool {
         let mut data = self.lock();
-        data.spaces = spaces;
+        let placement = |space: &Space| (space.id, space.owner, space.target, space.role);
+        let changed = data
+            .spaces
+            .iter()
+            .map(placement)
+            .ne(spaces.iter().map(placement));
+        data.set_spaces(spaces);
         data.invitations = invitations;
+        changed
     }
 
     /// The accounts that the server named: the people the account shares something with, and the
@@ -273,6 +280,39 @@ impl Store {
         self.read(|data| {
             let changed = data.changed();
             changed.into_iter().map(|row| data.placed(row)).collect()
+        })
+    }
+
+    pub fn moves_others(&self) -> bool {
+        self.read(|data| {
+            data.work.replaced().any(|(before, after)| {
+                after.is_none_or(|after| {
+                    after.parent.project_id() != before.parent.project_id()
+                        || after.record().is_deleted() != before.record().is_deleted()
+                })
+            }) || data.projects.replaced().any(|(before, after)| {
+                after.is_none_or(|after| {
+                    after.header.goal_id() != before.header.goal_id()
+                        || after.record().is_deleted() != before.record().is_deleted()
+                })
+            }) || data.goals.replaced().any(|(before, after)| {
+                after
+                    .is_none_or(|after| after.record().is_deleted() != before.record().is_deleted())
+            })
+        })
+    }
+
+    pub fn edited(&self) -> Vec<Placed> {
+        self.read(|data| {
+            let mut rows: BTreeSet<_> = data.changed().into_iter().collect();
+            let assignment_labels = data
+                .assignments
+                .replaced()
+                .map(|(before, _)| before)
+                .chain(data.assignments.pending().filter_map(|(_, after)| after))
+                .map(|assignment| ("label", assignment.label_id()));
+            rows.extend(assignment_labels);
+            rows.into_iter().map(|row| data.placed(row)).collect()
         })
     }
 

@@ -213,6 +213,7 @@ impl State {
             return;
         };
         self.went_back = true;
+        self.unplaced = true;
         let space = held.info.id;
         held.records.retain(|key, kept| {
             if found.contains(key) {
@@ -298,6 +299,7 @@ impl State {
             held.seq = held.seq.max(record.seq);
             if record.removed && content.is_err() {
                 self.went_back = true;
+                self.unplaced = true;
                 if let Some(repair) = held.unverified_removal(key, record) {
                     self.resent.push(repair);
                 }
@@ -310,6 +312,7 @@ impl State {
                 usable: content.is_ok() && !is_planted,
             };
             held.records.insert(key, kept);
+            self.unplaced = true;
             if is_planted {
                 tracing::warn!(kind = key.0, record_id = %key.1, "client.record.planted");
                 continue;

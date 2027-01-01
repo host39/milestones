@@ -157,6 +157,108 @@ impl Device {
 }
 
 #[tokio::test]
+async fn an_edit_places_only_what_it_changed() {
+    let device = Device::new();
+    let source = device.project().await;
+    let target = device.project().await;
+    let tasks = format!("{source}/tasks");
+    let created = device
+        .add(Some(&source), &tasks, json!({"title":"Plant"}))
+        .await;
+    let task = format!("{tasks}/{}", created.id());
+    let label = device
+        .add(
+            None,
+            "/api/v1/labels",
+            json!({"name":"Spring","color":[1,2,3]}),
+        )
+        .await;
+    let label_id = label.id().parse::<Uuid>().unwrap();
+    device.store.confirm();
+
+    device.change("PATCH", &task, json!({"title":"Sow"})).await;
+    assert!(!device.store.moves_others());
+    device
+        .change("PATCH", &task, json!({"status":"inProgress"}))
+        .await;
+    assert!(!device.store.moves_others());
+    device
+        .add(
+            None,
+            &format!("{task}/comments"),
+            json!({"body":"Water first"}),
+        )
+        .await;
+    assert!(!device.store.moves_others());
+    let labels = format!("{task}/label-assignments");
+    let assignment = device
+        .add(None, &labels, json!({"labelId":label.id()}))
+        .await;
+    let includes_label = || {
+        device
+            .store
+            .edited()
+            .iter()
+            .any(|row| row.kind == "label" && row.id == label_id)
+    };
+    assert!(includes_label());
+    device.store.confirm();
+
+    let removed = device
+        .send(
+            "DELETE",
+            &format!("{labels}/{}", assignment.id()),
+            Some(&assignment.tag),
+            Value::Null,
+        )
+        .await;
+    assert!(removed.status.is_success(), "{}", removed.body);
+    assert!(includes_label());
+    assert!(!device.store.moves_others());
+    device.store.confirm();
+
+    device
+        .add(Some(&source), &tasks, json!({"title":"Harvest"}))
+        .await;
+    assert!(!device.store.moves_others());
+    device.store.confirm();
+    let tag = device.get(&task).await.tag;
+    let target_id = target.rsplit('/').next().unwrap();
+    let moved = device
+        .send(
+            "POST",
+            &format!("{task}/move"),
+            Some(&tag),
+            json!({"projectId":target_id}),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert!(device.store.moves_others());
+    device.store.confirm();
+
+    let moved = format!("{target}/tasks/{}", created.id());
+    device.change("DELETE", &moved, Value::Null).await;
+    assert!(device.store.moves_others());
+    device.store.confirm();
+    device.change("DELETE", &source, Value::Null).await;
+    assert!(device.store.moves_others());
+    device.store.confirm();
+
+    let goal = device
+        .add(None, "/api/v1/goals", json!({"title":"Grow"}))
+        .await;
+    device.store.confirm();
+    device
+        .change(
+            "DELETE",
+            &format!("/api/v1/goals/{}", goal.id()),
+            Value::Null,
+        )
+        .await;
+    assert!(device.store.moves_others());
+}
+
+#[tokio::test]
 async fn every_record_destined_for_a_new_viewer_excludes_private_content() {
     let device = Device::new();
     let project = device.project().await;

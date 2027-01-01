@@ -51,7 +51,7 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn show_spaces(&self, store: &Store) {
+    pub(crate) fn show_spaces(&mut self, store: &Store) {
         let people = self.spaces.values().flat_map(|held| {
             let members = held.info.members.iter().map(|member| &member.person);
             members.chain([&held.info.owner])
@@ -73,7 +73,7 @@ impl State {
             .map(|held| held.space(self.account))
             .collect();
         spaces.sort_by_key(|space| space_order(self.account, space.owner, space.id));
-        store.set_spaces(spaces, self.invitations.clone());
+        self.unplaced |= store.set_spaces(spaces, self.invitations.clone());
     }
 
     /// Only our own seats and the manager of a group we opened identify a contact.

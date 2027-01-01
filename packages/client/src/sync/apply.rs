@@ -9,7 +9,39 @@ use uuid::Uuid;
 use crate::state::State;
 use crate::sync::{Held, RecordKey, space_order};
 
+pub(super) type RecordLocations = HashMap<RecordKey, Vec<Uuid>>;
+
 impl State {
+    pub(super) fn record_locations(&self) -> RecordLocations {
+        let mut locations = RecordLocations::new();
+        for (id, held) in &self.spaces {
+            for (key, kept) in &held.records {
+                if !kept.removed {
+                    locations.entry(*key).or_default().push(*id);
+                }
+            }
+        }
+        locations
+    }
+
+    fn live_in_another_space(
+        &self,
+        locations: &RecordLocations,
+        space: Uuid,
+        owner: Uuid,
+        key: &RecordKey,
+    ) -> bool {
+        locations.get(key).is_some_and(|ids| {
+            ids.iter().any(|id| {
+                *id != space
+                    && self.spaces.get(id).is_some_and(|held| {
+                        (owner != self.account || held.info.owner.id == owner)
+                            && held.live(key).is_some_and(|kept| kept.usable)
+                    })
+            })
+        })
+    }
+
     pub(super) fn is_elsewhere(&self, space: Uuid, owner: Uuid, key: &RecordKey) -> bool {
         self.spaces.iter().any(|(id, held)| {
             *id != space
@@ -28,9 +60,13 @@ impl State {
 
     /// Puts what was read into the store.
     pub(super) fn apply(&mut self, store: &Store) {
+        if self.unapplied.is_empty() && !self.unplaced {
+            return;
+        }
         // Only the last version of a record counts.
         let mut owned = self.owned_keys();
         let mut pending = std::mem::take(&mut self.unapplied);
+        self.unplaced |= !pending.is_empty();
         owned.extend(
             pending
                 .iter()
@@ -43,8 +79,9 @@ impl State {
             .filter(|held| held.info.owner.id != self.account)
         {
             for (key, kept) in &mut held.records {
-                if owned.contains(key) {
+                if kept.usable && owned.contains(key) {
                     kept.usable = false;
+                    self.unplaced = true;
                 }
             }
         }
@@ -58,6 +95,7 @@ impl State {
             order.push((item.space, item.owner, item.key));
             last.insert((item.space, item.key), item.content);
         }
+        let locations = self.record_locations();
         let mut rows = Vec::new();
         let mut removals = Vec::new();
         let mut contested = Vec::new();
@@ -65,12 +103,15 @@ impl State {
             match last.remove(&(space, key)) {
                 None => {}
                 Some(None) => {
-                    if !self.is_elsewhere(space, owner, &key) {
+                    if !self.live_in_another_space(&locations, space, owner, &key) {
                         rows.push((space, key, None));
                     }
                     removals.push((space, key));
                 }
-                Some(content) if self.is_shared(space) && self.is_elsewhere(space, owner, &key) => {
+                Some(content)
+                    if self.is_shared(space)
+                        && self.live_in_another_space(&locations, space, owner, &key) =>
+                {
                     contested.push((space, key, content));
                 }
                 Some(content) => rows.push((space, key, content)),
@@ -94,17 +135,17 @@ impl State {
             }
         }
         self.load(store, &rows);
-        self.refuse_strangers(store);
+        self.refuse_strangers(store, &locations);
     }
 
     /// Whoever may write to a shared space could also put something there that is not in it.
-    fn refuse_strangers(&mut self, store: &Store) {
+    fn refuse_strangers(&mut self, store: &Store, locations: &RecordLocations) {
         let mut strangers = Vec::new();
         for (space, held) in self.spaces.iter().filter(|(_, held)| held.is_shared()) {
             for (key, kept) in &held.records {
                 if !kept.removed
                     && kept.usable
-                    && !self.is_elsewhere(*space, held.info.owner.id, key)
+                    && !self.live_in_another_space(locations, *space, held.info.owner.id, key)
                     && !self.is_at_home(store, *space, key)
                 {
                     strangers.push((*space, *key, None));
@@ -150,6 +191,7 @@ impl State {
             .and_then(|held| held.records.get_mut(key))
         {
             tracing::warn!(kind = key.0, record_id = %key.1, "client.record.refused");
+            self.unplaced |= kept.usable;
             kept.usable = false;
         }
     }

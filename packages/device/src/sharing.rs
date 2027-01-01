@@ -28,9 +28,19 @@ impl Data {
     }
 
     pub fn space_of(&self, owner: Uuid, target: Shared) -> Option<&Space> {
-        self.spaces
-            .iter()
-            .find(|space| space.owner == owner && space.target == Some(target))
+        self.places
+            .get(&(owner, target))
+            .and_then(|&position| self.spaces.get(position))
+    }
+
+    pub fn set_spaces(&mut self, spaces: Vec<Space>) {
+        self.places.clear();
+        for (position, space) in spaces.iter().enumerate() {
+            if let Some(target) = space.target {
+                self.places.entry((space.owner, target)).or_insert(position);
+            }
+        }
+        self.spaces = spaces;
     }
 
     /// The owner of a live goal or project, and what the account may do with it.
@@ -173,17 +183,22 @@ mod tests {
             target: Some(target),
             members: Vec::new(),
         };
-        let data = Data {
-            spaces: vec![
-                space(other, Uuid::from_u128(4)),
-                space(owner, Uuid::from_u128(5)),
-            ],
-            ..Data::default()
-        };
+        let mut data = Data::default();
+        data.set_spaces(vec![
+            space(other, Uuid::from_u128(4)),
+            space(owner, Uuid::from_u128(5)),
+        ]);
         assert_eq!(
             data.space_of(owner, target).expect("ours").id,
             Uuid::from_u128(5)
         );
         assert!(data.space_of(Uuid::from_u128(6), target).is_none());
+
+        data.set_spaces(vec![space(other, Uuid::from_u128(4))]);
+        assert!(data.space_of(owner, target).is_none());
+        assert_eq!(
+            data.space_of(other, target).expect("remaining space").id,
+            Uuid::from_u128(4)
+        );
     }
 }

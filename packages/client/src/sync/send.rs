@@ -18,6 +18,7 @@ use crate::keys::seal;
 use crate::server::{Api, Server};
 use crate::share::Publication;
 use crate::state::State;
+use crate::sync::apply::RecordLocations;
 use crate::sync::{Held, Kept, RecordKey, SEALED};
 
 /// A larger request takes the slower route, with the budget for a whole backup.
@@ -182,12 +183,13 @@ impl State {
         upload: Upload<'_>,
         publication: Option<Publication>,
     ) -> Result<(), Fault> {
+        let scan_all = self.unplaced || store.moves_others();
         let mut shared = self
             .spaces
             .values()
             .filter(|held| held.is_shared() && held.info.role == RoleDto::Owner)
             .peekable();
-        if shared.peek().is_some() {
+        if scan_all && shared.peek().is_some() {
             let removed = shared
                 .flat_map(|held| &held.records)
                 .filter_map(|(key, kept)| {
@@ -195,7 +197,7 @@ impl State {
                 });
             store.forget_removed_links(removed)?;
         }
-        let mut outgoing = self.outgoing(store)?;
+        let mut outgoing = self.outgoing(store, scan_all)?;
         // A record that moves is added first, so that it is never missing on the server. A project
         // leaves its old space before its tasks do: without it, nobody shows the rest.
         outgoing.sort_by_key(|change| {
@@ -208,6 +210,7 @@ impl State {
         self.send_batch(api, store, &outgoing, upload, publication)
             .await?;
         store.confirm();
+        self.unplaced = false;
         Ok(())
     }
 
@@ -303,41 +306,52 @@ impl State {
 
     /// Forgets which records this device sent, so that the next pull reads them again.
     pub fn distrust_sent(&mut self) {
+        self.unplaced = true;
         for held in self.spaces.values_mut() {
             // Version zero is a recovery candidate whose first upload has not been acknowledged.
             held.records.retain(|_, kept| kept.version >= 0);
         }
     }
 
-    fn outgoing(&self, store: &Store) -> Result<Vec<Outgoing>, Fault> {
+    fn outgoing(&self, store: &Store, scan_all: bool) -> Result<Vec<Outgoing>, Fault> {
         let shares = self
             .spaces
             .values()
             .any(|held| held.is_shared() && held.info.role == RoleDto::Owner);
-        let owned_keys = self.owned_keys();
         let changed = store.changed();
         let dirty: HashSet<RecordKey> = changed.iter().map(|row| (row.kind, row.id)).collect();
-        let rows: Vec<Placed> = if shares { store.placed() } else { changed };
+        let all = shares && scan_all;
+        let rows: Vec<Placed> = if all {
+            store.placed()
+        } else if shares {
+            store.edited()
+        } else {
+            changed
+        };
+        let (locations, owned_keys) = if all {
+            (self.record_locations(), self.owned_keys())
+        } else {
+            self.edited_locations(&rows)
+        };
         let mut seen: HashSet<RecordKey> = HashSet::with_capacity(rows.len());
         let mut outgoing = Vec::new();
         for row in rows {
             let key = (row.kind, row.id);
             seen.insert(key);
+            let existing = locations.get(&key).map_or(&[][..], Vec::as_slice);
             let ends = |id| self.ending.contains(id);
             let homes = match row.spaces {
                 Some(homes) => homes,
                 // What it hangs on is gone, but the space it is in ends.
-                None if self
-                    .spaces
-                    .iter()
-                    .any(|(id, held)| ends(id) && held.live(&key).is_some()) =>
-                {
-                    vec![self.account]
-                }
+                None if existing.iter().any(ends) => vec![self.account],
                 None => continue,
             };
             let is_dirty = dirty.contains(&key);
-            for (id, held) in &self.spaces {
+            let additional_homes = homes.iter().filter(|id| !existing.contains(id));
+            for id in existing.iter().chain(additional_homes) {
+                let Some(held) = self.spaces.get(id) else {
+                    continue;
+                };
                 if held.info.owner.id != self.account && owned_keys.contains(&key) {
                     continue;
                 }
@@ -371,7 +385,7 @@ impl State {
             }
         }
         // Rows that are gone, also those that another member removed from one of two spaces.
-        for (id, held) in &self.spaces {
+        for (id, held) in self.spaces.iter().filter(|_| scan_all) {
             let owns = shares && held.info.role == RoleDto::Owner;
             let gone = held.records.iter().filter(|(key, kept)| {
                 !kept.removed
@@ -386,6 +400,25 @@ impl State {
             }));
         }
         Ok(outgoing)
+    }
+
+    fn edited_locations(&self, rows: &[Placed]) -> (RecordLocations, HashSet<RecordKey>) {
+        let mut locations = RecordLocations::new();
+        let mut owned = HashSet::new();
+        for row in rows {
+            let key = (row.kind, row.id);
+            for (id, held) in &self.spaces {
+                if let Some(kept) = held.records.get(&key) {
+                    if !kept.removed {
+                        locations.entry(key).or_default().push(*id);
+                    }
+                    if held.info.owner.id == self.account {
+                        owned.insert(key);
+                    }
+                }
+            }
+        }
+        (locations, owned)
     }
 
     fn expected_position(&self, change: &Outgoing) -> Option<i64> {
@@ -588,6 +621,117 @@ impl State {
 mod tests {
     use super::*;
     use crate::server::Reply;
+
+    #[test]
+    fn an_edit_looks_at_its_own_rows() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+        use std::time::{Duration, Instant};
+
+        use milestones_contracts::SharedKindDto;
+        use milestones_contracts::sealed::{PersonDto, SpaceTargetDto};
+        use milestones_core::{Edit, Goal, GoalRepository, Presentation, Record};
+        use rsauth::vault::Memory;
+
+        use crate::keys::{Circle, Ring};
+
+        let account = Uuid::from_u128(1);
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        let store = Store::default();
+        let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
+        let circle = Circle::new(&account.to_string()).expect("ring identity");
+        let mut state = State::new(account, ring, Memory::new(), circle);
+        let mut goals = Vec::new();
+        let mut space = Held::new(SpaceDto {
+            id: account,
+            owner: PersonDto {
+                id: account,
+                name: String::new(),
+                username: None,
+            },
+            target: None,
+            role: RoleDto::Owner,
+            seq: 0,
+            history: Uuid::nil(),
+            previous_history: None,
+            restore_seq: 0,
+            members: Vec::new(),
+        });
+        let kept = || Kept {
+            version: 1,
+            kid: "key".into(),
+            removed: false,
+            usable: true,
+        };
+        for _ in 0..400 {
+            let goal =
+                Goal::new(Record::new(account, None, at).expect("record"), "Shared").expect("goal");
+            let mut held = Held::new(space.info.clone());
+            held.info.id = goal.id();
+            held.info.target = Some(SpaceTargetDto {
+                kind: SharedKindDto::Goal,
+                id: goal.id(),
+                goal_id: None,
+            });
+            held.records.insert(("goal", goal.id()), kept());
+            state.spaces.insert(held.info.id, held);
+            goals.push(goal);
+        }
+        for _ in 0..19_600 {
+            let goal = Goal::new(Record::new(account, None, at).expect("record"), "Private")
+                .expect("goal");
+            space.records.insert(("goal", goal.id()), kept());
+            goals.push(goal);
+        }
+        state.spaces.insert(account, space);
+        state.show_spaces(&store);
+        for goal in &goals {
+            let bytes = serde_json::to_vec(goal).expect("JSON");
+            store
+                .load([("goal", goal.id(), Some(bytes.as_slice()))])
+                .expect("store goal");
+        }
+
+        assert!(
+            state
+                .outgoing(&store, state.unplaced)
+                .expect("settled rows")
+                .is_empty()
+        );
+        state.unplaced = false;
+
+        let goal = goals.first_mut().expect("goal to edit");
+        let edit = Edit {
+            id: goal.id(),
+            owner: account,
+            actor: account,
+            expected_revision: goal.record().revision(),
+            at,
+        };
+        goal.update(edit, "Renamed", Presentation::default(), 0)
+            .expect("rename");
+        let mut save = std::pin::pin!(GoalRepository::save(&store, edit, goal));
+        assert!(matches!(
+            save.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(()))
+        ));
+        assert!(!store.moves_others());
+
+        let start = Instant::now();
+        let outgoing = state
+            .outgoing(&store, state.unplaced || store.moves_others())
+            .expect("outgoing edit");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(
+            outgoing
+                .iter()
+                .all(|row| row.keep && row.space == goal.id())
+        );
+        let mut keys: Vec<_> = outgoing.iter().map(|row| row.key.0).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["activity", "goal"]);
+        assert!(outgoing.iter().any(|row| row.key == ("goal", goal.id())));
+    }
 
     #[test]
     fn reseal_defers_only_definitive_record_refusals() {
