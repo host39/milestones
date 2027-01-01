@@ -125,6 +125,7 @@ impl State {
     ) -> Result<bool, Fault> {
         let (operations, mut rows) = self.placement_plan(store, api.0.hosted())?;
         if rows.spaces.len() > MAX_PLACEMENTS
+            && self.ending.is_empty()
             && !api.0.hosted()
             && self.can_split_placements(store, &operations, &rows)
         {
