@@ -489,7 +489,9 @@ async fn hosted_large_copy_into_a_shared_goal_is_atomic(pool: DbPool) {
             .fetch_all(&pool)
     };
     let initial = positions().await.unwrap();
-    let actions = owner.get("/api/v1/mcp/actions").await.body["total"].clone();
+    let action_count = owner.get("/api/v1/mcp/actions").await.body["total"]
+        .as_u64()
+        .expect("action count");
     let arguments =
         json!({"projectId":source,"title":"Large copy","goalId":goal,"includeTasks":true});
 
@@ -508,10 +510,18 @@ async fn hosted_large_copy_into_a_shared_goal_is_atomic(pool: DbPool) {
     refused(reply);
     assert_eq!(positions().await.unwrap(), initial);
     assert_eq!(group_ids(&auth, &principal).await, groups);
+    let failed_actions = owner.get("/api/v1/mcp/actions").await;
     assert_eq!(
-        owner.get("/api/v1/mcp/actions").await.body["total"],
-        actions
+        failed_actions.status,
+        StatusCode::OK,
+        "{}",
+        failed_actions.body
     );
+    assert_eq!(failed_actions.body["total"], action_count + 1);
+    let attempted = &failed_actions.body["items"][0];
+    assert_eq!(attempted["tool"], "copy_project");
+    assert_eq!(attempted["outcome"], "started");
+    assert_eq!(attempted["canUndo"], false);
     sqlx::query("DROP TRIGGER refuse_shared_creation ON sealed_spaces")
         .execute(&pool)
         .await
