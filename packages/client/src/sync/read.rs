@@ -187,7 +187,7 @@ impl State {
                 return Ok(None);
             }
         };
-        let admit = held.is_shared();
+        let admit = held.has_target();
         Ok(Some(Reading {
             held,
             admit,
@@ -228,11 +228,11 @@ impl State {
             let answer: Vec<SpaceRecordsDto> =
                 api.post_list(format!("{SEALED}/records"), &request).await?;
             if answer.is_empty() {
-                if batch
-                    .iter()
-                    .any(|(_, position)| position.id == self.account)
-                {
-                    // The account's own space cannot disappear from its active vault.
+                if batch.iter().any(|(index, _)| {
+                    reading[*index]
+                        .as_ref()
+                        .is_some_and(|space| space.held.info.owner.id == self.account)
+                }) {
                     return Err(incomplete_records());
                 }
                 // Removals between the two requests can leave a whole batch without records.
@@ -266,7 +266,7 @@ impl State {
             pages.sort_unstable_by_key(|(index, _, _)| *index);
             for (index, after, mut page) in pages {
                 let space = reading[index].as_mut().expect("validated records space");
-                if space.held.is_shared() {
+                if space.held.has_target() {
                     page.truncate(page.partition_point(|record| record.seq <= space.held.info.seq));
                 }
                 if page.is_empty() {
@@ -399,7 +399,13 @@ impl State {
         let is_ahead = kept.last().is_some_and(|last| last.seq > held.info.seq);
         let fork = kept.last().is_some_and(|last| {
             last.cached_history.is_some_and(|history| {
-                self.went_back |= history != held.info.history;
+                if history != held.info.history {
+                    self.went_back = true;
+                    if id == self.account && self.seen_account_history.is_none() {
+                        self.restore_pull = true;
+                        self.keep_earlier_group_ring();
+                    }
+                }
                 diverged(&held.info, history, last.seq, private)
             })
         });
@@ -450,12 +456,23 @@ impl State {
                 }
                 if moved && let Some(target) = held.info.target {
                     let key = (RecordKind::Project.as_str(), target.id);
-                    if let Some(project) = staged.records.get_mut(&key) {
-                        project.usable = false;
+                    if let Some(parent) = target.goal_id {
+                        let mut accepted = self.unapplied.split_off(before);
+                        accepted.retain(|row| {
+                            row.key != key
+                                || row.content.as_deref().is_none_or(|plain| {
+                                    serde_json::from_str::<ProjectRow>(plain).is_ok_and(|project| {
+                                        project.header.goal_id() == Some(parent)
+                                    })
+                                })
+                        });
+                        if !accepted.iter().any(|row| row.key == key)
+                            && let Some(project) = staged.records.get_mut(&key)
+                        {
+                            project.usable = false;
+                        }
+                        self.unapplied.extend(accepted);
                     }
-                    let mut accepted = self.unapplied.split_off(before);
-                    accepted.retain(|row| row.key != key);
-                    self.unapplied.extend(accepted);
                     staged.info.target = Some(target);
                 }
                 *held = staged;
@@ -505,6 +522,7 @@ impl State {
         self.went_back = true;
         self.unplaced = true;
         let space = held.info.id;
+        let private_repair = self.private_repair_allowed(held);
         held.records.retain(|key, kept| {
             if found.contains(key) {
                 return true;
@@ -516,6 +534,7 @@ impl State {
                     key: *key,
                     version: 0,
                     missing: false,
+                    private_repair,
                 });
             }
             kept.usable
@@ -535,14 +554,14 @@ impl State {
         }
         let space = held.info.id;
         let lookup = (space, kid.to_owned());
-        if held.is_shared() && held.info.owner.id != self.account {
+        if held.has_target() && held.info.owner.id != self.account {
             // A failed guest page keeps its trusted copy and retries with a fresh group view.
             return Err(sharing_changed());
         }
         if self.unknown.contains(&lookup) {
             return Ok(Err(VaultError::OtherKey));
         }
-        if held.is_shared() {
+        if held.has_target() {
             self.unknown.insert(lookup);
             return Err(sharing_changed());
         }
@@ -566,7 +585,7 @@ impl State {
             let Ok(kind) = record.kind.parse::<RecordKind>() else {
                 return Err(Fault::Answer(format!("unknown kind {}", record.kind)));
             };
-            if (kind == RecordKind::Chat && held.is_shared())
+            if (kind == RecordKind::Chat && held.has_target())
                 || (kind == RecordKind::Inbox
                     && (space != self.account || record.id != self.account))
             {
@@ -591,7 +610,8 @@ impl State {
             if record.removed && content.is_err() {
                 self.went_back = true;
                 self.unplaced = true;
-                if let Some(repair) = held.unverified_removal(key, record) {
+                let private = self.private_repair_allowed(held);
+                if let Some(repair) = held.unverified_removal(key, record, private) {
                     self.resent.push(repair);
                 }
                 continue;
@@ -601,10 +621,10 @@ impl State {
                 kid: record.content.kid.clone(),
                 removed: record.removed,
                 usable: content.is_ok() && !is_planted,
-                witness: (held.is_shared() && content.is_ok() && !is_planted)
+                witness: (held.has_target() && content.is_ok() && !is_planted)
                     .then(|| Box::new(crate::sync::snapshot::Witness::from(record))),
             };
-            if held.is_shared() && !kept.usable && held.copy == Copy::Whole {
+            if held.has_target() && !kept.usable && held.copy == Copy::Whole {
                 // Local reads can use historical keys. Never let a rejected page
                 // or a later page past this gap become part of that trusted copy.
                 held.copy = Copy::Dropped;
@@ -629,6 +649,15 @@ impl State {
         }
         Ok(())
     }
+    fn private_repair_allowed(&self, held: &Held) -> bool {
+        held.info.id == self.account
+            || (held.info.owner.id == self.account
+                && self
+                    .groups
+                    .group(&held.info.id.to_string())
+                    .is_some_and(|group| group.header().is_none()))
+    }
+
     /// Whether nothing is new about a record, or the server went back to an older version of it.
     fn is_known(
         &mut self,
@@ -638,6 +667,7 @@ impl State {
         admit: bool,
     ) -> bool {
         let owned = held.info.owner.id == self.account;
+        let private_repair = self.private_repair_allowed(held) && !held.has_preserved_copy();
         let Some(known) = held.records.get_mut(&key) else {
             return false;
         };
@@ -676,6 +706,12 @@ impl State {
         if !known.usable || !owned {
             return false;
         }
+        if record.removed && !private_repair {
+            if held.copy == Copy::Whole {
+                held.copy = Copy::Preserved;
+            }
+            return true;
+        }
         if held.copy != Copy::Preserved {
             held.copy = Copy::Outdated;
         }
@@ -685,6 +721,7 @@ impl State {
             key,
             version: record.version,
             missing: false,
+            private_repair,
         });
         true
     }

@@ -33,6 +33,7 @@ fn change(space: Space, kind: RecordKind, id: Uuid, version: i64, removed: bool)
         space: space.id,
         history: Some(space.history),
         expected_seq: None,
+        private_repair: false,
         id,
         kind,
         version,

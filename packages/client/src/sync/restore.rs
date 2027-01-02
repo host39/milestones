@@ -23,6 +23,7 @@ impl State {
         store: &Store,
     ) -> Result<(), Fault> {
         let mut outgoing = Vec::new();
+        let mut repairs = Vec::new();
         let mut files = Vec::new();
         let mut pending = Vec::new();
         let mut seen = HashSet::new();
@@ -33,15 +34,21 @@ impl State {
             let Some(change) = self.recovered(store, &lost) else {
                 continue;
             };
-            if !change.keep || lost.key.0 != RecordKind::Attachment.as_str() {
-                outgoing.push(change);
-            } else if !lost.missing && files.len() < FILES_PER_SYNC {
-                files.push((lost, change));
+            if change.keep && lost.key.0 == RecordKind::Attachment.as_str() {
+                if !lost.missing && files.len() < FILES_PER_SYNC {
+                    files.push((lost, change));
+                } else {
+                    pending.push(lost);
+                }
+            } else if lost.private_repair {
+                repairs.push(change);
             } else {
-                pending.push(lost);
+                outgoing.push(change);
             }
         }
         self.send_all(api, store, &outgoing, Upload::Maintenance)
+            .await?;
+        self.send_all(api, store, &repairs, Upload::PrivateRepair)
             .await?;
         for (lost, file) in files {
             if !self.send_file(api, store, &lost, file).await? {
@@ -68,9 +75,15 @@ impl State {
     /// the old copy, so that copy stays.
     fn recovered(&mut self, store: &Store, lost: &Resent) -> Option<Outgoing> {
         let Resent { space, key, .. } = *lost;
-        let shareable = !self.is_shared(space) || store.may_reshare(key.0, key.1, space);
+        let shareable = !self.has_target(space) || store.may_reshare(key.0, key.1, space);
         let elsewhere = space == self.account && self.is_elsewhere(space, self.account, &key);
+        let now_shared = lost.private_repair && self.has_people(space);
         let held = self.spaces.get_mut(&space)?;
+        if now_shared {
+            held.copy = Copy::Preserved;
+            self.went_back = true;
+            return None;
+        }
         let kept = held.records.get(&key);
         let keep = kept.is_some_and(|kept| !kept.removed);
         if !kept.is_some_and(|kept| kept.usable && kept.version == lost.version)
@@ -90,10 +103,12 @@ impl State {
         lost: &Resent,
         file: Outgoing,
     ) -> Result<bool, Fault> {
-        match self
-            .send_all(api, store, &[file], Upload::Maintenance)
-            .await
-        {
+        let upload = if lost.private_repair {
+            Upload::PrivateRepair
+        } else {
+            Upload::Maintenance
+        };
+        match self.send_all(api, store, &[file], upload).await {
             Ok(()) => Ok(true),
             Err(error) if error.code() == "FILE_MISSING" => {
                 // A later file request can fail before the pending queue is saved.
@@ -208,7 +223,7 @@ impl State {
             return;
         }
         let earlier = EarlierRings::new();
-        for id in gone {
+        for &id in &gone {
             let Some(target) = self.owned_snapshot_target(id, &earlier) else {
                 continue;
             };
@@ -224,6 +239,9 @@ impl State {
                 self.lost_copies.remove(&id);
                 self.record_snapshots.remove(&id);
             }
+        }
+        if gone.iter().any(|id| self.lost_copies.contains(id)) {
+            self.keep_earlier_group_ring();
         }
     }
 

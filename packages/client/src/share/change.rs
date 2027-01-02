@@ -1,10 +1,14 @@
 //! A single proposed change to the signed group and its Milestones rows.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use milestones_contracts::SharedKindDto;
 use milestones_contracts::sealed::{
     NewMemberDto, PlacedSpaceDto, SavedGroupsDto, SharingChangeDto, SpacePersonDto,
     SpacePositionDto,
 };
+use milestones_core::{Shared, clock};
+use milestones_device::Store;
 use rsauth::vault::{Access, Changed, Operation, Plan, Planned, VaultError};
 use uuid::Uuid;
 
@@ -12,6 +16,7 @@ use crate::fault::Fault;
 use crate::keys::people;
 use crate::random;
 use crate::server::{Api, Server};
+use crate::share::target_dto;
 use crate::state::State;
 
 #[derive(Default)]
@@ -108,23 +113,88 @@ impl State {
     pub(crate) async fn replacement_publication<S: Server>(
         &mut self,
         api: &Api<'_, S>,
+        store: &Store,
     ) -> Result<Option<Publication>, Fault> {
-        let mut owned: Vec<_> = self.owned().collect();
-        // End projects before goals so every child has already detached.
-        owned.sort_by_key(|held| {
-            let goal = held
+        let retained: BTreeMap<_, _> = store
+            .owned(self.account)
+            .into_iter()
+            .filter(|(target, _)| self.space_of(self.account, *target).is_some())
+            .map(|(target, parent)| (target.id(), (target, parent)))
+            .collect();
+        let signed: BTreeSet<_> = self
+            .owned()
+            .filter(|held| {
+                self.verified_group(held.info.id, self.account)
+                    .is_some_and(|group| group.header().is_some())
+            })
+            .map(|held| held.info.id)
+            .collect();
+        let mut rows = Rows::default();
+        let mut projects = Vec::new();
+        let mut goals = Vec::new();
+        let mut placements = Vec::new();
+        for held in self.owned() {
+            let id = held.info.id;
+            let group = id.to_string();
+            let is_goal = held
                 .info
                 .target
                 .is_some_and(|target| target.kind == SharedKindDto::Goal);
-            (goal, held.info.id)
-        });
-        let operations: Vec<_> = owned
-            .into_iter()
-            .map(|held| Operation::Delete {
-                group: held.info.id.to_string(),
-            })
-            .collect();
-        self.publication(api, &operations, Rows::default()).await
+            let Some(&(target, parent)) = retained.get(&id) else {
+                let operations = if is_goal { &mut goals } else { &mut projects };
+                operations.push(Operation::Delete { group });
+                continue;
+            };
+            let old = self
+                .verified_group(id, self.account)
+                .ok_or_else(Self::sharing_unavailable)?;
+            let parent = parent.filter(|parent| {
+                retained
+                    .get(parent)
+                    .is_some_and(|(target, _)| matches!(target, Shared::Goal(_)))
+                    && (old.header().is_none() || signed.contains(parent))
+            });
+            let next = parent.map(|id| id.to_string());
+            if old.header().is_some() {
+                let operations = if is_goal { &mut goals } else { &mut projects };
+                if old.parent().is_some() {
+                    operations.push(Operation::Move {
+                        group: group.clone(),
+                        parent: None,
+                    });
+                }
+                operations.push(Operation::Stop {
+                    group: group.clone(),
+                });
+                operations.push(Operation::Renew {
+                    group: group.clone(),
+                });
+                if next.is_some() {
+                    placements.push(Operation::Move {
+                        group,
+                        parent: next,
+                    });
+                }
+            } else if old.parent() != next.as_deref() {
+                projects.push(Operation::Move {
+                    group,
+                    parent: None,
+                });
+                if next.is_some() {
+                    placements.push(Operation::Move {
+                        group: id.to_string(),
+                        parent: next,
+                    });
+                }
+            }
+            rows.spaces.push(PlacedSpaceDto {
+                target: target_dto(target, parent),
+                history: clock::identifier(),
+            });
+        }
+        projects.extend(goals);
+        projects.extend(placements);
+        self.publication(api, &projects, rows).await
     }
 
     pub(crate) fn accept_group_receipt(

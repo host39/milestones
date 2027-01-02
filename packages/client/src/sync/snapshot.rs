@@ -9,7 +9,7 @@ use rsauth::vault::{Envelope, KeyRing, RecordSnapshot, SnapshotRecord, SnapshotS
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::SpaceSnapshot;
+use crate::keys::{Seen, SpaceSnapshot};
 use crate::random;
 use crate::server::{Api, Server};
 use crate::state::State;
@@ -20,7 +20,6 @@ pub(crate) type EarlierRings = OnceCell<Vec<KeyRing>>;
 
 // Android limits the complete observation to 16 MiB, including the sealed ring and vault memory.
 const SNAPSHOT_BUDGET: usize = 8 * 1024 * 1024;
-const EARLIER_RING_BUDGET: usize = 2 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(super) struct Witness {
@@ -157,12 +156,8 @@ impl State {
         let Some(sealed) = self.sealed_groups.as_ref() else {
             return;
         };
-        let used: usize = self.earlier_group_rings.iter().map(String::len).sum();
-        if !self.record_snapshots.is_empty()
-            && !self.earlier_group_rings.contains(sealed)
-            && used.saturating_add(sealed.len()) <= EARLIER_RING_BUDGET
-        {
-            self.earlier_group_rings.push(sealed.clone());
+        if !self.record_snapshots.is_empty() {
+            crate::keys::retain_earlier_ring(&mut self.earlier_group_rings, sealed);
         }
     }
 
@@ -188,6 +183,7 @@ impl State {
         let rings = earlier.get_or_init(|| {
             self.earlier_group_rings
                 .iter()
+                .chain(self.sealed_groups.iter())
                 .rev()
                 .filter_map(|sealed| self.ring.checked_groups(self.account, sealed).ok())
                 .collect()
@@ -221,15 +217,60 @@ impl State {
         rows: &[SealedRecordDto],
         earlier: &EarlierRings,
     ) -> Result<Vec<String>, VaultError> {
+        let saved = self.recovery_snapshot(id).ok_or(VaultError::Restored)?;
+        self.open_owned_copy(id, rows, saved, earlier)
+    }
+
+    /// The active cache may have advanced while this tab kept its earlier observation.
+    pub(crate) fn open_newer_local_copy(
+        &self,
+        id: Uuid,
+        rows: &[SealedRecordDto],
+        saved: &Seen,
+        rings: &EarlierRings,
+    ) -> Result<Vec<String>, VaultError> {
+        let prior = self.recovery_snapshot(id).ok_or(VaultError::Restored)?;
+        let added = saved
+            .record_snapshots
+            .get(&id)
+            .filter(|next| {
+                next.seq > prior.seq
+                    && next.history == prior.history
+                    && next.owned_kind == prior.owned_kind
+                    && next.goal_id == prior.goal_id
+            })
+            .ok_or(VaultError::Restored)?;
+        rings.get_or_init(|| {
+            saved
+                .earlier_group_rings
+                .iter()
+                .chain(saved.sealed_groups.iter())
+                .rev()
+                .filter_map(|sealed| self.ring.checked_groups(self.account, sealed).ok())
+                .collect()
+        });
+        self.open_owned_copy(id, rows, added, rings)
+    }
+
+    fn recovery_snapshot(&self, id: Uuid) -> Option<&SpaceSnapshot> {
         let active = self
             .spaces
             .get(&id)
             .or_else(|| self.deferred.get(&id))
             .is_some_and(|held| held.info.owner.id == self.account && held.has_preserved_copy());
-        let saved = self.record_snapshots.get(&id).ok_or(VaultError::Restored)?;
-        if !(active || self.lost_copies.contains(&id) && saved.owned_kind.is_some())
-            || rows.is_empty()
-            || rows.windows(2).any(|p| p[0].seq >= p[1].seq)
+        self.record_snapshots
+            .get(&id)
+            .filter(|saved| active || self.lost_copies.contains(&id) && saved.owned_kind.is_some())
+    }
+
+    fn open_owned_copy(
+        &self,
+        id: Uuid,
+        rows: &[SealedRecordDto],
+        saved: &SpaceSnapshot,
+        earlier: &EarlierRings,
+    ) -> Result<Vec<String>, VaultError> {
+        if rows.windows(2).any(|p| p[0].seq >= p[1].seq)
             || rows.last().is_none_or(|row| row.seq != saved.seq)
             || rows
                 .iter()
@@ -279,7 +320,7 @@ impl State {
             }
         }
         let mut used: usize = snapshots.values().map(SpaceSnapshot::storage_bytes).sum();
-        for held in self.spaces.values().filter(|held| held.is_shared()) {
+        for held in self.spaces.values().filter(|held| held.has_target()) {
             let id = held.info.id;
             let history = held.info.history;
             if self.lost_copies.contains(&id) {
@@ -362,11 +403,20 @@ impl State {
     pub(super) async fn remember_sent_snapshots<S: Server>(
         &mut self,
         api: &Api<'_, S>,
+        groups_changed: bool,
     ) -> Result<(), Fault> {
         let mut seen = self.seen();
         self.update_snapshots(&mut seen.record_snapshots)?;
         if seen.record_snapshots != self.record_snapshots {
+            if groups_changed {
+                seen.sealed_groups = Some(self.groups.seal(
+                    &mut crate::random,
+                    &self.ring.current,
+                    &self.account.to_string(),
+                )?);
+            }
             api.0.remember(&seen).await?;
+            self.sealed_groups = seen.sealed_groups;
             self.record_snapshots = seen.record_snapshots;
         }
         Ok(())
@@ -380,7 +430,7 @@ impl State {
     ) -> Result<CacheRead, Fault> {
         let id = held.info.id;
         let Some(saved) = self.record_snapshots.get(&id).filter(|saved| {
-            held.is_shared() && held.info.history == saved.history && held.info.seq >= saved.seq
+            held.has_target() && held.info.history == saved.history && held.info.seq >= saved.seq
         }) else {
             return Ok(CacheRead::Unobserved);
         };

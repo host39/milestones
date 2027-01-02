@@ -678,10 +678,8 @@ test("two tabs show restored projects while one reviews the earlier copy", async
     await page.getByRole("link", { name: "Home", exact: true }).click();
   };
   await add("Rhubarb shed");
-  const checkpoint = server.seq;
   await add("Apple orchard");
-  const current = new Map(server.records);
-  const position = server.seq;
+  const checkpoint = server.checkpoint();
   await add("Earlier pond");
   await refresh("1");
   await expect.poll(() => cachedRecords(page)).toHaveLength(server.records.size);
@@ -691,11 +689,7 @@ test("two tabs show restored projects while one reviews the earlier copy", async
   const previous = await cachedRecords(other);
   expect(previous).toHaveLength(server.records.size);
 
-  // The restored history includes the first project and a subsequent write of the second.
-  server.restoreSeq = checkpoint;
-  server.seq = position;
-  server.records.clear();
-  for (const [key, row] of current) server.records.set(key, row);
+  server.restore(checkpoint);
   const review = (tab: Page) => tab.getByRole("button", { name: "Recover Earlier Copy" });
   await refresh("2");
   await review(page).click();

@@ -37,7 +37,9 @@ async fn group_ids(auth: &RsAuth, principal: &Principal) -> Vec<GroupId> {
         .await
         .unwrap();
     assert!(!page.more);
-    page.groups.into_iter().map(|group| group.id).collect()
+    let mut ids: Vec<_> = page.groups.into_iter().map(|group| group.id).collect();
+    ids.sort_unstable_by_key(GroupId::as_uuid);
+    ids
 }
 
 pub(crate) fn app_with_storage(
@@ -379,6 +381,62 @@ async fn remote_mcp_requires_read_tokens_and_selected_projects(pool: DbPool) {
         .await;
     assert_eq!(revoke.status, StatusCode::NO_CONTENT);
     sign_in_needed(&rpc(&app, Some(&read_token), MCP, hello(VERSION), &[]).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_hosted_connection_creates_private_goal_and_project_spaces(pool: DbPool) {
+    migrate::prepare(&pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let app = app_with_storage(pool.clone(), &auth, None, config());
+    let owner = register(&app, "root", Some(setup.expose())).await;
+    let client = Client {
+        router: &app,
+        token: data(&owner, "token"),
+    };
+    assert_eq!(
+        settings(
+            &client,
+            json!({"enabled":true, "allowDestructive":false, "projectIds":null})
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let (token, _) = connection(&client, "Planner", true, false, None).await;
+    let goal = call(&app, &token, "create_goal", json!({"title":"Launch"}))
+        .await
+        .expect("hosted goal");
+    let project = call(
+        &app,
+        &token,
+        "create_project",
+        json!({"title":"Plan", "goalId":goal["id"]}),
+    )
+    .await
+    .expect("hosted child project");
+    for (record, kind, parent) in [(&goal, "goal", None), (&project, "project", Some(&goal))] {
+        let id: Uuid = serde_json::from_value(record["id"].clone()).expect("record ID");
+        let parent: Option<Uuid> =
+            parent.map(|row| serde_json::from_value(row["id"].clone()).expect("parent ID"));
+        let (goal_id, group_parent, epoch, current): (Option<Uuid>, Option<Uuid>, i64, bool) =
+            sqlx::query_as(
+                "SELECT s.goal_id, g.parent_id, g.epoch, r.kid=g.kid
+                 FROM sealed_spaces s JOIN auth.sharing_groups g ON g.id=s.id
+                 JOIN sealed_records r ON r.space_id=s.id AND r.id=s.id
+                 WHERE s.id=$1 AND r.kind=$2 AND NOT r.removed",
+            )
+            .bind(id)
+            .bind(kind)
+            .fetch_one(&pool)
+            .await
+            .expect("stored group and record");
+        assert_eq!(
+            (goal_id, group_parent, epoch, current),
+            (parent, parent, 0, true)
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -1060,11 +1118,14 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
     // Fail at COMMIT, after both stores have written their changes.
     let principal = auth.service().verify(owner.token).await.unwrap();
     let groups = group_ids(&auth, &principal).await;
+    let recipient = auth.service().verify(member.token).await.unwrap();
+    let shared_groups = group_ids(&auth, &recipient).await;
     sqlx::raw_sql(
         "CREATE FUNCTION refuse_publication() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN RAISE EXCEPTION 'fixture refused publication'; END $$;
-         CREATE CONSTRAINT TRIGGER refuse_publication AFTER INSERT ON sealed_spaces
-         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind = 'project')
+         CREATE CONSTRAINT TRIGGER refuse_publication AFTER UPDATE ON sealed_spaces
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+         WHEN (NEW.kind = 'project' AND OLD.goal_id IS DISTINCT FROM NEW.goal_id)
          EXECUTE FUNCTION refuse_publication();",
     )
     .execute(&pool)
@@ -1087,6 +1148,7 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
         StatusCode::NOT_FOUND
     );
     assert_eq!(group_ids(&auth, &principal).await, groups);
+    assert_eq!(group_ids(&auth, &recipient).await, shared_groups);
     let unchanged = call(&app, &token, "get_project", json!({"projectId":private}))
         .await
         .unwrap();
@@ -1110,9 +1172,12 @@ async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPoo
         _ = &mut moved => panic!("move finished before locking the application account"),
     }
     assert_eq!(group_ids(&auth, &principal).await, groups);
+    assert_eq!(group_ids(&auth, &recipient).await, shared_groups);
     lock.commit().await.unwrap();
     let moved = moved.await.unwrap();
     assert_eq!(moved["goalId"], goal);
+    assert_eq!(group_ids(&auth, &principal).await, groups);
+    assert!(group_ids(&auth, &recipient).await.contains(&private.into()));
     // No sync by the owner between the hosted move and the recipient opening it.
     let shared = member.get(&private_path).await;
     assert_eq!(shared.status, StatusCode::OK);

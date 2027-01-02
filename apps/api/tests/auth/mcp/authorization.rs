@@ -9,8 +9,8 @@ use milestones_core::{Edit, LabelFields, LabelScope, WorkFields, WorkParent, Wor
 
 use futures_util::future::{Either, select};
 use milestones_database::{DbPool, operations::migrate};
-use rsauth::RsAuth;
 use rsauth::ports::{RandomTokens, TokenIssuer};
+use rsauth::{GroupId, RsAuth};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use tokio::time::timeout;
@@ -184,7 +184,11 @@ async fn hosted_project_move_requires_current_grant_and_provider_seats(pool: DbP
     let owner = auth.service().verify(owner.token).await.unwrap();
     let member = auth.service().verify(member.token).await.unwrap();
     let groups = group_ids(&auth, &owner).await;
-    assert_eq!(groups.len(), 1);
+    let goal_group = GroupId::parse(goal, "goalId").unwrap();
+    assert_eq!(groups.len(), 2);
+    assert!(groups.contains(&goal_group));
+    assert!(groups.contains(&private.into()));
+    assert_eq!(group_ids(&auth, &member).await, [goal_group]);
     let request = message(
         "tools/call",
         json!({"name":"update_project",
@@ -223,7 +227,7 @@ async fn hosted_project_move_requires_current_grant_and_provider_seats(pool: DbP
         () = blocked(&mut lock) => {}
         _ = &mut change => panic!("move finished before locking the grant"),
     }
-    auth.sharing().leave(&member, groups[0]).await.unwrap();
+    auth.sharing().leave(&member, goal_group).await.unwrap();
     lock.commit().await.unwrap();
     refused(change.await);
     assert_eq!(group_ids(&auth, &owner).await, groups);

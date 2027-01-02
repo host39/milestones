@@ -96,6 +96,12 @@ impl State {
             last.insert((item.space, item.key), item.content);
         }
         let locations = self.record_locations();
+        let places_with_people: HashSet<_> = self
+            .spaces
+            .keys()
+            .copied()
+            .filter(|space| self.has_people(*space))
+            .collect();
         let mut rows = Vec::new();
         let mut removals = Vec::new();
         let mut contested = Vec::new();
@@ -109,7 +115,7 @@ impl State {
                     removals.push((space, key));
                 }
                 Some(content)
-                    if self.is_shared(space)
+                    if places_with_people.contains(&space)
                         && self.live_in_another_space(&locations, space, owner, &key) =>
                 {
                     contested.push((space, key, content));
@@ -128,7 +134,13 @@ impl State {
             .map(|(space, key)| (space, key, None))
             .collect();
         for (space, key, content) in contested {
-            if self.is_at_home(store, space, &key) {
+            let client_only = self
+                .spaces
+                .get(&self.account)
+                .and_then(|held| held.live(&key))
+                .is_some_and(|kept| kept.usable)
+                && !store.may_reshare(key.0, key.1, space);
+            if !client_only && self.is_at_home(store, space, &key) {
                 rows.push((space, key, content));
             } else {
                 self.refuse(space, &key);
@@ -141,7 +153,7 @@ impl State {
     /// Whoever may write to a shared space could also put something there that is not in it.
     fn refuse_strangers(&mut self, store: &Store, locations: &RecordLocations) {
         let mut strangers = Vec::new();
-        for (space, held) in self.spaces.iter().filter(|(_, held)| held.is_shared()) {
+        for (space, held) in self.spaces.iter().filter(|(_, held)| held.has_target()) {
             for (key, kept) in &held.records {
                 if !kept.removed
                     && kept.usable
@@ -168,20 +180,20 @@ impl State {
         }
     }
 
-    pub(super) fn is_shared(&self, space: Uuid) -> bool {
-        self.spaces.get(&space).is_some_and(Held::is_shared)
+    pub(super) fn has_target(&self, space: Uuid) -> bool {
+        self.spaces.get(&space).is_some_and(Held::has_target)
+    }
+
+    pub(super) fn has_people(&self, space: Uuid) -> bool {
+        self.groups
+            .group(&space.to_string())
+            .is_some_and(|group| group.header().is_some())
     }
 
     fn is_at_home(&self, store: &Store, space: Uuid, key: &RecordKey) -> bool {
-        // What is in a space that ends goes back to the account.
-        let home = if self.ending.contains(&space) {
-            self.account
-        } else {
-            space
-        };
         self.spaces
             .get(&space)
-            .is_some_and(|held| store.belongs(key.0, key.1, home, held.info.owner.id))
+            .is_some_and(|held| store.belongs(key.0, key.1, space, held.info.owner.id))
     }
 
     fn refuse(&mut self, space: Uuid, key: &RecordKey) {

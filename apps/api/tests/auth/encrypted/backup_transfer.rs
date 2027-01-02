@@ -73,8 +73,24 @@ async fn backup_transfer_reassigns_only_taken_ids_and_rechecks_at_commit(
             .bind(id)
             .execute(&pool)
     };
-    // Build an archive with a mix of IDs already used here and IDs still free here.
-    release(free.parse()?).await?;
+    // Make the archived ID unavailable in the source workspace and free on the destination.
+    let path = format!("{GOALS}/{free}");
+    let header = get(&source, &path).await;
+    ask(
+        &source,
+        "DELETE",
+        &path,
+        data(&header, "revision"),
+        Value::Null,
+    )
+    .await;
+    source.sync().await.expect("end the archived goal space");
+    let free_id: Uuid = free.parse()?;
+    sqlx::query("DELETE FROM retired_groups WHERE id = $1")
+        .bind(free_id)
+        .execute(&pool)
+        .await?;
+    release(free_id).await?;
     let mut ids = [goal.parse::<Uuid>()?, free.parse()?, own.parse()?];
     assert_eq!(
         collisions(&transport, &mut ids).await?,
@@ -96,6 +112,26 @@ async fn backup_transfer_reassigns_only_taken_ids_and_rechecks_at_commit(
         .await
         .expect("preview");
     let token = preview.transfer_token.expect("can transfer collided IDs");
+    let path = format!("{GOALS}/{own}");
+    let header = get(&target, &path).await;
+    ask(
+        &target,
+        "PATCH",
+        &path,
+        data(&header, "revision"),
+        json!({"description": "Changed after the transfer preview"}),
+    )
+    .await;
+    assert_eq!(
+        code(target.transfer_backup(archive.clone(), None, token).await),
+        "BACKUP_CONFLICT"
+    );
+    let token = target
+        .preview_backup(archive.clone(), None)
+        .await
+        .expect("preview after the edit")
+        .transfer_token
+        .expect("can transfer collided IDs");
     let request = Rc::new(RefCell::new(None));
     let capture = Rc::clone(&request);
     transport

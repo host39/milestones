@@ -2,6 +2,8 @@
 
 Milestones encrypts every account’s planning records and files. **Settings → Encryption** lets you choose who can open them. [ADR-006](./adr/006-end-to-end-encryption.md) describes the design.
 
+Each live goal and project has its own encryption key from creation. Sharing a goal or project for the first time grants access to the existing records. Moving a project changes its inherited audience and preserves its direct grants. Moving a task between projects re-encrypts the task and its related records for the destination. An account label can have a copy in each project that uses it. Two devices editing the same project may need to refresh and retry if the project changed at the same time.
+
 ## Who Can Open My Data
 
 - **The server can open my data** is the default. Signing in creates or opens the vault automatically. The server holds a copy of the account key, so another device can sign in and open your data without a separate secret. A password reset keeps access to the data while the server still has its copy.
@@ -25,7 +27,7 @@ Open **Settings → Download Backup** to export your whole account from your dev
 
 The [local AI connector](./mcp.md#backups) can also save a checked backup on your computer after you configure it in a terminal. Hosted AI connections do not have a backup tool.
 
-**Settings → Import Backup** shows the archive before applying it. A merge stops if the IDs already belong to your destination account. A transfer to another account on the same server can reassign only IDs owned by other accounts after you confirm the conflict preview. The device preserves references inside the archive, including attachments and external Taskies IDs. Choose **Replace All Planning Data** only with a complete whole-account backup that includes attachments. When replacement commits, access to your shared goals and projects and any pending invitations you sent end, even if a restored record has the same ID. Incoming shares and invitations remain. Restored planning records start in your private space. Invite people again to share them.
+**Settings → Import Backup** shows the archive before applying it. A merge stops if the IDs already belong to your destination account. A transfer to another account on the same server can reassign only IDs owned by other accounts after you confirm the conflict preview. The device preserves references inside the archive, including attachments and external Taskies IDs. Choose **Replace All Planning Data** only with a complete whole-account backup that includes attachments. When replacement commits, access to your shared goals and projects and any pending invitations you sent end, even if a restored record has the same ID. Incoming shares and invitations remain. Goals and projects that are kept use their existing groups with a new record history. Records whose groups are missing start in the account space until the next device sync. Invite people again to share them.
 
 ### After an Installation Restore
 

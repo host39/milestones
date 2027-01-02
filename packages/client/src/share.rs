@@ -114,13 +114,13 @@ impl State {
     fn owned(&self) -> impl Iterator<Item = &Held> {
         self.spaces
             .values()
-            .filter(|held| held.is_shared() && held.info.owner.id == self.account)
+            .filter(|held| held.has_target() && held.info.owner.id == self.account)
     }
 
     fn space_of(&self, owner: Uuid, target: Shared) -> Option<&Held> {
         self.spaces
             .get(&target.id())
-            .filter(|held| held.info.owner.id == owner && !self.ending.contains(&held.info.id))
+            .filter(|held| held.info.owner.id == owner)
             .filter(|held| held.info.target.map(shared) == Some(target))
     }
 
@@ -328,6 +328,12 @@ impl State {
             return Err(DomainError::validation("This is your own account.")
                 .with_field("account")
                 .into());
+        }
+        if self.placements_pending(store)? {
+            self.push(api, store, Upload::Action).await?;
+            if self.placements_pending(store)? {
+                return Err(Self::sharing_unavailable());
+            }
         }
         self.confirm_contact(api, store, account, handle, confirmed)
             .await?;

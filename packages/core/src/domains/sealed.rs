@@ -186,7 +186,7 @@ impl RecordKind {
     pub fn requires_position(self, removing: bool) -> bool {
         match self {
             Self::Comment | Self::Attachment | Self::LabelAssignment => !removing,
-            Self::Work => removing,
+            Self::Goal | Self::Work => removing,
             _ => false,
         }
     }
@@ -340,6 +340,7 @@ pub struct SealedChange {
     pub space: Uuid,
     /// Last position read before a shared task or one of its related records changed.
     pub expected_seq: Option<i64>,
+    pub private_repair: bool,
     /// Absent only while creating an account's first encrypted space from plaintext.
     pub history: Option<Uuid>,
     pub kind: RecordKind,
@@ -849,32 +850,49 @@ impl SealedService {
         transfer: Option<&BackupTransfer>,
         audit: Option<BackupAudit>,
     ) -> DomainResult<Vec<SpacePosition>> {
-        self.check_backup_transfer(account, changes, transfer)?;
+        Self::check_backup_destinations(account, spaces, changes, transfer)?;
+        self.count_backup_transfer(account, transfer)?;
         self.repository
             .push(account, spaces, changes, transfer, audit)
             .await?
             .ok_or_else(conflict)
     }
 
-    pub fn check_backup_transfer(
+    pub fn count_backup_transfer(
         &self,
         account: Uuid,
+        transfer: Option<&BackupTransfer>,
+    ) -> DomainResult<()> {
+        if transfer.is_some() {
+            self.count_backup_lookup(account)?;
+        }
+        Ok(())
+    }
+
+    pub fn check_backup_destinations(
+        account: Uuid,
+        spaces: &[Space],
         changes: &[SealedChange],
         transfer: Option<&BackupTransfer>,
     ) -> DomainResult<()> {
-        if let Some(transfer) = transfer {
-            let private: HashSet<_> = changes
-                .iter()
-                .filter(|change| change.space == account)
-                .map(|change| change.id)
-                .collect();
-            if !transfer.destinations.iter().all(|id| private.contains(id)) {
-                return Err(DomainError::validation(
-                    "Include each imported ID in the private space.",
-                )
-                .with_field("transfer"));
-            }
-            self.count_backup_lookup(account)?;
+        let Some(transfer) = transfer else {
+            return Ok(());
+        };
+        let own: HashSet<_> = spaces
+            .iter()
+            .filter(|space| space.owner == account && space.role == Role::Owner)
+            .map(|space| space.id)
+            .collect();
+        let included: HashSet<_> = changes
+            .iter()
+            .filter(|change| !change.removed && own.contains(&change.space))
+            .map(|change| change.id)
+            .collect();
+        if !transfer.destinations.iter().all(|id| included.contains(id)) {
+            return Err(DomainError::validation(
+                "Include each imported ID in one of your own spaces.",
+            )
+            .with_field("transfer"));
         }
         Ok(())
     }

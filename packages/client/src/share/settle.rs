@@ -78,7 +78,7 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
     ) -> Result<bool, Fault> {
-        if self.owned().next().is_none() {
+        if self.owned().next().is_none() && store.owned(self.account).is_empty() {
             return Ok(false);
         }
         match self.settle_once(api, store).await {
@@ -109,17 +109,12 @@ impl State {
                     .then_some(held.info.id)
             })
             .collect();
-        self.ending.extend(deleted.iter().copied());
-        if !deleted.is_empty() {
-            self.show_spaces(store);
-        }
         match self.settle_placements(api, store).await {
             Ok(true) => return Ok(true),
+            Ok(false) if self.behind => return Ok(true),
             Ok(false) => {}
             Err(fault) => {
                 self.handle_upkeep_refusal(store, fault)?;
-                self.ending.clear();
-                self.show_spaces(store);
                 return Ok(false);
             }
         }
@@ -172,7 +167,6 @@ impl State {
         }
         self.change(api, &operations, rows).await?;
         for id in deleted {
-            self.ending.remove(&id);
             if self
                 .spaces
                 .remove(&id)

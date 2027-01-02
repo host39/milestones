@@ -19,6 +19,16 @@ pub(crate) const VAULT: &str = "/api/auth/vault";
 const SHARING: &str = "/api/auth/sharing";
 pub(crate) const GROUPS: &str = "/api/auth/sharing/groups";
 
+pub(crate) fn retain_earlier_ring(rings: &mut Vec<String>, sealed: &str) {
+    const EARLIER_RING_BUDGET: usize = 2 * 1024 * 1024;
+    let used: usize = rings.iter().map(String::len).sum();
+    if used.saturating_add(sealed.len()) <= EARLIER_RING_BUDGET
+        && !rings.iter().any(|ring| ring == sealed)
+    {
+        rings.push(sealed.to_owned());
+    }
+}
+
 /// Someone's key as the server gives it out, for two people to compare.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +67,8 @@ pub struct Seen {
     /// RSAuth seals the group keys and their read positions under the account key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sealed_groups: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_history: Option<Uuid>,
     /// Sealed record evidence and its local feed boundary, stored with the group ring.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub record_snapshots: HashMap<Uuid, SpaceSnapshot>,
@@ -84,21 +96,26 @@ pub struct SpaceSnapshot {
 
 impl Seen {
     pub(crate) fn reviewed_restore(&mut self, memory: Memory, keys: &Keys) {
-        if self.memory.epoch() != memory.epoch()
+        let changed_key = self.memory.epoch() != memory.epoch()
             || self
                 .sharing
                 .as_ref()
-                .is_some_and(|seen| seen.kid != keys.kid().to_string())
-        {
+                .is_some_and(|seen| seen.kid != keys.kid().to_string());
+        if changed_key {
             // A different vault key cannot open the previously kept cache.
             self.restored_at = Some(milestones_core::clock::identifier().to_string());
+            self.sealed_groups = None;
+            self.account_history = None;
+            self.record_snapshots.clear();
+            self.earlier_group_rings.clear();
+            self.lost_copies.clear();
+        } else if let Some(sealed) = self.sealed_groups.take()
+            && !self.record_snapshots.is_empty()
+        {
+            retain_earlier_ring(&mut self.earlier_group_rings, &sealed);
         }
         self.memory = memory;
         self.sharing = None;
-        self.sealed_groups = None;
-        self.record_snapshots.clear();
-        self.earlier_group_rings.clear();
-        self.lost_copies.clear();
     }
 
     /// Called only after RSAuth has accepted the current header and key.
@@ -115,6 +132,7 @@ impl Seen {
         {
             self.restored_at = Some(milestones_core::clock::identifier().to_string());
             self.sealed_groups = None;
+            self.account_history = None;
             self.record_snapshots.clear();
             self.earlier_group_rings.clear();
             self.lost_copies.clear();

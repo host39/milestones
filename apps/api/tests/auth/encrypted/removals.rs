@@ -137,12 +137,11 @@ async fn a_server_cannot_remove_a_private_record(pool: DbPool) {
     let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
     let (owner, keys) = start(&line, &user).await;
-    let (_, tasks) = project(&owner, "Diary", "Secret").await;
+    let (space, tasks) = project(&owner, "Diary", "Secret").await;
     owner.sync().await.expect("sync");
     let seen = owner.seen().await;
     let task = get(&owner, &tasks).await["items"][0]["id"].clone();
-    let task = task.as_str().expect("task");
-    let space = account(&user);
+    let task: Uuid = serde_json::from_value(task).expect("task ID");
     let removal = format!(
         "UPDATE sealed_spaces SET seq = seq + 1 WHERE id = '{space}';
          UPDATE sealed_records SET removed = true, version = version + 1,
@@ -159,11 +158,14 @@ async fn a_server_cannot_remove_a_private_record(pool: DbPool) {
         assert_eq!(titles(engine, &tasks).await, ["Secret"]);
         engine.sync().await.expect("sync");
     }
-    let restored: bool =
-        sqlx::query_scalar("SELECT NOT removed FROM sealed_records WHERE kind = 'work'")
-            .fetch_one(&pool)
-            .await
-            .expect("the task");
+    let restored: bool = sqlx::query_scalar(
+        "SELECT NOT removed FROM sealed_records WHERE space_id=$1 AND id=$2 AND kind='work'",
+    )
+    .bind(space)
+    .bind(task)
+    .fetch_one(&pool)
+    .await
+    .expect("the task");
     assert!(restored);
 
     // The running device tells the person too.

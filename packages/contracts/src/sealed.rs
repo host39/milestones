@@ -154,6 +154,9 @@ pub struct SealedChangeDto {
     /// Last observed position of a shared space when writing records that depend on a task or moving work out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_seq: Option<i64>,
+    /// A repair must not publish the retained record into a shared group.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_repair: bool,
     /// The history on which this device made the edit.
     pub history: Uuid,
     pub kind: String,

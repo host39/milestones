@@ -220,7 +220,9 @@ async fn replace_requires_current_full_preview_and_rolls_back_files(
     let (owner, _) = start(&line(&router, &user, false), &user).await;
     let (other, _) = start(&line(&router, &admin, false), &admin).await;
     let other_project = create(&other, "/api/v1/projects", json!({"title":"Other account"})).await;
-    let project = create(&owner, "/api/v1/projects", json!({"title":"Keep"})).await;
+    let project = create(&owner, "/api/v1/projects", json!({"title":"Keep"}))
+        .await
+        .parse::<Uuid>()?;
     let tasks = format!("/api/v1/projects/{project}/tasks");
     let task = ask(&owner, "POST", &tasks, "1", json!({"title":"Plant"})).await;
     let collection = format!("{tasks}/{}/attachments", data(&task, "id"));
@@ -234,9 +236,9 @@ async fn replace_requires_current_full_preview_and_rolls_back_files(
     let actor = me(&user).id;
     let file_id = || {
         sqlx::query_scalar::<_, Uuid>(
-            "SELECT file_id FROM sealed_records WHERE space_id=$1 AND id=$2",
+            "SELECT file_id FROM sealed_records WHERE space_id=$1 AND id=$2 AND kind='attachment'",
         )
-        .bind(actor)
+        .bind(project)
         .bind(attachment)
         .fetch_one(&pool)
     };
@@ -268,7 +270,7 @@ async fn replace_requires_current_full_preview_and_rolls_back_files(
             include_attachments: false,
         },
         BackupChoice {
-            projects: Some(BTreeSet::from([project.parse()?])),
+            projects: Some(BTreeSet::from([project])),
             include_attachments: true,
         },
     ] {

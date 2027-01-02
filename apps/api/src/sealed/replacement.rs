@@ -41,11 +41,10 @@ impl Encryption {
         }: ReplaceSnapshot<'_>,
     ) -> Result<SavedRecordsDto, HttpError> {
         SealedService::check_replacement(account, expected, changes, placements)?;
-        let actor = groups
-            .as_ref()
-            .map(|_| replacement_actor(account, principal))
+        let actor = (groups.is_some() || !placements.is_empty())
+            .then(|| replacement_actor(account, principal))
             .transpose()?;
-        check_groups(account, expected, placements, groups.as_ref())?;
+        let unchanged = check_groups(account, expected, placements, groups.as_ref())?;
 
         let _guard = self.guard_records(account).await?;
         let status = self.require_vault(account).await?;
@@ -74,6 +73,16 @@ impl Encryption {
             .collect();
         sharing.lock(&ids).await?;
         let places = sharing.memberships(account.into(), &ids).await?;
+        if !unchanged.is_empty() {
+            // RSAuth private groups have no grants. The first signed header starts at epoch one.
+            if places
+                .iter()
+                .any(|place| unchanged.contains_key(&place.group.as_uuid()) && place.epoch != 0)
+            {
+                return Err(replacement_conflict().into());
+            }
+            PgSealedRepository::check_private_placements(&mut tx, account, &unchanged).await?;
+        }
         let saved = self
             .records
             .replace_sharing_snapshot(
@@ -121,7 +130,7 @@ fn check_groups(
     expected: &BackupReplacement,
     placements: &[(SpaceScope, Uuid)],
     batch: Option<&SharingChangesRequest>,
-) -> Result<(), HttpError> {
+) -> Result<BTreeMap<Uuid, Option<Uuid>>, HttpError> {
     let mut outgoing: BTreeSet<_> = expected
         .spaces
         .iter()
@@ -156,13 +165,13 @@ fn check_groups(
             check_owner_only(account, edit, parent.flatten())?;
         }
     }
-    if !outgoing.is_empty() {
+    if outgoing.iter().any(|id| !placed.contains_key(id)) {
         return Err(replacement_conflict().into());
     }
-    if let Some(id) = placed.keys().next() {
+    if let Some(id) = placed.keys().find(|id| !outgoing.contains(*id)) {
         return Err(DomainError::not_found("Group", id.to_string()).into());
     }
-    Ok(())
+    Ok(placed)
 }
 
 fn check_owner_only(
@@ -183,7 +192,7 @@ fn check_owner_only(
         if header.members.len() != 1
             || !header
                 .member(&actor)
-                .is_some_and(|member| member.manager && !member.inherited)
+                .is_some_and(|member| member.manager && (!member.inherited || parent.is_some()))
         {
             return Err(AuthError::SharingConflict.into());
         }

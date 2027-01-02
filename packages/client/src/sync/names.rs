@@ -71,7 +71,6 @@ impl State {
         let mut spaces: Vec<_> = self
             .spaces
             .values()
-            .filter(|held| !self.ending.contains(&held.info.id))
             .map(|held| held.space(self.account))
             .collect();
         spaces.sort_by_key(|space| space_order(self.account, space.owner, space.id));
@@ -130,7 +129,7 @@ impl State {
             ) else {
                 continue;
             };
-            if requested.is_some_and(|id| id != target.id) || self.ending.contains(&held.info.id) {
+            if requested.is_some_and(|id| id != target.id) {
                 continue;
             }
             self.add_names(store, group, held.info.owner.id, shared(target), &mut names);

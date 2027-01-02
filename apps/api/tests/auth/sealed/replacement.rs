@@ -5,6 +5,59 @@ use crate::sealed::{
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_replacement_cannot_keep_a_shared_group_without_removing_access(pool: DbPool) {
+    let (router, first, second) = raw_sessions(pool).await;
+    let mut owner = Device::new(&router, &first).await;
+    let guest = Device::new(&router, &second).await;
+    let goal = Uuid::now_v7().to_string();
+    owner.place_group(&goal, "goal").await;
+    let group = owner.invite_guest(&goal, &guest, None).await;
+    let before = owner.spaces().await;
+    let invitations = guest
+        .client
+        .get(&format!("{SEALED}/invitations"))
+        .await
+        .body;
+    assert_eq!(invitations["total"], 1);
+    let preview = owner.client.get(&format!("{SEALED}/backup-position")).await;
+    assert_eq!(preview.status, StatusCode::OK);
+    let history = json!(Uuid::now_v7());
+    let mut request = owner
+        .sharing_body(
+            json!({
+                "spaces": [placement(&goal, "goal", None, history.clone())],
+            }),
+            None,
+        )
+        .await;
+    request["archive"] = json!("replace");
+    request["replacement"] = preview.body["data"].clone();
+    request["changes"] = json!([{
+        "spaceId": goal, "history": history, "kind": "goal", "id": goal, "version": 1,
+        "content": seal(group.keys(), &goal, "goal", &goal, 1, &json!({"title": "Private restore"})),
+    }]);
+    let refused = owner
+        .client
+        .write("POST", &format!("{SEALED}/restore"), None, request)
+        .await;
+    failure(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "BACKUP_REPLACE_CONFLICT",
+    );
+    assert_eq!(owner.spaces().await, before);
+    assert_eq!(
+        guest
+            .client
+            .get(&format!("{SEALED}/invitations"))
+            .await
+            .body,
+        invitations
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_replacement_checks_each_space_then_creates_private_spaces(pool: DbPool) {
     let (router, first, _) = raw_sessions(pool).await;
     let mut owner = Device::new(&router, &first).await;

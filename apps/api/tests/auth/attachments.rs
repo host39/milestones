@@ -278,7 +278,10 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
         device: &other_device,
         session: &admin,
     };
-    let garden = create(&device, "/api/v1/projects", json!({"title":"Garden"})).await;
+    let garden = create(&device, "/api/v1/projects", json!({"title":"Garden"}))
+        .await
+        .parse::<Uuid>()
+        .expect("project ID");
     let add = async |collection: String, title: &str| {
         let reply = ask(&device, "POST", &collection, "1", json!({"title":title})).await;
         format!("{collection}/{}", data(&reply, "id"))
@@ -348,7 +351,7 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
         "SELECT file_id FROM sealed_records
          WHERE space_id=$1 AND id=$2::uuid AND kind='attachment'",
     )
-    .bind(account)
+    .bind(garden)
     .bind(data(&second.body, "id"))
     .fetch_one(&pool)
     .await

@@ -199,6 +199,7 @@ export function recordCache(account: string, place: string, before: string | und
   }
 
   return {
+    remembered: () => readMemory(place),
     async remember(after: string) {
       const expected = before;
       let saved = false;

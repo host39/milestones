@@ -18,7 +18,9 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, LOCATION};
+use axum::http::header::{
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, ETAG, LOCATION,
+};
 use futures_util::stream;
 use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
@@ -103,6 +105,42 @@ async fn pages(device: &Device<'_>, asked: Value) -> Reply {
             json!({"spaces": asked}),
         )
         .await
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn only_spaces_negotiates_gzip(pool: DbPool) {
+    let (router, user, _) = raw_sessions(pool).await;
+    let device = Device::new(&router, &user).await;
+    let path = format!("{SEALED}/spaces");
+
+    let plain = device.client.get(&path).await;
+    assert_eq!(plain.status, StatusCode::OK);
+    assert!(!plain.headers.contains_key(CONTENT_ENCODING));
+    assert!(plain.body["data"]["spaces"].is_array());
+
+    let gzip = request("GET", &path)
+        .header(AUTHORIZATION, format!("Bearer {}", device.client.token))
+        .header(ACCEPT_ENCODING, "gzip")
+        .body(Body::empty())
+        .expect("GET request");
+    let compressed = router.clone().oneshot(gzip).await.expect("response");
+    assert_eq!(compressed.status(), StatusCode::OK);
+    assert_eq!(compressed.headers()[CONTENT_ENCODING], "gzip");
+
+    let names = device
+        .client
+        .write_with(
+            "POST",
+            &format!("{SEALED}/names"),
+            None,
+            &[(ACCEPT_ENCODING.as_str(), "gzip")],
+            json!({"accounts": [device.account]}),
+        )
+        .await;
+    assert_eq!(names.status, StatusCode::OK);
+    assert_eq!(names.body["total"], 1);
+    assert!(!names.headers.contains_key(CONTENT_ENCODING));
 }
 
 #[sqlx::test(migrations = false)]

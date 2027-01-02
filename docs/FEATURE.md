@@ -94,13 +94,17 @@ While a connection is down, previously verified planning can remain visible, but
 
 Create, rename, describe in Markdown, color, set an icon, order, and delete enduring goals. Show separate Open, In Progress and Completed counts for live unarchived projects. A goal has no date, completion status or percentage. Deleting a goal detaches its live projects, including archived ones, into No Goal in a single change. Goal attachments are removed with the goal and project work remains.
 
-**Acceptance.** Delete Health after moving an archived and an active project under it. Both projects keep their archive and work states and appear under No Goal.
+A goal gets its own encrypted space when it is created, even while private. Sharing it for the first time keeps its existing records.
+
+**Acceptance.** Create a private goal and project. The server commits each new space and its records in one write. Delete the goal after adding an archived and an active project. Both projects keep their archive and work states and appear under No Goal.
 
 ### F-006 Manage and complete projects
 
 **Supported** — Project owners.
 
 A project belongs to one goal or No Goal. It has a name, short description, Markdown README, icon, color, optional start and end dates, and an archive state. New empty projects are Open; unfinished projects can be moved between Icebox and In Progress. A nonempty project completes automatically when all live top-level tasks are Done. Adding unfinished work or reopening a task changes a completed project to In Progress. Removing its final task returns it to Open. Archive is reversible and removes the project from goal counts. Deletion removes live tasks, subtasks and their dependent records together. Progress counts done and total top-level tasks. Weighted progress divides completed positive estimate points by all live positive top-level estimate points and is absent when none qualify.
+
+A project has its own encryption key. Moving it to another goal changes inherited access and keeps its direct grants.
 
 **Acceptance.** Finish two tasks estimated at 1 and 3 points in order. The first reports 1 of 2 and 25%; the second completes the project. Reopen one and the project resumes In Progress.
 
@@ -258,7 +262,7 @@ Settings downloads a whole-account archive from the device. Attachments are opti
 
 **Supported** — Account owners with an unlocked workspace.
 
-Preview archive contents and transfer conflicts before applying. A merge stops on IDs already in use by the destination account. A confirmed same-server transfer may reassign IDs owned by other accounts, keeping attachment, parent and Taskies references. Replace All Planning Data requires a complete whole-account archive with attachments. An accepted replacement ends outgoing goal and project grants and pending sent invitations, and keeps incoming grants or invitations. Restored records begin in the private account space. Staged operations verify access at commit. A failed import leaves the original records and outgoing sharing unchanged.
+Preview archive contents and transfer conflicts before applying. A merge stops on IDs already in use by the destination account. A confirmed same-server transfer may reassign IDs owned by other accounts, keeping attachment, parent and Taskies references. Replace All Planning Data requires a complete whole-account archive with attachments. An accepted replacement ends outgoing goal and project grants and pending sent invitations, and keeps incoming grants or invitations. Retained goals and projects keep their groups and start a new record history. Records without a group begin in the account space. Staged operations verify access at commit. A failed import leaves the original records and outgoing sharing unchanged.
 
 **Acceptance.** Replace with a complete backup that contains a previously shared project ID. The record opens privately after replacement; the former member cannot open it without a new invitation.
 
@@ -384,6 +388,6 @@ Add a direct audience for a task and its subtasks without expanding access to si
 
 - F-019 to F-023 define sharing behavior available when sharing is enabled. Which deployments and releases should enable the v1 account-sharing controls after independent live-device acceptance?
 - F-034 and F-035 need agreed mappings for dates, status, labels, recurrence ownership and retention, and the relationship between tracked minutes and Taskies time entries. What is the supported end-to-end rollout for device-only accounts?
-- F-020, F-025 and F-039 need a verified boundary for private goal/project keys from creation, putting replacements directly into their final spaces, and removing all resealing when a fresh device has no prior record snapshot. The present replacement starts in private space.
+- F-025 and F-039 still track putting newly restored groups directly into their final spaces and removing resealing when a fresh device has no prior record snapshot.
 - F-037 to F-039 need provider and application agreement on the maximum inherited hierarchy, label handling when ownership changes and which grants survive a transfer.
 - Which UI languages are in scope, and which packaged targets have completed real-device sign-in, sharing, restoration and offline acceptance?

@@ -8,6 +8,7 @@ use milestones_client::{BackupChoice, Call, Engine, Payload, Reply, Server};
 use milestones_contracts::sealed::SaveSealedRequest;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::data;
 use crate::encrypted::{Line, PROJECTS, ask, code, create, get, line, me, start, titles, try_ask};
@@ -21,7 +22,8 @@ const ALL: BackupChoice = BackupChoice {
 struct PartialServer {
     wire: Line,
     deleting: Rc<Cell<bool>>,
-    first_task: String,
+    space: Uuid,
+    first_task: Uuid,
 }
 
 #[async_trait(?Send)]
@@ -32,10 +34,11 @@ impl Server for PartialServer {
                 panic!("expected an edit")
             };
             let mut input: SaveSealedRequest = serde_json::from_str(body).expect("edit");
-            input
-                .changes
-                .retain(|row| row.kind == "project" || row.id.to_string() == self.first_task);
+            input.changes.retain(|row| {
+                row.space_id == self.space && (row.kind == "project" || row.id == self.first_task)
+            });
             assert_eq!(input.changes.len(), 2);
+            assert!(input.changes.iter().all(|row| row.removed));
             *body = serde_json::to_string(&input).expect("first batch");
             let reply = self.wire.send(call).await.expect("saved");
             assert!(reply.is_success());
@@ -63,7 +66,8 @@ async fn a_partly_saved_deletion_is_reported_and_left_intact(pool: DbPool) {
     let partial = PartialServer {
         wire: line(&router, &user, false),
         deleting: deleting.clone(),
-        first_task: data(&gone, "id").to_owned(),
+        space: project.parse().expect("project ID"),
+        first_task: data(&gone, "id").parse().expect("task ID"),
     };
     let old = Engine::open(partial, me(&user), keys.clone(), None)
         .await

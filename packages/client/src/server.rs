@@ -59,6 +59,11 @@ pub trait Server {
         Ok(())
     }
 
+    /// The latest locally saved device observation, which another tab may have extended.
+    async fn remembered(&self) -> Option<Seen> {
+        None
+    }
+
     /// Once per engine, before the first read. The identity is not a secret. It survives key
     /// replacement and changes when the account starts over.
     fn bind_cache(&self, _identity: &str) {}

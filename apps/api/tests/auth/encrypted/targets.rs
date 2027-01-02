@@ -197,12 +197,15 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
             payload: Payload::Json(invitation.to_string()),
         };
         interrupt_membership_invite(&owner, &lines[0], call.clone(), them, interruption).await;
-        let interrupted_space: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM sealed_spaces WHERE id=$1")
-                .bind(beds)
-                .fetch_optional(&pool)
-                .await
-                .expect("read the result of the interrupted request");
+        assert_eq!(space_of(&pool, beds).await, beds);
+        let invited: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM sealed_members WHERE space_id=$1 AND account_id=$2)",
+        )
+        .bind(beds)
+        .bind(them)
+        .fetch_one(&pool)
+        .await
+        .expect("read the result of the interrupted request");
 
         second
             .sync()
@@ -218,7 +221,7 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
         );
         match interruption {
             InvitationInterruption::Request => {
-                assert_eq!(interrupted_space, None);
+                assert!(!invited);
                 assert!(!has_key(&pool, beds, them).await);
                 assert!(second.problems().await.is_empty());
                 assert_eq!(get(&friend, "/api/v1/invitations").await["total"], 0);
@@ -226,7 +229,7 @@ async fn another_device_finishes_an_invitation(pool: DbPool) {
                 assert!(reply.is_success(), "{:?}", reply.code());
             }
             InvitationInterruption::Answer => {
-                assert_eq!(interrupted_space, Some(beds));
+                assert!(invited);
                 assert!(has_key(&pool, beds, them).await);
                 assert!(second.problems().await.is_empty());
             }

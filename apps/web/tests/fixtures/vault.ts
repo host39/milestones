@@ -1,11 +1,21 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { SealedRecordDto } from "@contracts/generated/SealedRecordDto";
 import { readRecordsSchema, spaceRecordsSchema } from "@milestones/contracts";
 import type { Page } from "@playwright/test";
-import type { SharingPage } from "@rsauth/contracts";
+import type {
+  SharingChangesRequest,
+  SharingGroup,
+  SharingOwnSlot,
+  SharingPage,
+  VaultOwnSlot,
+} from "@rsauth/contracts";
 import type { Change, Header, NewVault, RetiredKey, Rotation, Sharing } from "@rsauth/vault";
+import { z } from "zod";
 import init, { DeviceKey } from "../../../../packages/wasm/pkg/rsauth/rsauth_vault_wasm.js";
 
 export const account = "01994860-38b2-7123-8316-78234be12230";
+const groupHistory = "01994860-38b2-7123-8316-78234be12241";
 
 export const user = {
   id: account,
@@ -18,12 +28,61 @@ export const user = {
   updatedAt: "2026-03-25T00:00:00Z",
 };
 
-type RecordChange = {
-  kind: string;
-  id: string;
-  version: number;
-  content: { kid: string; sealed: string };
+type RecordChange = Omit<SealedRecordDto, "seq" | "removed"> & {
+  spaceId: string;
   removed?: boolean;
+};
+
+const privateGroupEdits = z
+  .strictObject({
+    proof: z.base64url(),
+    groups: z
+      .array(
+        z.strictObject({
+          id: z.uuid(),
+          new: z.boolean(),
+          headers: z.tuple([]).optional(),
+          grants: z.tuple([]).optional(),
+          past: z.strictObject({ kid: z.base64url(), wrap: z.base64url() }).optional(),
+          slot: z.base64url().optional(),
+          own: z.strictObject({
+            kid: z.base64url(),
+            sealed: z.base64url(),
+            parent: z.uuid().optional(),
+          }),
+        })
+      )
+      .max(2000)
+      .optional(),
+    delete: z.array(z.uuid()).max(2000).optional(),
+    trust: z.strictObject({ revision: z.number().int().min(0), sealed: z.base64url() }).optional(),
+  })
+  .refine(({ groups, delete: removed }) => {
+    const count = (groups?.length ?? 0) + (removed?.length ?? 0);
+    return count >= 1 && count <= 2000;
+  }) satisfies z.ZodType<SharingChangesRequest>;
+
+type StoredRecord = SealedRecordDto & { spaceId: string };
+type Position = { id: string; history: string; seq: number };
+type Placement = {
+  target: { kind: "goal" | "project"; id: string; goalId: string | null };
+  history: string;
+};
+type Space = Placement & { seq: number; previousHistory: string | null; restoreSeq: number };
+type Save = {
+  archive?: "merge" | "replace";
+  changes: RecordChange[];
+  sharing?: { groups?: unknown; spaces?: Placement[]; ended?: Position[] };
+};
+type VaultRotation = Omit<Rotation, "own"> & { own?: VaultOwnSlot[] };
+type GroupEntry = { group: SharingGroup; position: number };
+type Checkpoint = {
+  seq: number;
+  records: Map<string, StoredRecord>;
+  spaces: Map<string, Space>;
+  groups: Map<string, GroupEntry>;
+  gone: Map<string, number>;
+  groupPosition: number;
 };
 
 /** Persist the opaque requests from the real device. Only their public headers are returned. */
@@ -32,13 +91,21 @@ class VaultServer {
   vault?: Header;
   sharing?: Sharing;
   retired: RetiredKey[] = [];
-  records = new Map<string, RecordChange & { seq: number; fileId: null }>();
-  seq = 0;
-  restoreSeq?: number;
+  records = new Map<string, StoredRecord>();
   removedGroup?: { id: string; position: number };
   sent: string[] = [];
+  private seq = 0;
+  private history?: string;
+  private previousHistory?: string;
+  private restoreSeq = 0;
+  private ownedRevision = 1;
+  private spaces = new Map<string, Space>();
+  private groups = new Map<string, GroupEntry>();
+  private gone = new Map<string, number>();
+  private groupPosition = 0;
+  private groupHistory = groupHistory;
 
-  install(input: NewVault | Rotation) {
+  install(input: NewVault | VaultRotation) {
     const { kid, verifier, scheme, seal, slots, sharing } = input;
     const epoch = input.epoch + Number("retiredSeal" in input);
     if ("retiredSeal" in input && this.vault) {
@@ -49,6 +116,10 @@ class VaultServer {
         seal: input.retiredSeal,
         wrap: input.retiredWrap,
       });
+      if (input.own?.length) {
+        const position = this.advanceGroups();
+        for (const { id, ...own } of input.own) this.saveGroup(id, own, position);
+      }
     }
     this.vault = { kid, verifier, scheme, seal, epoch, slots };
     const { revision, publicKey, sealed, trust } = sharing;
@@ -70,33 +141,184 @@ class VaultServer {
     };
   }
 
-  save({ kind, id, version, content, removed = false }: RecordChange) {
-    this.records.set(`${kind} ${id}`, {
-      kind,
-      id,
-      version,
-      content,
-      removed,
-      fileId: null,
-      seq: ++this.seq,
-    });
+  private advanceGroups() {
+    this.groupPosition = Math.max(this.groupPosition, this.removedGroup?.position ?? 0) + 1;
+    return this.groupPosition;
   }
 
-  readRecords(id: string, input: unknown) {
+  private saveGroup(id: string, own: SharingOwnSlot, position: number) {
+    const group = { id, own, headers: [], past: [], accepted: true, members: [] };
+    this.groups.set(id, { group, position });
+    this.gone.delete(id);
+  }
+
+  private changeGroups({ groups, delete: removed, trust }: SharingChangesRequest) {
+    const position = this.advanceGroups();
+    for (const { id, own } of groups ?? []) {
+      if (!own) throw new Error("Missing private group slot");
+      this.saveGroup(id, own, position);
+    }
+    for (const id of removed ?? []) {
+      this.groups.delete(id);
+      this.gone.set(id, position);
+    }
+    if (!trust) return { history: this.groupHistory, position, revision: null };
+    const revision = trust.revision + 1;
+    if (this.sharing) this.sharing = { ...this.sharing, trust: trust.sealed, revision };
+    return { history: this.groupHistory, position, revision };
+  }
+
+  groupPage(since: number): SharingPage | undefined {
+    if (!this.vault || !this.sharing) return undefined;
+    const removed = this.removedGroup;
+    const gone = [...this.gone].filter(([, position]) => position > since).map(([id]) => id);
+    if (removed && removed.position > since) gone.push(removed.id);
+    return {
+      history: this.groupHistory,
+      kid: this.vault.kid,
+      position: Math.max(this.groupPosition, removed?.position ?? 0),
+      revision: this.sharing.revision,
+      more: false,
+      groups: [...this.groups.values()]
+        .filter(({ position }) => position > since)
+        .sort(
+          (left, right) =>
+            left.position - right.position || left.group.id.localeCompare(right.group.id)
+        )
+        .map(({ group }) => group),
+      gone,
+    };
+  }
+
+  group(id: string) {
+    return this.groups.get(id)?.group;
+  }
+
+  listSpaces(id: string) {
+    return [
+      {
+        id,
+        target: null,
+        history: this.history ?? id,
+        previousHistory: this.previousHistory ?? null,
+        restoreSeq: this.restoreSeq,
+        seq: this.seq,
+      },
+      ...[...this.spaces].map(([id, space]) => ({ id, ...space })),
+    ];
+  }
+
+  backupPosition(id: string) {
+    return {
+      keyId: this.vault?.kid,
+      ownedRevision: this.ownedRevision,
+      spaces: this.listSpaces(id)
+        .map(({ id, history, seq }) => ({ id, history, seq }))
+        .sort((left, right) => left.id.localeCompare(right.id)),
+    };
+  }
+
+  private fork(accountId: string, restoreSeq: number) {
+    this.previousHistory = this.history ?? accountId;
+    this.history = randomUUID();
+    this.restoreSeq = restoreSeq;
+  }
+
+  private placeSpaces(placements: Placement[]) {
+    for (const placement of placements) {
+      const { id } = placement.target;
+      this.spaces.set(id, {
+        seq: 0,
+        previousHistory: null,
+        restoreSeq: 0,
+        ...this.spaces.get(id),
+        ...placement,
+      });
+    }
+  }
+
+  private saveRecords(changes: RecordChange[]) {
+    for (const { spaceId, kind, id, version, content, removed = false, fileId } of changes) {
+      const space = this.spaces.get(spaceId);
+      const seq = space ? space.seq + 1 : ++this.seq;
+      if (space) this.spaces.set(spaceId, { ...space, seq });
+      this.records.set(`${spaceId} ${kind} ${id}`, {
+        spaceId,
+        kind,
+        id,
+        version,
+        content,
+        removed,
+        fileId,
+        seq,
+      });
+    }
+  }
+
+  private endSpaces(ids: Set<string>) {
+    for (const id of ids) this.spaces.delete(id);
+    for (const [key, record] of this.records) {
+      if (ids.has(record.spaceId)) this.records.delete(key);
+    }
+  }
+
+  write(accountId: string, { archive, sharing, changes }: Save) {
+    const batch = sharing?.groups ? privateGroupEdits.parse(sharing.groups) : undefined;
+    const placements = sharing?.spaces ?? [];
+    const ended = sharing?.ended ?? [];
+    const replacing = archive === "replace";
+    const placed = new Set(placements.map(({ target }) => target.id));
+    const touched = new Set([
+      ...(batch?.groups ?? []).map(({ id }) => id),
+      ...placed,
+      ...changes.map(({ spaceId }) => spaceId),
+    ]);
+    const available = new Set([accountId, ...placed, ...(replacing ? [] : this.spaces.keys())]);
+    const missing = changes.find(({ spaceId }) => !available.has(spaceId));
+    if (missing) throw new Error(`Missing space ${missing.spaceId}`);
+
+    const groups = batch ? this.changeGroups(batch) : undefined;
+    if (replacing) {
+      this.fork(accountId, 0);
+      this.endSpaces(new Set(this.spaces.keys()));
+    }
+    if (replacing || placements.length || ended.length) this.ownedRevision++;
+    this.placeSpaces(placements);
+    this.saveRecords(changes);
+    if (ended.length) this.endSpaces(new Set(ended.map(({ id }) => id)));
+    const spaces =
+      replacing && !placements.length
+        ? []
+        : this.listSpaces(accountId)
+            .filter(({ id }) => touched.has(id))
+            .map(({ id, history, seq }) => ({ id, history, seq }));
+    return { spaces, groups };
+  }
+
+  readRecords(input: unknown) {
     const { spaces } = readRecordsSchema.parse(input);
-    const position = spaces.find((space) => space.id === id);
+    const positions = new Map(spaces.map(({ id, after }, index) => [id, { after, index }]));
     const rows = [...this.records.values()]
-      .filter((row) => position && row.seq > position.after)
-      .sort((a, b) => a.seq - b.seq)
+      .flatMap(({ spaceId, ...row }) => {
+        const position = positions.get(spaceId);
+        return position && row.seq > position.after
+          ? [{ spaceId, row, index: position.index }]
+          : [];
+      })
+      .sort((left, right) => left.index - right.index || left.row.seq - right.row.seq)
       .slice(0, 1000);
     let used = 0;
-    const records = [];
-    for (const row of rows) {
+    const pages = new Map<string, SealedRecordDto[]>();
+    for (const { spaceId, row } of rows) {
       used += Buffer.byteLength(row.content.kid) + Buffer.byteLength(row.content.sealed);
       if (used > 4 * 1024 * 1024) break;
+      const records = pages.get(spaceId) ?? [];
       records.push(row);
+      pages.set(spaceId, records);
     }
-    const items = records.length ? [spaceRecordsSchema.parse({ spaceId: id, records })] : [];
+    const items = [...pages].map(([spaceId, records]) =>
+      spaceRecordsSchema.parse({ spaceId, records })
+    );
     return { items, total: items.length };
   }
 
@@ -109,10 +331,39 @@ class VaultServer {
     return vault;
   }
 
-  restore() {
-    this.records.clear();
-    this.restoreSeq = 0;
-    this.seq++;
+  checkpoint(): Checkpoint {
+    return {
+      seq: this.seq,
+      records: new Map(this.records),
+      spaces: new Map(this.spaces),
+      groups: new Map(this.groups),
+      gone: new Map(this.gone),
+      groupPosition: this.groupPosition,
+    };
+  }
+
+  restore(checkpoint?: Checkpoint) {
+    this.seq = checkpoint?.seq ?? 0;
+    this.fork(account, this.seq);
+    this.records = new Map(checkpoint?.records);
+    this.groupHistory = randomUUID();
+    this.groups = new Map(checkpoint?.groups);
+    this.gone = new Map(checkpoint?.gone);
+    this.groupPosition = checkpoint?.groupPosition ?? 0;
+    const spaces = new Map(checkpoint?.spaces);
+    for (const [id, space] of spaces) {
+      const current = this.spaces.get(id);
+      if (current && current.seq !== space.seq) {
+        spaces.set(id, {
+          ...space,
+          history: randomUUID(),
+          previousHistory: current.history,
+          restoreSeq: space.seq,
+        });
+      }
+    }
+    this.spaces = spaces;
+    this.ownedRevision++;
   }
 }
 
@@ -158,23 +409,21 @@ export async function encryption(page: Page, server = new VaultServer(), profile
     (url) => url.pathname === "/web/api/auth/sharing/groups",
     (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      if (!server.vault || !server.sharing) {
-        return route.fulfill({ status: 404, json: { error: "Not found", code: "VAULT_MISSING" } });
-      }
       const since = Number(new URL(route.request().url()).searchParams.get("since"));
-      const removed = server.removedGroup;
-      const data: SharingPage = {
-        history: "01994860-38b2-7123-8316-78234be12241",
-        kid: server.vault.kid,
-        position: removed?.position ?? 0,
-        revision: server.sharing.revision,
-        more: false,
-        groups: [],
-        gone: removed && since < removed.position ? [removed.id] : [],
-      };
-      return route.fulfill({ json: { data } });
+      const data = server.groupPage(since);
+      return data
+        ? route.fulfill({ json: { data } })
+        : route.fulfill({ status: 404, json: { error: "Not found", code: "VAULT_MISSING" } });
     }
   );
+  await page.route(/\/web\/api\/auth\/sharing\/groups\/[^/?]+(?:\?.*)?$/, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const id = new URL(route.request().url()).pathname.split("/").at(-1);
+    const data = id && server.group(id);
+    return data
+      ? route.fulfill({ json: { data } })
+      : route.fulfill({ status: 404, json: { error: "Not found", code: "ENTITY_NOT_FOUND" } });
+  });
   await page.route("**/web/api/auth/sharing", (route) => {
     if (route.request().method() === "PUT") {
       const { revision, kid, publicKey, sealed, trust } = route.request().postDataJSON();
@@ -189,52 +438,26 @@ export async function encryption(page: Page, server = new VaultServer(), profile
     const path = url.pathname.split("/sealed/")[1];
     const { id, username, displayName } = profile;
     const owner = { id, name: displayName, username };
-    const restored = server.restoreSeq !== undefined;
-    const space = {
-      id,
-      owner,
-      target: null,
-      role: "owner",
-      seq: server.seq,
-      history: restored ? "01994860-38b2-7123-8316-78234be12244" : id,
-      previousHistory: restored ? id : null,
-      restoreSeq: server.restoreSeq ?? 0,
-      members: [],
-    };
     switch (path) {
-      case "spaces":
-        return route.fulfill({ json: { data: { spaces: [space] } } });
+      case "spaces": {
+        const spaces = server
+          .listSpaces(id)
+          .map((space) => ({ ...space, owner, role: "owner", members: [] }));
+        return route.fulfill({ json: { data: { spaces } } });
+      }
       case "invitations":
         return route.fulfill({ json: { items: [], total: 0 } });
       case "records":
-        return route.fulfill({ json: server.readRecords(id, request.postDataJSON()) });
+        return route.fulfill({ json: server.readRecords(request.postDataJSON()) });
       case "backup-position":
-        return route.fulfill({
-          json: {
-            data: {
-              keyId: server.vault?.kid,
-              ownedRevision: 1,
-              spaces: [{ id, history: space.history, seq: space.seq }],
-            },
-          },
-        });
+        return route.fulfill({ json: { data: server.backupPosition(id) } });
       case "backup-collisions":
         return route.fulfill({ json: { data: [] } });
       case "changes":
-      case "restore": {
-        const { archive, changes } = request.postDataJSON();
-        for (const row of changes) server.save(row);
+      case "restore":
         return route.fulfill({
-          json: {
-            data: {
-              spaces:
-                archive === "replace" || !changes.length
-                  ? []
-                  : [{ id, history: space.history, seq: server.seq }],
-            },
-          },
+          json: { data: server.write(id, request.postDataJSON()) },
         });
-      }
     }
     return route.abort();
   });

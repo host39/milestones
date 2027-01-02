@@ -34,6 +34,7 @@ export type Host = {
   send(method: string, path: string, body: Input): Promise<Answer | undefined>;
   bindCache(identity: string): void;
   remember(seen: string): Promise<boolean>;
+  remembered(): Promise<string | undefined>;
   kept(space: string): Promise<string>;
   keptCheckpoint(space: string, history: string, seq: string): Promise<string>;
   keep(space: string, after: string, records: string, checkpoint?: string): Promise<boolean>;

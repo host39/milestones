@@ -8,6 +8,7 @@ fn change(kind: RecordKind, version: i64, removed: bool) -> SealedChange {
     SealedChange {
         space: Uuid::nil(),
         expected_seq: None,
+        private_repair: false,
         history: Some(Uuid::now_v7()),
         kind,
         id: Uuid::nil(),

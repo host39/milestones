@@ -96,7 +96,9 @@ async fn hosted_opening_reads_a_large_account_then_enforces_the_snapshot_limit(
     projects(&engine, 0..LARGE).await?;
     let bytes = |owner: Uuid| {
         sqlx::query_scalar::<_, i64>(
-            "SELECT COALESCE(SUM(octet_length(sealed)),0) FROM sealed_records WHERE space_id=$1",
+            "SELECT COALESCE(SUM(octet_length(r.sealed)),0)
+             FROM sealed_records r JOIN sealed_spaces s ON s.id=r.space_id
+             WHERE s.owner_id=$1",
         )
         .bind(owner)
         .fetch_one(&pool)

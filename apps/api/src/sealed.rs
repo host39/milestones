@@ -78,11 +78,8 @@ impl Encryption {
     ) -> Result<SavedRecordsDto, HttpError> {
         authorize_sharing_write(account, &asker, rows, batch.as_ref())?;
         rows.check(account, changes, batch.is_some())?;
-        self.service.check_backup_transfer(
-            account,
-            changes,
-            archive.and_then(|merge| merge.transfer.as_ref()),
-        )?;
+        self.service
+            .count_backup_transfer(account, archive.and_then(|merge| merge.transfer.as_ref()))?;
         for (_, member, title) in &rows.invited {
             self.service
                 .check_invitation(account, member, title.as_ref())?;
@@ -92,6 +89,7 @@ impl Encryption {
         let mut new_groups = Vec::new();
         let mut deleted = Vec::new();
         if let Some(batch) = &batch {
+            check_group_edits(rows, batch)?;
             for group in &batch.groups {
                 let id = GroupId::parse(&group.id, "groups")?;
                 ids.push(id);
@@ -125,21 +123,19 @@ impl Encryption {
         ids.sort_unstable_by_key(GroupId::as_uuid);
         ids.dedup();
         ids.retain(|id| !deleted.contains(id));
-        if let Some(batch) = &batch {
-            check_group_edits(rows, batch)?;
-        }
-        let private = changes.iter().any(|change| change.space == account);
-        let _guard = if private && matches!(&asker, SharingAsker::Person(_)) {
-            let guard = self.gate.lock([account], false).await?;
-            let status = self.require_vault(account).await?;
-            for change in changes.iter().filter(|change| change.space == account) {
-                admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
-            }
+        let _guard = if matches!(&asker, SharingAsker::Person(_)) {
+            let guard = self.guard_records(account).await?;
+            self.admit_account_records(account, changes).await?;
             Some(guard)
         } else {
             None
         };
         let mut tx = self.records.begin_sharing_write().await?;
+        if archive.is_some() {
+            self.records
+                .check_new_groups(&mut tx, &new_groups, true)
+                .await?;
+        }
         let mut sharing = self.auth.sharing_on(&mut tx);
         let groups = if let Some(batch) = batch {
             let input = batch.into();
@@ -163,7 +159,9 @@ impl Encryption {
                 admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
             }
         }
-        self.records.check_new_groups(&mut tx, &new_groups).await?;
+        self.records
+            .check_new_groups(&mut tx, &new_groups, archive.is_some())
+            .await?;
         let spaces = self
             .records
             .save_sharing_rows(

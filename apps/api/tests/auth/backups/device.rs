@@ -7,8 +7,13 @@ use std::sync::Arc;
 use axum::{Router, http::StatusCode};
 use milestones_api::LocalAttachments;
 use milestones_client::{BackupChoice, Call, Engine, Payload};
-use milestones_core::{AttachmentScope, BoxError};
+use milestones_core::{
+    Attachment, AttachmentFields, AttachmentTarget, BoxError, LabelAssignment, Record, WorkFields,
+    WorkHeader, WorkParent, WorkScope,
+};
 use milestones_database::{DbPool, operations::migrate};
+use milestones_device::rows::{AttachmentRow, WorkRow};
+use rsauth::vault::{Keys, OsRandom};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -16,8 +21,8 @@ use crate::backups::merge::independent;
 use crate::backups::replace::rows;
 use crate::backups::{IMAGE, PASSPHRASE, put_photo};
 use crate::encrypted::{Line, ask, code, create, line, me, start, titles};
-use crate::resources::{failure, raw_sessions_with_storage};
-use crate::sealed::tables_with;
+use crate::resources::{Client, failure, raw_sessions_with_storage};
+use crate::sealed::{seal, seal_file, send_file, tables_with};
 use crate::{data, register};
 
 const EVERYTHING: BackupChoice = BackupChoice {
@@ -25,6 +30,94 @@ const EVERYTHING: BackupChoice = BackupChoice {
     include_attachments: true,
 };
 const GOALS: &str = "/api/v1/goals";
+
+/// A device that still writes to the account space, before goals and projects got their own keys.
+struct LegacyDevice<'a> {
+    client: Client<'a>,
+    keys: &'a Keys,
+    owner: Uuid,
+    history: Uuid,
+}
+
+impl<'a> LegacyDevice<'a> {
+    async fn open(router: &'a Router, user: &'a Value, keys: &'a Keys) -> Self {
+        let client = Client {
+            router,
+            token: data(user, "token"),
+        };
+        let owner = me(user).id;
+        let spaces = client.get("/api/v1/sealed/spaces").await;
+        let account = spaces.body["data"]["spaces"]
+            .as_array()
+            .expect("spaces")
+            .iter()
+            .find(|space| space["id"] == json!(owner))
+            .expect("account");
+        let history = account["history"]
+            .as_str()
+            .expect("history")
+            .parse()
+            .expect("history ID");
+        Self {
+            client,
+            keys,
+            owner,
+            history,
+        }
+    }
+
+    async fn save(&self, (kind, id): (&str, Uuid), row: Value, file: Option<Uuid>) {
+        let content = seal(
+            self.keys,
+            &self.owner.to_string(),
+            kind,
+            &id.to_string(),
+            1,
+            &row,
+        );
+        let change = json!({
+            "spaceId": self.owner, "history": self.history, "kind": kind, "id": id,
+            "version": 1, "content": content, "fileId": file
+        });
+        let saved = self
+            .client
+            .write(
+                "POST",
+                "/api/v1/sealed/changes",
+                None,
+                json!({"changes":[change]}),
+            )
+            .await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    }
+
+    async fn upload(&self, goal: Uuid) -> Result<Attachment, BoxError> {
+        let record = Record::new(self.owner, None, jiff::Timestamp::UNIX_EPOCH)?;
+        let bytes = b"late file";
+        let keys = Keys::generate(&mut OsRandom);
+        let sealed = seal_file(&keys, &record.id().to_string(), bytes);
+        let path = format!(
+            "/api/v1/sealed/spaces/{}/files?accountHistory={}",
+            self.owner, self.history
+        );
+        let uploaded = send_file(&self.client, &path, &sealed).await;
+        assert_eq!(uploaded.status, StatusCode::CREATED, "{}", uploaded.body);
+        let file = data(&uploaded.body, "id").parse()?;
+        let fields = AttachmentFields {
+            file_name: "late.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            byte_size: bytes.len().try_into()?,
+        };
+        let item = Attachment::restore_stored(record, AttachmentTarget::Goal(goal), fields, file)?;
+        let row = AttachmentRow {
+            item,
+            key: Some(keys.export().to_string()),
+        };
+        self.save(("attachment", record.id()), json!(row), Some(file))
+            .await;
+        Ok(row.item)
+    }
+}
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
@@ -112,15 +205,6 @@ async fn a_damaged_project_with_tasks_keeps_the_healthy_project_and_task(
     let (source, keys) = start(&line(&router, &user, false), &user).await;
     let projects = "/api/v1/projects";
     let lost = create(&source, projects, json!({"title":"Beds"})).await;
-    let task = ask(
-        &source,
-        "POST",
-        &format!("{projects}/{lost}/tasks"),
-        "1",
-        json!({"title":"Plant"}),
-    )
-    .await;
-    let task = data(&task, "id");
     let kept = create(&source, projects, json!({"title":"Paths"})).await;
     let healthy_tasks = format!("{projects}/{kept}/tasks");
     ask(
@@ -131,6 +215,24 @@ async fn a_damaged_project_with_tasks_keeps_the_healthy_project_and_task(
         json!({"title":"Sweep"}),
     )
     .await;
+    let legacy = LegacyDevice::open(&router, &user, &keys).await;
+    let record = Record::new(legacy.owner, None, jiff::Timestamp::UNIX_EPOCH)?;
+    let task = record.id();
+    let row = WorkRow {
+        parent: WorkParent::Project(lost.parse()?),
+        item: WorkHeader::new(
+            record,
+            WorkFields {
+                title: "Plant".to_owned(),
+                ..WorkFields::default()
+            },
+        )?,
+        values: Default::default(),
+        ranks: Default::default(),
+    };
+    // A project that fails to open isolates its whole space. A task in the
+    // account space still opens and must have its own omission in the archive.
+    legacy.save(("work", task), json!(row), None).await;
     let changed = sqlx::query(
         "UPDATE sealed_records a SET sealed=b.sealed FROM sealed_records b
         WHERE a.kind='project' AND b.kind='project' AND a.id=$1 AND b.id=$2",
@@ -346,12 +448,13 @@ async fn a_missing_attachment_keeps_its_metadata_and_exports_healthy_files(
     let (_, attachment) = missing.rsplit_once('/').expect("attachment ID");
     let attachment = Uuid::parse_str(attachment)?;
     let account = me(&user).id;
+    let space = Uuid::parse_str(&goal)?;
     let inspect = async || {
         sqlx::query_as::<_, (Uuid, i64, i64, String)>(
             "SELECT file_id, version, seq, sealed FROM sealed_records
              WHERE space_id=$1 AND kind='attachment' AND id=$2 AND NOT removed",
         )
-        .bind(account)
+        .bind(space)
         .bind(attachment)
         .fetch_one(&pool)
         .await
@@ -414,12 +517,13 @@ async fn crossed_links_converge_and_restore_on_another_device(
     let c = create(&first, projects, json!({"title":"Pond"})).await;
     let tasks = format!("{projects}/{a}/tasks");
     let task = ask(&first, "POST", &tasks, "1", json!({"title":"Plant"})).await;
-    let task = format!("{tasks}/{}", data(&task, "id"));
+    let task_id = data(&task, "id");
+    let task = format!("{tasks}/{task_id}");
     let links = format!("{task}/label-assignments");
     let named = |name| json!({"name":name, "color":[0,1,2]});
     let kept = create(&first, labels, named("Keep")).await;
     let gone = create(&first, labels, named("Remove")).await;
-    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+    let second = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None)
         .await
         .expect("second device");
     let link = |id: &str| json!({"labelId":id});
@@ -430,9 +534,29 @@ async fn crossed_links_converge_and_restore_on_another_device(
         })
     };
 
-    // Neither device sees the other's additions until the next sync.
     let left = create(&first, &links, link(&kept)).await;
-    let right = create(&second, &links, link(&kept)).await;
+    let duplicate = second
+        .request(Call {
+            method: "POST".to_owned(),
+            path: links.clone(),
+            headers: Vec::new(),
+            payload: Payload::Json(link(&kept).to_string()),
+        })
+        .await;
+    assert_eq!(duplicate.code(), Some("DUPLICATE_ASSIGNMENT"));
+
+    // A device writing account records can still cross the project write.
+    let legacy = LegacyDevice::open(&router, &user, &keys).await;
+    let record = Record::new(legacy.owner, None, jiff::Timestamp::UNIX_EPOCH)?;
+    let scope = WorkScope {
+        parent: WorkParent::Project(a.parse()?),
+        item_id: task_id.parse()?,
+    };
+    let assignment = LabelAssignment::new(record, scope, kept.parse()?);
+    let right = record.id().to_string();
+    legacy
+        .save(("label_assignment", record.id()), json!(assignment), None)
+        .await;
     ask(
         &first,
         "DELETE",
@@ -1026,14 +1150,8 @@ async fn projects_stay_when_their_new_goal_was_deleted(pool: DbPool) -> Result<(
         .await
         .expect("second device");
 
-    ask(
-        &first,
-        "DELETE",
-        &format!("{GOALS}/{removed}"),
-        "1",
-        Value::Null,
-    )
-    .await;
+    // Commit the links before the stale deletion. Once the goal space is
+    // retired the second device must refresh and cannot link new projects.
     ask(
         &second,
         "PATCH",
@@ -1055,6 +1173,14 @@ async fn projects_stay_when_their_new_goal_was_deleted(pool: DbPool) -> Result<(
         &task_path,
         "1",
         json!({"title":"Plant beans"}),
+    )
+    .await;
+    ask(
+        &first,
+        "DELETE",
+        &format!("{GOALS}/{removed}"),
+        "1",
+        Value::Null,
     )
     .await;
     first.sync().await.expect("detach the late projects");
@@ -1141,8 +1267,15 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .await
         .expect("second device");
 
+    let legacy = LegacyDevice::open(&router, &user, &keys).await;
     let path = format!("{GOALS}/{deleted}");
     let goal = read(&first, &path).await;
+    // The deletion must retry with the file that reached the goal space first.
+    let attachments = format!("{path}/attachments");
+    let earlier = second
+        .upload(&attachments, "earlier.txt", "text/plain", b"earlier")
+        .await;
+    assert_eq!(earlier.status, StatusCode::CREATED.as_u16());
     ask(
         &first,
         "DELETE",
@@ -1152,25 +1285,15 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     )
     .await;
     let late = second
-        .upload(
-            &format!("{GOALS}/{deleted}/attachments"),
-            "late.txt",
-            "text/plain",
-            b"late file",
-        )
+        .upload(&attachments, "late.txt", "text/plain", b"late file")
         .await;
-    assert_eq!(late.status, StatusCode::CREATED.as_u16());
-    let late: Value = serde_json::from_slice(&late.body)?;
-    let late_id = data(&late, "id");
-    let scope = AttachmentScope::Goal(deleted.parse()?);
-    let saved = second
-        .services()
-        .attachments
-        .as_ref()
-        .expect("attachments")
-        .service
-        .get(owner, scope, late_id.parse()?)
-        .await?;
+    assert_eq!(late.status, StatusCode::NOT_FOUND.as_u16());
+    assert_eq!(late.code(), Some("ENTITY_NOT_FOUND"));
+
+    // The closed goal space rejects the upload. A pending account-space
+    // upload can still arrive and must be recoverable by the owner.
+    let saved = legacy.upload(deleted.parse()?).await?;
+    let late_id = saved.id();
     first.sync().await.expect("first device sees the late file");
     second
         .sync()
@@ -1373,14 +1496,7 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
     let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
         .expect("second device");
-    ask(
-        &first,
-        "POST",
-        &format!("{task}/move"),
-        "2",
-        json!({"projectId":to}),
-    )
-    .await;
+    // Moving the task rechecks the source position and sees these assignments.
     for item in [&task, &step] {
         for id in [&local, &global] {
             create(
@@ -1391,6 +1507,14 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
             .await;
         }
     }
+    ask(
+        &first,
+        "POST",
+        &format!("{task}/move"),
+        "2",
+        json!({"projectId":to}),
+    )
+    .await;
     first.sync().await.expect("repair");
     second.sync().await.expect("follow repair");
     let moved = format!("{projects}/{to}/tasks/{task_id}");
@@ -1700,7 +1824,11 @@ async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), 
         replace(token().await).await.expect("replaced");
         assert!(same(&written(&engine).await, &expected)?);
         assert_eq!(engine.problems().await, []);
-        second.sync().await.expect("sync");
+        if had_orchard {
+            second.sync().await.expect("sync");
+        } else {
+            second = open(Some(second.seen().await)).await.expect("cold sync");
+        }
 
         // A replacement starts a new history. The first earlier copy contains
         // Orchard. The next contains only the reviewed replacement.
@@ -1781,11 +1909,44 @@ async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), 
         invite,
     )
     .await;
+    second
+        .sync()
+        .await
+        .expect("observe the invitation's group keys");
     replace(token().await)
         .await
         .expect("replaced with outgoing invitation");
     them.sync().await.expect("invitation removed");
     assert_eq!(read(&them, "/api/v1/invitations").await["total"], 0);
+    second
+        .sync()
+        .await
+        .expect("open the replacement on another device");
+    assert!(same(&written(&second).await, &expected)?);
+    let (_, receipt) = second
+        .previous_backup()
+        .await
+        .expect("keep the earlier planning records");
+    second.accept_server_copy(&receipt).await.expect("reviewed");
+    second = open(Some(second.seen().await))
+        .await
+        .expect("cache the accepted copy");
+
+    let empty = milestones_backup::Writer::new(std::io::Cursor::new(Vec::new()))
+        .finish(Default::default(), None, true)?
+        .into_inner();
+    let preview = engine.preview_backup(empty.clone(), None).await?;
+    let token = preview.replacement_token.expect("full empty backup");
+    engine.restore_backup(empty, None, Some(token)).await?;
+    let cold = open(Some(second.seen().await))
+        .await
+        .expect("open an empty replacement");
+    assert!(titles(&cold, GOALS).await.is_empty());
+    let (previous, _) = cold
+        .previous_backup()
+        .await
+        .expect("retain all missing groups");
+    assert_eq!(rows(&previous)?["goals"][0]["id"], goal);
     Ok(())
 }
 

@@ -123,7 +123,16 @@ async fn restore_keeps_missing_owned_shares_only_in_the_earlier_archive(
         lies::share(&peer, guest, "gardener", &device).await;
         device.sync().await.expect("cache both shared projects");
         assert_eq!(titles(&device, &guest_tasks).await, ["Repair tools"]);
+        let fresh: Uuid = create(
+            &device,
+            "/api/v1/goals",
+            json!({"title":"Fresh private goal"}),
+        )
+        .await
+        .parse()
+        .expect("fresh private goal ID");
         let seen = device.seen().await;
+        assert!(seen.record_snapshots.contains_key(&fresh));
         assert!(seen.record_snapshots.contains_key(&owned));
         assert!(seen.record_snapshots.contains_key(&guest));
         let earlier = wire.kept(owned).await;
@@ -154,6 +163,8 @@ async fn restore_keeps_missing_owned_shares_only_in_the_earlier_archive(
             milestones_backup::merge::plan(Cursor::new(archive), me(&owner).id, |_, _| Ok(None))
                 .expect("earlier archive passes merge validation");
         assert!(preview.full_digest.is_none());
+        assert_eq!(plan.data().goals.len(), 1);
+        assert_eq!(plan.data().goals[0].record().id(), fresh);
         assert_eq!((plan.data().projects.len(), plan.data().work.len()), (1, 1));
         assert_eq!(plan.data().projects[0].id(), owned);
         assert_eq!(plan.data().projects[0].fields().title, "Orchard");
@@ -186,6 +197,8 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
     let old_vault = first.vault().await.expect("backed-up vault");
     let (garden, tasks) = lies::project(&first, "Garden", "Before backup").await;
     let (other, shared_tasks) = lies::project(&first, "Plans", "Original plan").await;
+    let mut before_share = lies::sealed_in(&source, other).await;
+    before_share.sort_unstable();
     lies::project(&second, "Personal", "Before the share").await;
 
     // The router also owns a separate pool for key writes. Release every transport
@@ -408,7 +421,9 @@ async fn restored_installation(source: DbPool, private: bool) -> Result<(), BoxE
         );
         assert_eq!(titles(&active, &shared_tasks).await, ["Original plan"]);
         assert!(!lies::has_key(&recovered, shared, me(&member).id).await);
-        assert!(lies::sealed_in(&recovered, shared).await.is_empty());
+        let mut restored_rows = lies::sealed_in(&recovered, shared).await;
+        restored_rows.sort_unstable();
+        assert_eq!(restored_rows, before_share);
         Ok::<(), BoxError>(())
     })
     .catch_unwind()

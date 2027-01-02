@@ -172,11 +172,17 @@ impl<S: Server> Engine<S> {
         let mut rows = HashMap::new();
         let mut required = HashSet::new();
         let mut locations = Vec::new();
+        let remembered = self.server.remembered().await;
+        let other_rings = EarlierRings::new();
         for copy in &copies {
             let mut plaintext = (copy.space != account)
                 .then(|| {
                     state
                         .open_earlier_group_copy(copy.space, &copy.rows, &earlier)
+                        .or_else(|error| {
+                            let seen = remembered.as_ref().ok_or(error)?;
+                            state.open_newer_local_copy(copy.space, &copy.rows, seen, &other_rings)
+                        })
                         .map(Vec::into_iter)
                 })
                 .transpose()
