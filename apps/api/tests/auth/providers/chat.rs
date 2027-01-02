@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use crate::encrypted::{Line, line, me};
 use crate::providers::{CHAT, MODEL, SECRET, SETTINGS, configured};
 use crate::resources::{Client, raw_sessions_with_config};
-use crate::sealed::{DeviceFixture, Fixture};
+use crate::sealed::{DeviceFixture, Fixture, page_records, record_page};
 use crate::{data, request, send, unauthorized};
 
 const OK: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n";
@@ -535,11 +535,14 @@ async fn project_chat_requires_owner_and_consent_and_sends_only_the_summary(pool
         router: &router,
         token: data(&user, "token"),
     };
-    let space = me(&user).id;
-    let records = crate::sealed::record_page(&client, space, 0).await;
+    let records = record_page(&client, project, 0).await;
     assert_eq!(records.status, StatusCode::OK);
     assert_eq!(records.headers[CACHE_CONTROL], "private, no-store");
-    assert!(!records.body["items"].as_array().unwrap().is_empty());
+    assert!(
+        page_records(&records.body)
+            .iter()
+            .any(|record| record["kind"] == "project" && record["id"] == project)
+    );
     assert!(!records.body.to_string().contains("Launch v1"));
 
     approved_turn(

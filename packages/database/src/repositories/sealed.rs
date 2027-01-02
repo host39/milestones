@@ -516,6 +516,9 @@ impl PgSealedRepository {
                 .iter()
                 .filter(|change| change.space == group.as_uuid())
             {
+                if change.private_repair && place.epoch != 0 {
+                    return Err(milestones_core::domains::sealed::conflict());
+                }
                 admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
             }
         }

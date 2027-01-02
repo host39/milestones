@@ -326,7 +326,6 @@ async fn every_record_destined_for_a_new_viewer_excludes_private_content() {
             json!({"taskCount":0}),
         )
         .await;
-    let shared = Uuid::now_v7();
     let own = Space {
         id: OWNER,
         owner: OWNER,
@@ -336,7 +335,7 @@ async fn every_record_destined_for_a_new_viewer_excludes_private_content() {
         members: Vec::new(),
     };
     let space = Space {
-        id: shared,
+        id: project_id,
         target: Some(Shared::Project(project_id)),
         ..own.clone()
     };
@@ -355,7 +354,7 @@ async fn every_record_destined_for_a_new_viewer_excludes_private_content() {
         }
         text
     };
-    let visible = snapshot(shared);
+    let visible = snapshot(project_id);
     assert!(visible.contains("Plant beans") && visible.contains("Outside"));
     assert!(!visible.contains("Private") && !visible.contains("private.example"));
     let private = snapshot(OWNER);
@@ -371,9 +370,9 @@ async fn every_record_destined_for_a_new_viewer_excludes_private_content() {
         assert!(private.contains(text), "{text}");
     }
     device.change("DELETE", &live, Value::Null).await;
-    let after = snapshot(shared);
+    let after = snapshot(project_id);
     assert!(!after.contains("Plant beans") && !after.contains("Outside"));
-    assert!(!device.store.may_reshare("work", task, shared));
+    assert!(!device.store.may_reshare("work", task, project_id));
 }
 
 #[tokio::test]
@@ -413,9 +412,8 @@ async fn a_foreign_dependency_cannot_prevent_task_or_project_deletion() {
         target: None,
         members: Vec::new(),
     };
-    let shared = Uuid::now_v7();
     let space = Space {
-        id: shared,
+        id: remote.id(),
         owner: foreign,
         account: OWNER,
         role: Role::Viewer,
@@ -457,7 +455,7 @@ async fn a_foreign_dependency_cannot_prevent_task_or_project_deletion() {
             .into_iter()
             .find(|row| row.kind == "dependency" && row.id == id)
             .expect("dependency");
-        assert_eq!(row.spaces, Some(vec![shared]));
+        assert_eq!(row.spaces, Some(vec![remote.id()]));
         assert_eq!(
             device
                 .store

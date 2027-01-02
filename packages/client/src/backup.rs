@@ -210,8 +210,19 @@ fn transfer_fingerprint(state: &State, archive: &[u8], sources: &BTreeSet<Uuid>)
         .chain_update(b"milestones-backup-transfer")
         .chain_update(state.account.as_bytes())
         .chain_update(state.account_history().ok()?.as_bytes())
-        .chain_update(state.position().to_be_bytes())
         .chain_update(Sha256::digest(archive));
+    let mut spaces: Vec<_> = state
+        .spaces
+        .values()
+        .filter(|space| space.info.owner.id == state.account)
+        .collect();
+    spaces.sort_unstable_by_key(|space| space.info.id);
+    hash.update((spaces.len() as u64).to_be_bytes());
+    for space in spaces {
+        hash.update(space.info.id.as_bytes());
+        hash.update(space.info.history.as_bytes());
+        hash.update(space.info.seq.to_be_bytes());
+    }
     for id in sources {
         hash.update(id.as_bytes());
     }

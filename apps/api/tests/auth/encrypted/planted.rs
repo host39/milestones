@@ -9,8 +9,13 @@ use crate::encrypted::lies::{friends, project, sealed_in, share, space_of};
 const SPACES: &str = "/api/v1/sealed/spaces";
 const FORGED: &str = "Pay Mallory";
 
-/// The keys of a shared space, as a changed app of `session` has them.
-async fn group_keys(client: &Client<'_>, session: &Value, keys: &Keys, space: Uuid) -> Keys {
+/// The keys of a space, as an app of `session` has them.
+pub(super) async fn group_keys(
+    client: &Client<'_>,
+    session: &Value,
+    keys: &Keys,
+    space: Uuid,
+) -> Keys {
     let stored = client.get("/api/auth/sharing").await.body["data"].clone();
     let stored: Sharing = serde_json::from_value(stored).expect("sharing state");
     let (identity, mut trust) = stored
@@ -99,8 +104,11 @@ async fn copies_never_take_the_place_of_what_is_mine(pool: DbPool) {
     let task = format!("{tasks}/{}", task.as_str().expect("task"));
     let comments = format!("{task}/comments");
     ask(&owner, "POST", &comments, "", json!({"body":"Deep"})).await;
-    let goal = create(&owner, "/api/v1/goals", json!({"title":"Harvest"})).await;
-    let goal = format!("/api/v1/goals/{goal}");
+    let harvest: Uuid = create(&owner, "/api/v1/goals", json!({"title":"Harvest"}))
+        .await
+        .parse()
+        .expect("goal ID");
+    let goal = format!("/api/v1/goals/{harvest}");
     let space = space_of(&pool, beds).await;
 
     let (pond, _) = project(&viewer, "Pond", "Fish").await;
@@ -114,10 +122,8 @@ async fn copies_never_take_the_place_of_what_is_mine(pool: DbPool) {
         token: data(&user, "token"),
     };
     let mut copies = Vec::new();
-    for (from, keys) in [
-        (space, group_keys(&us, &user, &own, space).await),
-        (me(&user).id, own.clone()),
-    ] {
+    for from in [space, harvest] {
+        let keys = group_keys(&us, &user, &own, from).await;
         let page = crate::sealed::record_page(&us, from, 0).await;
         for row in crate::sealed::page_records(&page.body) {
             let kind = row["kind"].as_str().expect("kind");

@@ -12,10 +12,10 @@ use crate::sync::send::MAX_UPLOAD;
 fn matching_foreign_rows_cannot_replace_or_remove_an_owned_goal() {
     let owner = Uuid::from_u128(1);
     let guest = Uuid::from_u128(2);
-    let owned_space = Uuid::from_u128(3);
     let foreign_space = Uuid::from_u128(4);
     let record = Record::new(owner, None, Timestamp::UNIX_EPOCH).expect("goal record");
-    let key = ("goal", record.id());
+    let owned_space = record.id();
+    let key = ("goal", owned_space);
     let store = Store::default();
     let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
     let circle = Circle::new(&owner.to_string()).expect("sharing identity");
@@ -327,7 +327,7 @@ fn only_a_known_active_private_record_is_scheduled_for_repair() {
         witness: None,
     };
     held.records.insert(key, live());
-    let repair = held.unverified_removal(key, &forged).expect("repair");
+    let repair = held.unverified_removal(key, &forged, true).expect("repair");
     assert_eq!(
         (repair.space, repair.key, repair.version),
         (account, key, 2)
@@ -342,8 +342,13 @@ fn only_a_known_active_private_record_is_scheduled_for_repair() {
         goal_id: None,
     });
     held.records.insert(key, live());
-    assert!(held.unverified_removal(key, &forged).is_none());
+    assert!(held.unverified_removal(key, &forged, false).is_none());
     assert!(held.live(&key).is_some_and(|kept| !kept.usable));
+
+    held.copy = Copy::Preserved;
+    held.records.insert(key, live());
+    assert!(held.unverified_removal(key, &forged, true).is_none());
+    assert!(held.has_preserved_copy());
 }
 
 #[test]
@@ -555,6 +560,16 @@ fn an_earlier_owned_copy_requires_the_saved_ring_and_exact_rows() {
             .open_earlier_group_copy(id, std::slice::from_ref(&row), &earlier)
             .unwrap(),
         [plaintext]
+    );
+
+    let mut newer = state.seen();
+    newer.record_snapshots.get_mut(&id).unwrap().seq += 1;
+    let mut unverified = row.clone();
+    unverified.seq += 1;
+    assert!(
+        state
+            .open_newer_local_copy(id, &[unverified], &newer, &EarlierRings::new())
+            .is_err()
     );
 
     state.record_snapshots.get_mut(&id).unwrap().owned_kind = Some(SharedKindDto::Goal);

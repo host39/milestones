@@ -49,11 +49,10 @@ The [data model](./product/data-model.md) defines goals, projects, tasks, subtas
 
 ## Data
 
-- An account without encryption has readable rows in PostgreSQL. Encryption is a switch for the whole account, off by default. An encrypted account has only sealed records, and database triggers refuse readable rows ([server data](./server-data.md)).
-- Encrypted devices read each space from its last position and send an edit with expected versions. A stale version rolls back the edit and the device repeats it ([ADR-006](./adr/006-end-to-end-encryption.md)).
+- Every account uses sealed planning records. The account owner chooses whether RSAuth can give the server a key to open them ([server data](./server-data.md)).
+- Every live goal and project has a keyed space. Creation commits the RSAuth group, space and records together. The device reads each space from its last position and sends expected versions with edits. A stale version rolls back the edit and the device repeats it ([ADR-006](./adr/006-end-to-end-encryption.md)).
 - Attachment files live on local disk. Reconciliation removes abandoned and tombstoned files.
 - [Backups and account exports](./deployment-container.md#account-exports) cover restore.
-- Planned in #401, every account uses one encrypted format and one planning engine, and each person chooses whether the server can open it.
 
 ## Interfaces
 

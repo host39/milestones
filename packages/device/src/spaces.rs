@@ -55,11 +55,28 @@ pub struct Content {
 
 impl Data {
     fn home(&self, target: Shared) -> Option<Uuid> {
-        let owner = match target {
-            Shared::Goal(id) => self.goals.get(id)?.record().owner(),
-            Shared::Project(id) => self.projects.get(id)?.record().owner(),
+        let record = match target {
+            Shared::Goal(id) => self.goals.get(id)?.record(),
+            Shared::Project(id) => self.projects.get(id)?.record(),
         };
-        Some(self.space_of(owner, target).map_or(owner, |space| space.id))
+        Some(if record.is_deleted() {
+            record.owner()
+        } else {
+            target.id()
+        })
+    }
+
+    fn owns_home(&self, home: Uuid, account: Uuid) -> bool {
+        if home == account {
+            return true;
+        }
+        let mut owners = [
+            self.goals.get(home).map(|row| row.record().owner()),
+            self.projects.get(home).map(|row| row.record().owner()),
+        ]
+        .into_iter()
+        .flatten();
+        owners.next() == Some(account) && owners.all(|owner| owner == account)
     }
 
     fn home_of_work(&self, id: Uuid) -> Option<Uuid> {
@@ -100,17 +117,11 @@ impl Data {
                 .map(|work| work.parent.project_id())
                 .collect();
             return Some(
-                self.spaces
-                    .iter()
-                    .filter(|space| {
-                        space.owner == owner
-                            && match space.target {
-                                None => true,
-                                Some(Shared::Project(project)) => projects.contains(&project),
-                                Some(Shared::Goal(_)) => false,
-                            }
-                    })
-                    .map(|space| space.id)
+                std::iter::once(owner)
+                    .chain(projects.into_iter().filter_map(|project| {
+                        self.home(Shared::Project(project))
+                            .filter(|home| *home != owner)
+                    }))
                     .collect(),
             );
         };
@@ -327,25 +338,22 @@ impl Store {
     /// Rows of the replacement snapshot. Incoming spaces are outside the archive.
     pub fn replacement_rows(&self, owner: Uuid) -> Vec<(&'static str, Uuid)> {
         self.read(|data| {
-            let own: BTreeSet<_> = data
-                .spaces
-                .iter()
-                .filter(|space| space.owner == owner)
-                .map(|space| space.id)
-                .chain(std::iter::once(owner))
-                .collect();
             data.ids()
                 .into_iter()
                 .filter(|&(kind, id)| {
-                    let own_home = data
-                        .homes(kind, id)
-                        .is_some_and(|homes| homes.iter().any(|home| own.contains(home)));
+                    let own_home = data.homes(kind, id).is_some_and(|homes| {
+                        homes.into_iter().any(|home| data.owns_home(home, owner))
+                    });
                     own_home
                         || (!matches!(kind, "comment" | "status_update")
                             && data.is_of(kind, id, owner) == Some(true))
                 })
                 .collect()
         })
+    }
+
+    pub fn owns_home(&self, home: Uuid, account: Uuid) -> bool {
+        self.read(|data| data.owns_home(home, account))
     }
 
     pub fn has(&self, kind: &str, id: Uuid) -> bool {
@@ -381,9 +389,12 @@ impl Store {
     pub fn belongs(&self, kind: &str, id: Uuid, space: Uuid, owner: Uuid) -> bool {
         self.read(|data| {
             data.is_of(kind, id, owner).unwrap_or(true)
-                && data
-                    .homes(kind, id)
-                    .is_none_or(|homes| homes.contains(&space))
+                && data.homes(kind, id).is_none_or(|homes| {
+                    homes.contains(&space)
+                        || (space == owner
+                            && homes.iter().any(|home| data.owns_home(*home, owner))
+                            && !data.spaces.iter().any(|known| homes.contains(&known.id)))
+                })
         })
     }
 

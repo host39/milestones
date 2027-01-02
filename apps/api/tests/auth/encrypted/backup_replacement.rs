@@ -160,7 +160,7 @@ async fn replacement_revokes_only_reviewed_outgoing_shares_at_commit(
             .status,
         404
     );
-    assert!(lies::sealed_in(&pool, group).await.is_empty());
+    assert!(lies::sealed_in(&pool, group).await.contains(&outgoing));
     assert!(lies::has_key(&pool, incoming_group, owner_id).await);
     assert_ne!(group_key().await?, previous_key);
     assert!(!lies::has_key(&pool, group, editor_id).await);

@@ -26,6 +26,9 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn remember(this: &Host, seen: String) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(method, catch)]
+    async fn remembered(this: &Host) -> Result<JsValue, JsValue>;
+
     /// The kept records of a space as a JSON list.
     #[wasm_bindgen(method, catch)]
     async fn kept(this: &Host, space: String) -> Result<JsValue, JsValue>;
@@ -112,6 +115,11 @@ impl Server for Host {
                 "Could not save this device’s vault history. Reload the page and try again.".into(),
             ))
         }
+    }
+
+    async fn remembered(&self) -> Option<Seen> {
+        let saved = Host::remembered(self).await.ok()?.as_string()?;
+        serde_json::from_str(&saved).ok()
     }
 
     async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {

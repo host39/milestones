@@ -574,7 +574,7 @@ async fn the_default_vault_keeps_planning_private_and_reopens(pool: DbPool) {
     assert!(first.problems().await.is_empty());
     let id = data(&attachment, "id");
     let marker: bool = sqlx::query_scalar("SELECT removed AND file_id IS NULL FROM sealed_records WHERE space_id=$1 AND id=$2::uuid AND kind='attachment'")
-        .bind(me(&user).id)
+        .bind(project.parse::<Uuid>().expect("project ID"))
         .bind(id)
         .fetch_one(&pool)
         .await
@@ -670,7 +670,7 @@ async fn start_interrupted(line: &Line, session: &Value) -> Engine<Line> {
     panic!("the default vault failed to open after the connection recovered");
 }
 
-/// Replaces the key in the same way. Whatever the vault says then is the key of every record.
+/// Replaces the account key while keeping the project's key openable with the current vault.
 async fn replace_interrupted(
     pool: &DbPool,
     line: &Line,
@@ -680,6 +680,11 @@ async fn replace_interrupted(
 ) -> Engine<Line> {
     let paths = [PROJECTS.to_owned(), "/api/v1/search?q=rhubarb".to_owned()];
     let before = shown(&engine, &paths).await;
+    let project = engine.owned_projects().into_iter().next().expect("project");
+    let client = Client {
+        router: &line.session.router,
+        token: &line.session.token,
+    };
     for limit in 0.. {
         let (next, slots) = new_vault();
         line.left.set(Some(limit));
@@ -694,8 +699,10 @@ async fn replace_interrupted(
             }
         }
         assert_eq!(shown(&engine, &paths).await, before);
-        let used = sealed_under(pool, account(session)).await;
-        assert_eq!(used, [keys.kid().to_string()]);
+        let group = planted::group_keys(&client, session, &keys, project).await;
+        let used = sealed_under(pool, &project.to_string()).await;
+        assert_eq!(used, [group.kid().to_string()]);
+        assert_ne!(group.kid(), keys.kid());
         if replaced.is_ok() {
             break;
         }
@@ -968,8 +975,15 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
         .expect("the others open");
     assert_eq!(titles(&third, PROJECTS).await.len(), 3);
     let problems = third.problems().await;
-    assert_eq!((problems[0].code, problems[0].count), ("UNREADABLE", 1));
-    assert_eq!((problems[1].code, problems[1].count), ("TASKS_ORPHANED", 3));
+    assert_eq!((problems[0].code, problems[0].count), ("CLOSED", 1));
+    assert_eq!(
+        problems[0].target.expect("closed project").id.to_string(),
+        project
+    );
+    assert_eq!(
+        try_ask(&third, "GET", &tasks, "", Value::Null).await.status,
+        404
+    );
     verify_backups_after_project_damage(&third, &project).await;
 }
 
@@ -981,13 +995,9 @@ async fn verify_backups_after_project_damage(device: &Engine<Line>, project: &st
     let archive = device.back_up(&all, None).await.expect("merge-only backup");
     let preview = device.preview_backup(archive, None).await.expect("preview");
     assert_eq!((preview.projects, preview.tasks), (3, 0));
-    let omissions = preview.omissions.expect("reported omissions");
-    assert_eq!(omissions.len(), 2);
-    assert!(omissions.contains(&format!("1 missing (project), first ID {project}")));
-    assert!(
-        omissions
-            .iter()
-            .any(|entry| entry.starts_with("3 work items with missing data, first ID "))
+    assert_eq!(
+        preview.omissions,
+        Some(vec![format!("1 missing (project), first ID {project}")])
     );
     assert!(preview.replacement_token.is_none());
 

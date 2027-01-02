@@ -34,7 +34,7 @@ fn managed(group: &HeldGroup, owner: Uuid) -> bool {
 
 impl State {
     pub(crate) fn writing(&self, held: &super::Held) -> Option<&Keys> {
-        if !held.is_shared() {
+        if !held.has_target() {
             return Some(&self.ring.current);
         }
         let id = held.info.id.to_string();
@@ -102,7 +102,7 @@ impl State {
             .spaces
             .values()
             .filter(|held| {
-                held.is_shared()
+                held.has_target()
                     && held.copy == super::Copy::Whole
                     && held.cache_position == Some(held.seq)
                     && seen

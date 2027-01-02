@@ -93,6 +93,7 @@ pub(crate) struct Resent {
     version: i64,
     /// The server no longer has the file bytes. Keep the metadata for the next unlock.
     missing: bool,
+    private_repair: bool,
 }
 
 pub(crate) fn shared(target: SpaceTargetDto) -> Shared {
@@ -116,8 +117,12 @@ impl Held {
         }
     }
 
-    pub fn is_shared(&self) -> bool {
+    pub fn has_target(&self) -> bool {
         self.info.target.is_some()
+    }
+
+    pub(crate) fn has_record(&self, kind: RecordKind, id: Uuid) -> bool {
+        self.records.contains_key(&(kind.as_str(), id))
     }
 
     pub fn has_live_records(&self) -> bool {
@@ -148,20 +153,26 @@ impl Held {
 
     /// Never publish a stale shared copy. Only a known private record can be
     /// restored automatically.
-    fn unverified_removal(&mut self, key: RecordKey, record: &SealedRecordDto) -> Option<Resent> {
-        let private = !self.is_shared();
+    fn unverified_removal(
+        &mut self,
+        key: RecordKey,
+        record: &SealedRecordDto,
+        private: bool,
+    ) -> Option<Resent> {
+        let repair = private && !self.has_preserved_copy();
         if self.copy == Copy::Whole {
             self.copy = Copy::Dropped;
         }
         if let Some(known) = self.records.get_mut(&key).filter(|kept| kept.usable) {
             known.version = record.version;
             if !known.removed {
-                if private {
+                if repair {
                     return Some(Resent {
                         space: self.info.id,
                         key,
                         version: record.version,
                         missing: false,
+                        private_repair: true,
                     });
                 }
                 known.usable = false;
@@ -218,7 +229,7 @@ impl Held {
     }
 
     fn key(&self, state: &State, kid: &str) -> Result<Keys, VaultError> {
-        if self.is_shared() {
+        if self.has_target() {
             state
                 .groups
                 .group(&self.info.id.to_string())
@@ -254,7 +265,6 @@ impl State {
         self.behind = true;
         self.restore_pull = false;
         self.check_gone.clear();
-        self.ending.clear();
         let mut retry = None;
         let before = loop {
             self.closed.clear();
@@ -275,6 +285,7 @@ impl State {
         self.apply(store);
         self.forget_observed_deletions(api, store).await;
         self.went_back |= !self.lost_copies.is_empty();
+        self.seen_account_history = self.spaces.get(&self.account).map(|held| held.info.history);
         self.name_authors(api, store).await?;
         if !api.0.hosted() {
             self.circle.save(api, &self.ring).await?;
@@ -312,20 +323,30 @@ impl State {
         spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
 
         let private = spaces.len() == 1 && self.spaces.len() <= 1 && self.deferred.is_empty();
-        let restored = spaces.iter().any(|info| {
-            self.spaces
-                .get(&info.id)
-                .or_else(|| self.deferred.get(&info.id))
-                .is_some_and(|held| held.info.history != info.history)
-                || self
-                    .record_snapshots
-                    .get(&info.id)
-                    .is_some_and(|saved| saved.history != info.history)
+        let account_changed = spaces.iter().any(|info| {
+            info.id == self.account
+                && self
+                    .seen_account_history
+                    .is_some_and(|history| history != info.history)
         });
+        let restored = account_changed
+            || spaces.iter().any(|info| {
+                self.spaces
+                    .get(&info.id)
+                    .or_else(|| self.deferred.get(&info.id))
+                    .is_some_and(|held| held.info.history != info.history)
+                    || self
+                        .record_snapshots
+                        .get(&info.id)
+                        .is_some_and(|saved| saved.history != info.history)
+            });
         self.restore_pull |= restored;
         self.went_back |= restored;
         let current: HashSet<Uuid> = spaces.iter().map(|space| space.id).collect();
         if !api.0.hosted() {
+            if account_changed {
+                self.keep_earlier_group_ring();
+            }
             self.preserve_missing(&current);
         }
         let gone = |id: &Uuid| !current.contains(id);
@@ -503,7 +524,7 @@ impl State {
         self.spaces.get(&self.account).is_some_and(|held| {
             held.info.id == self.account
                 && held.info.owner.id == self.account
-                && !held.is_shared()
+                && !held.has_target()
                 && held.info.role == RoleDto::Owner
                 && held
                     .live(&(kind.as_str(), id))
@@ -562,10 +583,6 @@ impl State {
         missing
             .into_iter()
             .filter_map(|(kind, id)| Some((kind.parse().ok()?, id)))
-    }
-
-    pub fn position(&self) -> i64 {
-        self.spaces.get(&self.account).map_or(0, |held| held.seq)
     }
 
     /// Keep a pending operation tied to the history the device actually saw.

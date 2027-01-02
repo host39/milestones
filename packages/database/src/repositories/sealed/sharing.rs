@@ -17,7 +17,7 @@ use crate::repositories::owner::OwnerWrite;
 use crate::repositories::sealed::invitations::{invitation_place, reserve_invitation};
 use crate::repositories::sealed::{
     ACCEPT, DECLINE, INVITE, LOCK_SPACES, PARENT_SPACES, PgSealedRepository, REMOVE, SPACES,
-    SpaceRow, failed, lock_backup_identities, notify, refused, write,
+    SpaceRow, failed, id_reserved, lock_backup_identities, notify, refused, write,
 };
 
 const LOCK_OWNERS: &str = "SELECT owner_id FROM sealed_accounts
@@ -54,6 +54,7 @@ impl PgSealedRepository {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         groups: &[Uuid],
+        merging: bool,
     ) -> DomainResult<()> {
         if groups.is_empty() {
             return Ok(());
@@ -67,7 +68,7 @@ impl PgSealedRepository {
         .await
         .map_err(failed)?;
         if reused {
-            return Err(conflict());
+            return Err(if merging { id_reserved() } else { conflict() });
         }
         Ok(())
     }
@@ -240,6 +241,12 @@ impl PgSealedRepository {
         Self::place_sharing_spaces(tx, account, rows, &current, &places).await?;
         let current = sharing_spaces(tx, account).await?;
         let checked = SealedService::check_spaces(account, changes, current.clone())?;
+        SealedService::check_backup_destinations(
+            account,
+            &checked,
+            changes,
+            archive.and_then(|merge| merge.transfer.as_ref()),
+        )?;
         let parents: Vec<(Uuid, Uuid)> = sqlx::query_as(PARENT_SPACES)
             .bind(&touched)
             .fetch_all(&mut **tx)
@@ -253,6 +260,9 @@ impl PgSealedRepository {
             let place = place_for(&places, &parents, space.id)?;
             let status = place.status();
             for change in changes.iter().filter(|change| change.space == space.id) {
+                if change.private_repair && place.epoch != 0 {
+                    return Err(conflict());
+                }
                 admit(Some(&status), Some(&change.content.kid)).map_err(refused)?;
             }
         }

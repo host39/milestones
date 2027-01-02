@@ -142,8 +142,73 @@ async fn declining_all_invitations_preserves_an_accepted_share(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_goal_and_its_project_are_one_request_each(pool: DbPool) {
+    let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
+    let wire = line(&router, &user, false);
+    let (owner, _) = start(&wire, &user).await;
+    let changes = observe(&wire);
+    let goal = create(&owner, GOALS, json!({"title":"Garden"})).await;
+    let project = create(&owner, PROJECTS, json!({"title":"Paths","goalId":goal})).await;
+    let goal = goal.parse::<Uuid>().expect("goal ID");
+    let project = project.parse::<Uuid>().expect("project ID");
+    let [
+        (goal_edits, goal_places, goal_records),
+        (project_edits, project_places, project_records),
+    ] = changes.borrow()[..]
+    else {
+        panic!("one transactional write per creation");
+    };
+    assert_eq!(
+        (goal_edits, goal_places, project_edits, project_places),
+        (1, 1, 1, 1)
+    );
+    assert!(goal_records > 0 && project_records > 0);
+
+    let read_group = |id| {
+        sqlx::query_as::<_, (Option<Uuid>, i64, String)>(
+            "SELECT parent_id, epoch, kid FROM auth.sharing_groups WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+    };
+    let (parent, goal_epoch, goal_kid) = read_group(goal).await.expect("goal group");
+    let (project_parent, project_epoch, project_kid) =
+        read_group(project).await.expect("project group");
+    assert_eq!((parent, project_parent), (None, Some(goal)));
+    assert_eq!((goal_epoch, project_epoch), (0, 0));
+    assert_ne!(goal_kid, project_kid);
+    assert!(lies::sealed_in(&pool, goal).await.contains(&goal));
+    assert!(lies::sealed_in(&pool, project).await.contains(&project));
+    let private = lies::sealed_in(&pool, owner.account()).await;
+    assert!(!private.contains(&goal) && !private.contains(&project));
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn refused_and_unacknowledged_new_project_writes_reconcile_once(pool: DbPool) {
+    let (router, user, _) = raw_sessions_with_storage(pool, None).await;
+    let wire = line(&router, &user, false);
+    let (owner, _) = start(&wire, &user).await;
+
+    wire.sharing_write_error.set(Some(422));
+    let refused = try_ask(&owner, "POST", PROJECTS, "", json!({"title":"Refused"})).await;
+    assert_eq!(refused.status, 422);
+    owner.sync().await.expect("read after refusal");
+    assert!(titles(&owner, PROJECTS).await.is_empty());
+    assert!(owner.problems().await.is_empty());
+
+    wire.lose_group_answer.set(true);
+    let lost = try_ask(&owner, "POST", PROJECTS, "", json!({"title":"Committed"})).await;
+    assert_eq!(lost.code(), Some("OFFLINE"));
+    owner.sync().await.expect("read the committed project");
+    assert_eq!(titles(&owner, PROJECTS).await, ["Committed"]);
+    assert!(owner.problems().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_goal_with_forty_projects_is_shared_with_one_change(pool: DbPool) {
-    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let wires = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, _), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
     let goal = create(&owner, GOALS, json!({"title":"Garden"})).await;
@@ -153,17 +218,104 @@ async fn a_goal_with_forty_projects_is_shared_with_one_change(pool: DbPool) {
         let project = create(&owner, PROJECTS, json!({"title":title,"goalId":goal})).await;
         projects.push((project, title));
     }
+    let id = goal.parse::<Uuid>().expect("goal ID");
+    let positions = || {
+        sqlx::query_as::<_, (Uuid, i64)>(
+            "SELECT id, seq FROM sealed_spaces WHERE id=$1 OR goal_id=$1 ORDER BY id",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+    };
+    let before = positions().await.expect("private record positions");
     let changes = observe(&wires[0]);
     share_goal(&owner, &goal, &member).await;
     let [(edits, places, records)] = changes.borrow()[..] else {
         panic!("expected a single sharing write")
     };
-    assert_eq!((edits, places), (41, 41));
-    assert!(records >= 41);
+    assert_eq!((edits, places), (41, 0));
+    assert!(records <= 1, "only the private contact may be written");
+    assert_eq!(positions().await.expect("shared record positions"), before);
     for (project, title) in projects {
         let shared = get(&member, &format!("{PROJECTS}/{project}")).await;
         assert_eq!(data(&shared, "title"), title);
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn cached_project_reopens_after_each_first_share(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, keys), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let goal = create(&owner, GOALS, json!({"title":"Garden"})).await;
+    let id = create(&owner, PROJECTS, json!({"title":"Paths","goalId":goal})).await;
+    let path = format!("{PROJECTS}/{id}");
+    let tasks = format!("{path}/tasks");
+    ask(&owner, "POST", &tasks, "1", json!({"title":"Pave"})).await;
+
+    let offline_wire = line(&router, &user, false);
+    let read = async |seen| {
+        let device = Engine::open(offline_wire.clone(), me(&user), keys.clone(), seen)
+            .await
+            .expect("an owner reopens the cached project");
+        assert_eq!(data(&get(&device, &path).await, "goalId"), goal);
+        assert_eq!(titles(&device, &tasks).await, ["Pave"]);
+        device.seen().await
+    };
+    let before = read(None).await;
+    share(&owner, id.parse().expect("project ID"), "root", &member).await;
+    let detached = read(Some(before)).await;
+    share_goal(&owner, &goal, &member).await;
+    read(Some(detached)).await;
+    assert_eq!(titles(&member, &tasks).await, ["Pave"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_private_repair_cannot_commit_after_the_first_share(pool: DbPool) {
+    let (router, user, root) = raw_sessions_with_storage(pool, None).await;
+    let wires = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (member, _)] = friends([&wires[0], &wires[1]], [&user, &root]).await;
+    let (id, tasks) = super::lies::project(&owner, "Garden", "Before").await;
+    let path = format!("{PROJECTS}/{id}");
+    let revision = data(&get(&owner, &path).await, "revision").to_owned();
+    let pending = Rc::new(RefCell::new(None));
+    let capture = Rc::clone(&pending);
+    let wire = wires[0].clone();
+    let suspend = wire.left.clone();
+    wire.impostor.replace(Some(Rc::new(move |call| {
+        if call.path == "/api/v1/sealed/changes" && call.method == "POST" {
+            *capture.borrow_mut() = Some(call.clone());
+            suspend.set(Some(0));
+        }
+        None
+    })));
+    let unsent = try_ask(
+        &owner,
+        "POST",
+        &tasks,
+        &revision,
+        json!({"title":"Stale repair"}),
+    )
+    .await;
+    assert_eq!(unsent.code(), Some("OFFLINE"));
+    wire.impostor.replace(None);
+    wire.left.set(None);
+
+    share(&owner, id, "root", &member).await;
+    let mut call = pending.take().expect("captured request");
+    let Payload::Json(body) = &mut call.payload else {
+        panic!("sealed request");
+    };
+    let mut batch: SaveSealedRequest = serde_json::from_str(body).expect("sealed write");
+    for change in &mut batch.changes {
+        change.private_repair = true;
+    }
+    *body = serde_json::to_string(&batch).expect("guarded write");
+    let refused = wire.send(call).await.expect("server response");
+    assert_eq!(refused.code(), Some("SEALED_CONFLICT"));
+    member.sync().await.expect("project remains readable");
+    assert_eq!(titles(&member, &tasks).await, ["Before"]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -230,7 +382,11 @@ async fn a_lost_placement_batch_resumes_from_the_committed_spaces(pool: DbPool) 
     let changes = observe(&wires[0]);
     wires[0].lose_group_answer.set(true);
     assert_eq!(code(owner.sync().await), "OFFLINE");
-    assert_eq!(&changes.borrow()[..], &[(1000, 1000, 0)]);
+    let [(edits, places, records)] = changes.borrow()[..] else {
+        panic!("one placement batch");
+    };
+    assert_eq!((edits, places), (1000, 1000));
+    assert!(records >= 2000);
     let private =
         "SELECT count(*) FROM sealed_records WHERE space_id=$1 AND kind='project' AND NOT removed";
     let remaining = || {
@@ -238,7 +394,7 @@ async fn a_lost_placement_batch_resumes_from_the_committed_spaces(pool: DbPool) 
             .bind(owner.account())
             .fetch_one(&pool)
     };
-    assert_eq!(remaining().await.unwrap(), 1001);
+    assert_eq!(remaining().await.unwrap(), 1);
 
     owner
         .sync()
@@ -248,7 +404,7 @@ async fn a_lost_placement_batch_resumes_from_the_committed_spaces(pool: DbPool) 
         panic!("expected two sharing writes")
     };
     assert_eq!((edits, places), (1, 1));
-    assert!(records >= 2002);
+    assert!(records >= 2);
     assert_eq!(remaining().await.unwrap(), 0);
     member
         .sync()

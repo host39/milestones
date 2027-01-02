@@ -1,6 +1,6 @@
 //! Send a private snapshot and the owned histories the person agreed to replace.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use milestones_contracts::DetailsResponse;
 use milestones_contracts::sealed::{
@@ -58,7 +58,7 @@ impl State {
         position: BackupReplacementDto,
     ) -> Result<(), Fault> {
         let (sharing, plan) = self
-            .replacement_publication(api)
+            .replacement_publication(api, store)
             .await?
             .map_or((None, None), |publication| {
                 (Some(publication.rows), publication.plan)
@@ -67,25 +67,50 @@ impl State {
             .spaces
             .get(&self.account)
             .ok_or_else(|| Fault::Answer("missing private space".to_owned()))?;
-        let rows: BTreeSet<_> = store.replacement_rows(self.account).into_iter().collect();
-        let omissions = own
-            .records
+        let placed: BTreeMap<_, _> = sharing
             .iter()
-            .filter(|(key, kept)| !kept.removed && !rows.contains(key))
-            .map(|(&key, _)| key);
+            .flat_map(|batch| &batch.spaces)
+            .map(|space| (space.target.id, space.history))
+            .collect();
+        let rows: BTreeSet<_> = store.replacement_rows(self.account).into_iter().collect();
+        let mut writes = BTreeMap::new();
+        for row in store
+            .placed()
+            .into_iter()
+            .filter(|row| rows.contains(&(row.kind, row.id)))
+        {
+            let key = (row.kind, row.id);
+            let spaces: Vec<_> = row
+                .spaces
+                .into_iter()
+                .flatten()
+                .filter(|id| *id == self.account || placed.contains_key(id))
+                .collect();
+            if spaces.is_empty() {
+                writes.insert((self.account, key), true);
+            } else {
+                writes.extend(spaces.into_iter().map(|space| ((space, key), true)));
+            }
+        }
         let feed_removals = self
             .spaces
             .values()
-            .filter(|space| space.is_shared() && space.info.owner.id == self.account)
+            .filter(|space| space.has_target() && space.info.owner.id == self.account)
             .flat_map(|space| &space.records)
-            .filter(|((kind, _), kept)| {
-                matches!(*kind, "project" | "work" | "label") && kept.usable && !kept.removed
-            })
-            .map(|(&key, _)| key);
-        let all: BTreeSet<_> = omissions
+            .filter(|(key, kept)| {
+                matches!(key.0, "project" | "work" | "label")
+                    && kept.usable
+                    && !kept.removed
+                    && !rows.contains(key)
+            });
+        for (&key, _) in own
+            .records
+            .iter()
+            .filter(|(_, kept)| !kept.removed)
             .chain(feed_removals)
-            .chain(rows.iter().copied())
-            .collect();
+        {
+            writes.entry((self.account, key)).or_insert(false);
+        }
         let mut batch = SaveSealedRequest {
             changes: Vec::new(),
             archive: Some(ArchiveOperationDto::Replace),
@@ -94,31 +119,39 @@ impl State {
             sharing,
         };
         let mut size = serde_json::to_vec(&batch)?.len();
-        for (kind, id) in all {
-            let item = if rows.contains(&(kind, id)) {
-                store.content(kind, id)?
+        for ((space, (kind, id)), keep) in writes {
+            let item = if keep { store.content(kind, id)? } else { None };
+            let (version, history, keys) = if let Some(&history) = placed.get(&space) {
+                let group = space.to_string();
+                let keys = plan
+                    .as_ref()
+                    .and_then(|plan| plan.group(&group))
+                    .or_else(|| self.groups.group(&group))
+                    .ok_or_else(Self::sharing_unavailable)?
+                    .keys();
+                (1, history, keys)
             } else {
-                None
+                let version = own
+                    .records
+                    .get(&(kind, id))
+                    .map_or(0, |row| row.version)
+                    .checked_add(1)
+                    .ok_or_else(|| Fault::Answer("record version too large".to_owned()))?;
+                (version, own.info.history, &self.ring.current)
             };
-            let version = own
-                .records
-                .get(&(kind, id))
-                .map_or(0, |row| row.version)
-                .checked_add(1)
-                .ok_or_else(|| Fault::Answer("record version too large".to_owned()))?;
             let file_id = item.as_ref().and_then(|row| row.file);
             let text = item
                 .as_ref()
                 .map_or(Ok("null"), |row| std::str::from_utf8(&row.bytes))
                 .map_err(|error| Fault::Answer(error.to_string()))?;
-            let Envelope { kid, sealed } =
-                seal(&self.ring.current, self.account, kind, id, version, text)?;
+            let Envelope { kid, sealed } = seal(keys, space, kind, id, version, text)?;
             let change = SealedChangeDto {
                 id,
                 version,
-                space_id: self.account,
-                history: own.info.history,
-                expected_seq: None,
+                space_id: space,
+                private_repair: false,
+                history,
+                expected_seq: (space != self.account).then_some(0),
                 kind: kind.to_owned(),
                 content: EnvelopeDto { kid, sealed },
                 removed: item.is_none(),
@@ -140,17 +173,20 @@ impl State {
         let position = batch.replacement.expect("snapshot positions");
         for space in position.spaces {
             let held = self.spaces.remove(&space.id);
-            let preserved = held.as_ref().is_some_and(|held| held.has_preserved_copy());
+            let preserved = self.lost_copies.contains(&space.id)
+                || held.as_ref().is_some_and(|held| held.has_preserved_copy());
             if let Some(held) = held {
                 self.forget(held);
             }
             if !preserved {
                 api.0.drop_kept(space.id).await;
+                self.record_snapshots.remove(&space.id);
             }
             self.resent.retain(|lost| lost.space != space.id);
             self.invited.retain(|(id, _)| *id != space.id);
         }
         self.behind = true;
+        self.seen_account_history = None;
         Ok(())
     }
 }

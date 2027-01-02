@@ -33,6 +33,7 @@ fn change(account: Space, id: Uuid, version: i64, removed: bool) -> SealedChange
         space: account.id,
         history: Some(account.history),
         expected_seq: None,
+        private_repair: false,
         id,
         kind: RecordKind::Goal,
         version,

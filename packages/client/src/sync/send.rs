@@ -6,7 +6,7 @@ use milestones_contracts::sealed::{
     ArchiveOperationDto, BackupTransferDto, EnvelopeDto, SaveSealedRequest, SavedRecordsDto,
     SealedChangeDto, SealedRecordDto, SpaceDto, SpacePositionDto,
 };
-use milestones_contracts::{DetailsResponse, ErrorResponse, RoleDto};
+use milestones_contracts::{DetailsResponse, ErrorResponse, RoleDto, SharedKindDto};
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
 use milestones_device::Store;
 use milestones_device::spaces::Placed;
@@ -37,6 +37,8 @@ pub(crate) enum Upload<'a> {
     Transfer(&'a BackupTransferDto),
     /// Only for independent repairs and key rotation. Each record is already committed.
     Maintenance,
+    /// Repair a false removal without publishing into a group that just became shared.
+    PrivateRepair,
 }
 
 impl Upload<'_> {
@@ -170,6 +172,8 @@ impl State {
         publication: Option<Publication>,
     ) -> Result<(), Fault> {
         let mut previous = Vec::new();
+        let mut audience_changed = false;
+        let mut placing_saved_records = false;
         if let Some(publication) = &publication {
             let owner = self
                 .spaces
@@ -182,8 +186,19 @@ impl State {
                 let id = placement.target.id;
                 let old = self.spaces.get(&id).map(|held| held.info.target);
                 if let Some(held) = self.spaces.get_mut(&id) {
+                    audience_changed |= held.info.target != Some(placement.target);
                     held.info.target = Some(placement.target);
                 } else {
+                    audience_changed |= placement.target.goal_id.is_some_and(|goal| {
+                        self.groups
+                            .group(&goal.to_string())
+                            .is_some_and(|group| group.header().is_some())
+                    });
+                    let kind = match placement.target.kind {
+                        SharedKindDto::Goal => RecordKind::Goal,
+                        SharedKindDto::Project => RecordKind::Project,
+                    };
+                    placing_saved_records |= self.has_usable_private_record(kind, id);
                     self.spaces.insert(
                         id,
                         Held::new(SpaceDto {
@@ -203,7 +218,9 @@ impl State {
             }
             self.show_spaces(store);
         }
-        let result = self.push_staged(api, store, upload, publication).await;
+        let result = self
+            .push_staged(api, store, upload, publication, placing_saved_records)
+            .await;
         if result.is_err() && !previous.is_empty() {
             for (id, old) in previous {
                 if let Some(target) = old {
@@ -216,6 +233,9 @@ impl State {
             }
             self.show_spaces(store);
         }
+        if result.is_ok() && audience_changed {
+            self.behind = true;
+        }
         result
     }
 
@@ -225,12 +245,13 @@ impl State {
         store: &Store,
         upload: Upload<'_>,
         publication: Option<Publication>,
+        placing_saved_records: bool,
     ) -> Result<(), Fault> {
-        let scan_all = self.unplaced || store.moves_others();
+        let scan_all = self.unplaced || placing_saved_records || store.moves_others();
         let mut shared = self
             .spaces
             .values()
-            .filter(|held| held.is_shared() && held.info.role == RoleDto::Owner)
+            .filter(|held| held.has_target() && held.info.role == RoleDto::Owner)
             .peekable();
         if scan_all && shared.peek().is_some() {
             let removed = shared
@@ -282,6 +303,7 @@ impl State {
             Some(publication) => (Some(publication.rows), publication.plan),
             None => (None, None),
         };
+        let groups_changed = plan.is_some();
         let mut keys = HashMap::new();
         for change in outgoing {
             let id = change.space;
@@ -313,9 +335,10 @@ impl State {
             let Some(mut sealed) = self.seal(store, change, &keys[&change.space])? else {
                 continue;
             };
+            sealed.private_repair = upload == Upload::PrivateRepair;
             // Count the actual JSON, including IDs, tombstones and the commas between records.
             let mut length = serde_json::to_vec(&sealed)?.len();
-            if upload == Upload::Maintenance
+            if matches!(upload, Upload::Maintenance | Upload::PrivateRepair)
                 && !batch.changes.is_empty()
                 && (batch.changes.len() == MAX_CHANGES || size + 1 + length > MAX_UPLOAD)
             {
@@ -345,11 +368,16 @@ impl State {
                 kept.version = kept.version.abs();
             }
         }
-        self.take_sent(api, sent).await;
+        self.take_sent(api, sent, groups_changed).await;
         Ok(())
     }
 
-    async fn take_sent<S: Server>(&mut self, api: &Api<'_, S>, sent: Vec<Sent>) {
+    async fn take_sent<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        sent: Vec<Sent>,
+        groups_changed: bool,
+    ) {
         let mut incomplete = HashSet::new();
         let mut saved_shared = false;
         for Sent { positions, changes } in sent {
@@ -396,13 +424,13 @@ impl State {
                     };
                     if complete && api.0.keep_checkpoint(id, after, &page, checkpoint).await {
                         held.cache_position = Some(position.seq);
-                        saved_shared |= held.is_shared();
+                        saved_shared |= held.has_target();
                     } else {
                         held.copy = Copy::Dropped;
                         held.cache_position = None;
                     }
                 }
-                if held.is_shared() {
+                if held.has_target() {
                     for row in &page {
                         let kind = row.kind.parse::<RecordKind>().expect("sent record kind");
                         if let Some(kept) = held.records.get_mut(&(kind.as_str(), row.id)) {
@@ -416,7 +444,7 @@ impl State {
         }
         if saved_shared
             && !api.0.hosted()
-            && let Err(fault) = self.remember_sent_snapshots(api).await
+            && let Err(fault) = self.remember_sent_snapshots(api, groups_changed).await
         {
             // A local cache failure cannot undo a confirmed server edit.
             self.behind = true;
@@ -437,7 +465,8 @@ impl State {
         let shares = self
             .spaces
             .values()
-            .any(|held| held.is_shared() && held.info.role == RoleDto::Owner);
+            .any(|held| held.has_target() && held.info.role == RoleDto::Owner);
+        let moves_others = store.moves_others();
         let changed = store.changed();
         let dirty: HashSet<RecordKey> = changed.iter().map(|row| (row.kind, row.id)).collect();
         let all = shares && scan_all;
@@ -459,11 +488,38 @@ impl State {
             let key = (row.kind, row.id);
             seen.insert(key);
             let existing = locations.get(&key).map_or(&[][..], Vec::as_slice);
-            let ends = |id| self.ending.contains(id);
             let homes = match row.spaces {
+                Some(homes)
+                    if !homes.is_empty()
+                        && homes.iter().all(|home| !self.spaces.contains_key(home)) =>
+                {
+                    if homes.iter().any(|id| {
+                        self.shut.contains_key(id)
+                            || self.closed.iter().any(|problem| {
+                                problem.target.is_some_and(|target| target.id == *id)
+                            })
+                    }) {
+                        if dirty.contains(&key) {
+                            return Err(Self::sharing_unavailable());
+                        }
+                        continue;
+                    }
+                    if existing.iter().any(|space| *space != self.account) {
+                        if dirty.contains(&key) || moves_others {
+                            return Err(Self::sharing_unavailable());
+                        }
+                        continue;
+                    }
+                    if homes
+                        .iter()
+                        .any(|home| store.owns_home(*home, self.account))
+                    {
+                        vec![self.account]
+                    } else {
+                        continue;
+                    }
+                }
                 Some(homes) => homes,
-                // What it hangs on is gone, but the space it is in ends.
-                None if existing.iter().any(ends) => vec![self.account],
                 None => continue,
             };
             let is_dirty = dirty.contains(&key);
@@ -492,7 +548,7 @@ impl State {
                     }
                     continue;
                 }
-                let live = held.live(&key).is_some_and(|kept| kept.usable || ends(id));
+                let live = held.live(&key).is_some_and(|kept| kept.usable);
                 let owns = held.info.role == RoleDto::Owner;
                 let differs = if wanted { is_dirty || !live } else { live };
                 if (is_dirty || owns) && differs {
@@ -544,7 +600,7 @@ impl State {
     fn expected_position(&self, change: &Outgoing) -> Option<i64> {
         let held = self.spaces.get(&change.space)?;
         let kind = change.key.0.parse::<RecordKind>().ok()?;
-        (held.is_shared() && kind.requires_position(!change.keep)).then_some(held.info.seq)
+        (held.has_target() && kind.requires_position(!change.keep)).then_some(held.info.seq)
     }
 
     fn seal(
@@ -586,6 +642,7 @@ impl State {
         Ok(Some(SealedChangeDto {
             space_id: change.space,
             expected_seq: self.expected_position(change),
+            private_repair: false,
             history: held.info.history,
             kind: kind.to_owned(),
             id,
@@ -655,7 +712,7 @@ impl State {
         let own = self.ring.current.kid().to_string();
         self.settled.as_deref() != Some(&own)
             || self.spaces.values().any(|held| {
-                held.is_shared()
+                held.has_target()
                     && held.info.owner.id == self.account
                     && self.writing(held).is_none_or(|keys| {
                         let kid = keys.kid().to_string();
@@ -759,6 +816,7 @@ mod tests {
         let change = |version| SealedChangeDto {
             space_id: id,
             expected_seq: None,
+            private_repair: false,
             history,
             kind: "goal".to_owned(),
             id: Uuid::now_v7(),

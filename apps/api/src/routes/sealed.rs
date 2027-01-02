@@ -33,6 +33,7 @@ use milestones_planning::input::{AccountId, ResourceId};
 use milestones_planning::sharing::{role, role_dto};
 use rsauth::AuthUser;
 use serde::Deserialize;
+use tower_http::compression::CompressionLayer;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -50,6 +51,7 @@ const UNKNOWN: &str = "Unknown";
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(spaces))
+        .route_layer(CompressionLayer::new())
         .routes(routes!(invitations, decline_all))
         .routes(routes!(find_person))
         .routes(routes!(names))
@@ -131,6 +133,7 @@ pub(crate) fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
     Ok(SealedChange {
         space: input.space_id,
         expected_seq: input.expected_seq,
+        private_repair: input.private_repair,
         history: Some(input.history),
         kind: kind(&input.kind)?,
         id: input.id,

@@ -76,8 +76,13 @@ async fn interrupt_write(wire: &Line, tasks: usize, edit: impl Future<Output = R
                 panic!("expected an encrypted batch");
             };
             let batch: SaveSealedRequest = serde_json::from_str(body).expect("sealed edit");
-            let work = batch.changes.iter().filter(|row| row.kind == "work");
-            assert_eq!(work.count(), tasks);
+            let work: std::collections::BTreeSet<_> = batch
+                .changes
+                .iter()
+                .filter(|row| row.kind == "work")
+                .map(|row| row.id)
+                .collect();
+            assert_eq!(work.len(), tasks);
             assert_eq!(left.replace(Some(0)), None, "more than one write");
         }
         None

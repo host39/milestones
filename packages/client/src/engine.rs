@@ -172,6 +172,7 @@ impl<S: Server> Engine<S> {
         state.settled = settled;
         state.restored_at = seen.restored_at;
         state.sealed_groups = seen.sealed_groups;
+        state.seen_account_history = seen.account_history;
         state.record_snapshots = seen.record_snapshots;
         state.earlier_group_rings = seen.earlier_group_rings;
         state.lost_copies = seen.lost_copies;
@@ -387,15 +388,19 @@ impl<S: Server> Engine<S> {
 
     /// The change itself is saved. What sharing needs after it is repeated later if it fails now.
     pub(crate) async fn follow_up(&self, state: &mut State) {
-        let result = match state.settle(&self.api(), &self.store).await {
-            Ok(false) => return,
-            Ok(true) => self.update(state).await,
-            Err(fault) => {
-                self.undo(state, &fault);
-                if fault.is_behind() {
-                    self.update(state).await
-                } else {
-                    Err(fault)
+        let result = if state.behind {
+            self.update(state).await
+        } else {
+            match state.settle(&self.api(), &self.store).await {
+                Ok(false) => return,
+                Ok(true) => self.update(state).await,
+                Err(fault) => {
+                    self.undo(state, &fault);
+                    if fault.is_behind() {
+                        self.update(state).await
+                    } else {
+                        Err(fault)
+                    }
                 }
             }
         };

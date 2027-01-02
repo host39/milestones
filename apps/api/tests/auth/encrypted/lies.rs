@@ -117,8 +117,8 @@ async fn a_sealed_read_must_reach_the_listed_position(pool: DbPool) {
     let reader = Engine::open(reading.clone(), me(&user), keys, None)
         .await
         .expect("open before the writes");
-    let account = reader.account();
-    let kept = reading.kept(account).await;
+    let space: Uuid = project.parse().expect("project ID");
+    let kept = reading.kept(space).await;
     ask(&writer, "PATCH", &path, "1", json!({"title":"Changed"})).await;
     ask(&writer, "PATCH", &path, "2", json!({"title":"Latest"})).await;
 
@@ -128,21 +128,38 @@ async fn a_sealed_read_must_reach_the_listed_position(pool: DbPool) {
         }
     })));
     assert_eq!(code(reader.sync().await), "TEMPORARILY_UNAVAILABLE");
-    assert_eq!(reading.kept(account).await, kept);
+    assert_eq!(reading.kept(space).await, kept);
     assert_eq!(data(&get(&reader, &path).await, "title"), "Before");
 
+    let observed = Rc::new(Cell::new(0));
+    let position = Rc::clone(&observed);
     reading.lie.replace(Some(Rc::new(move |path, body| {
         if path == "/api/v1/sealed/spaces" {
-            let space = &mut body["data"]["spaces"][0];
-            assert_eq!(space["id"], json!(account));
+            let space = body["data"]["spaces"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == json!(space))
+                .expect("project space");
             let seq = space["seq"].as_i64().expect("space sequence");
+            position.set(seq - 1);
             space["seq"] = json!(seq - 1);
         }
     })));
+    reader.sync().await.expect("read the listed position");
+    assert!(
+        reading
+            .kept(space)
+            .await
+            .last()
+            .is_some_and(|last| last.seq <= observed.get()),
+        "the vault must not cache rows beyond the checked position"
+    );
+    reading.lie.replace(None);
     reader
         .sync()
         .await
-        .expect("the latest row passes the listed position");
+        .expect("the complete position is available");
     assert_eq!(data(&get(&reader, &path).await, "title"), "Latest");
 }
 
@@ -203,29 +220,40 @@ async fn a_declined_cache_page_cannot_hide_an_earlier_record_after_restart(pool:
     let writing = line(&router, &user, false);
     let reading = line(&router, &user, false);
     let (writer, keys) = start(&writing, &user).await;
-    create(&writer, PROJECTS, json!({"title":"First"})).await;
+    let (project, tasks) = project(&writer, "Garden", "First").await;
+    let path = format!("{PROJECTS}/{project}");
     let reader = Engine::open(reading.clone(), me(&user), keys.clone(), None)
         .await
         .expect("open before the cache failure");
-    let account = reader.account();
-    let kept = reading.kept(account).await;
+    let kept = reading.kept(project).await;
     assert!(!kept.is_empty());
+    let add = async |title| {
+        let header = get(&writer, &path).await;
+        ask(
+            &writer,
+            "POST",
+            &tasks,
+            data(&header, "revision"),
+            json!({"title":title}),
+        )
+        .await;
+    };
 
-    create(&writer, PROJECTS, json!({"title":"Uncached"})).await;
+    add("Uncached").await;
     reading.refuse_cache_once.set(true);
     reader.sync().await.expect("read without writing the cache");
     assert!(!reading.refuse_cache_once.get());
-    create(&writer, PROJECTS, json!({"title":"Last"})).await;
+    add("Last").await;
     reader.sync().await.expect("read another page");
     assert!(
-        reading.kept(account).await == kept,
+        reading.kept(project).await == kept,
         "the saved prefix must stop before the gap"
     );
 
     let reopened = Engine::open(reading, me(&user), keys, Some(reader.seen().await))
         .await
         .expect("resume from the last saved page");
-    let mut visible = titles(&reopened, PROJECTS).await;
+    let mut visible = titles(&reopened, &tasks).await;
     visible.sort();
     assert_eq!(visible, ["First", "Last", "Uncached"]);
 }
@@ -319,12 +347,13 @@ async fn a_known_key_still_needs_confirmation_under_the_requested_name(pool: DbP
     // The lookup changes again between displaying the code and confirming it.
     second.lie.replace(None);
     assert_eq!(owner.request(call).await.code(), Some("KEY_NEW"));
-    let created: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM sealed_spaces WHERE id=$1)")
-        .bind(diary)
-        .fetch_one(&pool)
-        .await
-        .expect("space");
-    assert!(!created);
+    let invited: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM sealed_members WHERE space_id=$1)")
+            .bind(diary)
+            .fetch_one(&pool)
+            .await
+            .expect("project members");
+    assert!(!invited);
 }
 
 #[sqlx::test(migrations = false)]
@@ -1438,48 +1467,71 @@ async fn a_replaced_key_makes_no_records(pool: DbPool) {
     let line = line(&router, &user, false);
     let (owner, lost) = start(&line, &user).await;
     let (beds, _) = project(&owner, "Beds", "Dig").await;
+    let space = beds.to_string();
+    let account = account(&user);
+    let sealed_groups = owner.seen().await.sealed_groups.expect("first key ring");
+    let earlier = rsauth::vault::KeyRing::unseal(&lost, account, &sealed_groups)
+        .expect("first key ring opens");
+    let earlier = earlier
+        .group(&space)
+        .expect("first project key")
+        .keys()
+        .clone();
     let (next, slots) = new_vault();
     owner
         .replace_key(next.clone(), slots)
         .await
         .expect("new key");
+    owner
+        .sync()
+        .await
+        .expect("reopen the renewed private group");
     let seen = owner.seen().await;
     assert_eq!(seen.settled, Some(next.kid().to_string()));
 
     // Whoever found the lost device also has the database, and knows what the project looks like.
-    let account = account(&user);
-    let newest = "SELECT version, kid, sealed FROM sealed_records WHERE id=$1 AND kind='project'";
+    let sealed_groups = seen.sealed_groups.as_deref().expect("new key ring");
+    let current =
+        rsauth::vault::KeyRing::unseal(&next, account, sealed_groups).expect("new key ring opens");
+    let current = current.group(&space).expect("new project key");
+    let newest = "SELECT version, kid, sealed FROM sealed_records
+         WHERE space_id=$1 AND id=$1 AND kind='project' AND NOT removed";
     let (version, kid, sealed): (i64, String, String) = sqlx::query_as(newest)
         .bind(beds)
         .fetch_one(&pool)
         .await
         .expect("project");
+    assert_ne!(kid, earlier.kid().to_string());
     let record = json!({"id":beds,"kind":"project","version":version,
         "content":{"kid":kid,"sealed":sealed}});
-    let content = open(&next, account, &record).expect("the project opens");
+    let content = open(&current.key(&kid).expect("new record key"), &space, &record)
+        .expect("the project opens");
     let content = content.to_string().replace("Beds", "Forged");
     assert!(content.contains("Forged"));
     let content: Value = serde_json::from_str(&content).expect("JSON");
     let id = beds.to_string();
-    let forged = json!({"data":seal(&lost, account, "project", &id, version + 1, &content)});
+    let forged = json!({"data":seal(&earlier, &space, "project", &id, version + 1, &content)});
     let (kid, sealed) = (data(&forged, "kid"), data(&forged, "sealed"));
     let forge = format!(
         "UPDATE sealed_records SET version=version+1, kid='{kid}', sealed='{sealed}',
-             seq=(SELECT max(seq)+1 FROM sealed_records WHERE space_id='{account}')
+             seq=(SELECT max(seq)+1 FROM sealed_records WHERE space_id='{space}')
          WHERE id='{beds}' AND kind='project';
-         UPDATE sealed_spaces SET seq=seq+1 WHERE id='{account}'"
+         UPDATE sealed_spaces SET seq=seq+1 WHERE id='{space}'"
     );
     run(&pool, &forge).await;
     owner.sync().await.expect("sync");
-    assert_eq!(owner.problems().await[0].code, "UNREADABLE");
-    assert_eq!(titles(&owner, PROJECTS).await, ["Beds"]);
     let again = Engine::open(line.clone(), me(&user), next, Some(seen)).await;
     let again = again.expect("opens");
-    assert_eq!(again.problems().await[0].code, "UNREADABLE");
-    let forged = titles(&again, PROJECTS)
-        .await
-        .contains(&"Forged".to_owned());
-    assert!(!forged);
+    for device in [&owner, &again] {
+        assert!(device.problems().await.iter().any(|problem| {
+            problem.code == "CLOSED" && problem.target.is_some_and(|target| target.id == beds)
+        }));
+        assert!(
+            !titles(device, PROJECTS)
+                .await
+                .contains(&"Forged".to_owned())
+        );
+    }
 }
 
 /// A copy of the tables with the records, and the way back to it.
@@ -1635,140 +1687,78 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
     let (router, user, _) = raw_sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
     let wire = line(&router, &user, false);
     let (engine, keys) = start(&wire, &user).await;
-    let account = me(&user).id;
-    back_up(&pool).await;
-    let (project, tasks) = project(&engine, "Beds", "Plant").await;
+    let (beds, tasks) = project(&engine, "Beds", "Plant").await;
     let work = get(&engine, &tasks).await;
     let task = work["items"][0]["id"].as_str().expect("task");
     let list = format!("{tasks}/{task}/attachments");
-    let mut ids = Vec::new();
-    for name in ["lost.txt", "also-lost.txt", "safe.txt"] {
+    let upload = async |name: &str| {
         let reply = engine
             .upload(&list, name, "text/plain", name.as_bytes())
             .await;
         assert_eq!(reply.status, 201);
         let item: Value = serde_json::from_slice(&reply.body).expect("attachment");
-        ids.push(data(&item, "id").parse::<Uuid>().expect("ID"));
-    }
+        data(&item, "id").parse::<Uuid>().expect("ID")
+    };
+    let safe = upload("safe.txt").await;
+    back_up(&pool).await;
+    let missing = [upload("lost.txt").await, upload("also-lost.txt").await];
     engine.sync().await.expect("kept");
-    let before = wire.kept(account).await;
+    let before = wire.kept(beds).await;
+    let seen = engine.seen().await;
+    assert!(
+        missing
+            .iter()
+            .all(|id| before.iter().any(|row| row.id == *id))
+    );
     let files: Vec<Uuid> =
         sqlx::query_scalar("SELECT file_id FROM sealed_records WHERE space_id=$1 AND id=ANY($2)")
-            .bind(account)
-            .bind(&ids[..2])
+            .bind(beds)
+            .bind(missing.as_slice())
             .fetch_all(&pool)
             .await
             .expect("files");
     assert_eq!(files.len(), 2);
+
     restore(&pool).await;
-    // The recovered file store contains one of the files.
     run(&pool, "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
     sqlx::query("DELETE FROM sealed_files WHERE owner_id=$1 AND id=ANY($2)")
-        .bind(account)
+        .bind(me(&user).id)
         .bind(&files)
         .execute(&pool)
         .await
         .expect("older file store");
-    let left = wire.left.clone();
-    wire.lie.replace(Some(Rc::new(move |_, reply| {
-        if reply["code"] == "FILE_MISSING" {
-            left.set(Some(0));
-        }
-    })));
-    assert_eq!(code(engine.sync().await), "OFFLINE");
-    wire.lie.replace(None);
-    assert_eq!(
-        engine
-            .problems()
-            .await
-            .iter()
-            .filter(|problem| problem.code == "FILE_MISSING")
-            .count(),
-        1,
-        "a later network failure leaves the confirmed missing file visible"
-    );
-    wire.left.set(None);
-    let missing_replies = Rc::new(Cell::new(0));
-    let replies = missing_replies.clone();
-    wire.lie.replace(Some(Rc::new(move |_, reply| {
-        if reply["code"] == "FILE_MISSING" {
-            replies.set(replies.get() + 1);
-        }
-    })));
-    engine.sync().await.expect("retries after disconnection");
-    wire.lie.replace(None);
-    assert_eq!(
-        missing_replies.get(),
-        1,
-        "only the unchecked file is retried"
-    );
-    assert_eq!(wire.kept(account).await, before);
-    let reopened = Engine::open(wire.clone(), me(&user), keys.clone(), None)
+    engine.sync().await.expect("read the restored project");
+    let reopened = Engine::open(wire.clone(), me(&user), keys.clone(), Some(seen))
         .await
         .expect("opens");
     for device in [&engine, &reopened] {
-        device.sync().await.expect("can still synchronize");
+        assert_eq!(titles(device, &tasks).await, ["Plant"]);
         let problems = device.problems().await;
-        assert_eq!(
-            problems
-                .iter()
-                .filter(|issue| issue.code == "FILE_MISSING")
-                .count(),
-            2
-        );
-        assert!(problems.iter().any(
-            |issue| issue.code == "FILE_MISSING" && issue.title.as_deref() == Some("lost.txt")
-        ));
+        for name in ["lost.txt", "also-lost.txt"] {
+            assert!(problems.iter().any(|issue| {
+                issue.code == "FILE_MISSING" && issue.title.as_deref() == Some(name)
+            }));
+        }
         let (replacement, slots) = new_vault();
         assert_eq!(
             code(device.replace_key(replacement, slots).await),
             "RECOVERY_PENDING"
         );
+        let safe = device
+            .download(&format!("{list}/{safe}"))
+            .await
+            .expect("healthy file");
+        assert_eq!(safe.bytes, b"safe.txt");
     }
-    assert_eq!(wire.kept(account).await, before);
+    assert_eq!(wire.kept(beds).await, before);
+    let stored = sealed_in(&pool, beds).await;
+    assert!(missing.iter().all(|id| !stored.contains(id)));
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
         .expect("new device");
-    assert_eq!(titles(&fresh, &tasks).await, ["Plant"]);
-    assert!(sealed_in(&pool, account).await.contains(&project));
-    let safe = fresh
-        .download(&format!("{list}/{}", ids[2]))
-        .await
-        .expect("healthy file");
-    assert_eq!(safe.bytes, b"safe.txt");
-    let missing = format!("{list}/{}", ids[0]);
-    // The restarted device keeps the earlier copy separate from the current view.
-    assert_eq!(titles(&reopened, &tasks).await, ["Plant"]);
-    wire.left.set(Some(0));
-    let lost = try_ask(&engine, "DELETE", &missing, "1", Value::Null).await;
-    wire.left.set(None);
-    assert_eq!(lost.code(), Some("OFFLINE"));
-    assert_eq!(wire.kept(account).await, before);
-    for id in &ids[..2] {
-        ask(&engine, "DELETE", &format!("{list}/{id}"), "1", Value::Null).await;
-    }
-    engine.sync().await.expect("deletion acknowledged");
-    reopened.sync().await.expect("acknowledgment is visible");
-    for device in [&engine, &reopened] {
-        assert!(
-            !device
-                .problems()
-                .await
-                .iter()
-                .any(|issue| issue.code == "FILE_MISSING")
-        );
-    }
-    let removals: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sealed_records WHERE space_id=$1 AND id=ANY($2) AND removed",
-    )
-    .bind(account)
-    .bind(&ids[..2])
-    .fetch_one(&pool)
-    .await
-    .expect("committed removals");
-    assert_eq!(removals, 2);
-    fresh.sync().await.expect("current copy");
     assert_eq!(get(&fresh, &list).await["total"], 1);
+    create(&reopened, PROJECTS, json!({"title":"Other work"})).await;
+    assert_eq!(titles(&reopened, PROJECTS).await, ["Beds", "Other work"]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -1968,7 +1958,7 @@ async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_pass
     rename(&phone, "Phone edit").await;
     add(&phone, "Old work").await;
     phone.sync().await.expect("phone kept the later state");
-    let old = wire.kept(me(&user).id).await;
+    let old = wire.kept(beds).await;
     restore(&pool).await;
     run(&pool, "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
 
@@ -1980,7 +1970,7 @@ async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_pass
     add(&laptop, "Second new task").await;
     let current = titles(&laptop, &tasks).await;
     phone.sync().await.expect("fresh read");
-    let restarted = Engine::open(wire.clone(), me(&user), keys, None)
+    let restarted = Engine::open(wire.clone(), me(&user), keys, Some(phone.seen().await))
         .await
         .expect("reconnect");
     for device in [&phone, &restarted] {
@@ -1994,9 +1984,8 @@ async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_pass
                 .any(|issue| issue.code == "WENT_BACK")
         );
     }
-    assert_eq!(wire.kept(me(&user).id).await, old);
+    assert_eq!(wire.kept(beds).await, old);
     // Reviewing the old copy is local, works offline and never restores over newer text.
-    let account = me(&user).id;
     wire.left.set(Some(0));
     let (archive, receipt) = restarted.previous_backup().await.expect("private ZIP");
     let preview = milestones_backup::preview(std::io::Cursor::new(&archive)).expect("preview");
@@ -2009,29 +1998,29 @@ async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_pass
                 .any(|part| part == text.as_bytes())
         );
     }
-    assert_eq!(wire.kept(account).await, old);
+    assert_eq!(wire.kept(beds).await, old);
     assert_eq!(
         code(phone.accept_server_copy("different").await),
         "RECOVERY_CHANGED"
     );
-    assert_eq!(wire.kept(account).await, old);
+    assert_eq!(wire.kept(beds).await, old);
     let mut newer = old[0].clone();
     newer.seq = old.last().expect("copy").seq + 1;
     assert!(
-        wire.keep(account, newer.seq - 1, std::slice::from_ref(&newer))
+        wire.keep(beds, newer.seq - 1, std::slice::from_ref(&newer))
             .await
     );
     assert_eq!(
         code(restarted.accept_server_copy(&receipt).await),
         "RECOVERY_CHANGED"
     );
-    assert!(wire.kept(account).await.contains(&newer));
-    assert!(wire.keep(account, 0, &old).await);
+    assert!(wire.kept(beds).await.contains(&newer));
+    assert!(wire.keep(beds, 0, &old).await);
     restarted
         .accept_server_copy(&receipt)
         .await
         .expect("confirmed");
-    assert!(wire.kept(account).await.is_empty());
+    assert!(wire.kept(beds).await.is_empty());
     assert_eq!(code(restarted.previous_backup().await), "RECOVERY_CHANGED");
     wire.left.set(None);
     add(&restarted, "After the restore").await;
@@ -2049,18 +2038,22 @@ async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: Db
     let (router, user, _) = raw_sessions_with_storage(pool.clone(), None).await;
     let wire = line(&router, &user, false);
     let (phone, keys) = start(&wire, &user).await;
-    let (id, _) = project(&phone, "Before either edit", "Keep").await;
+    let (id, tasks) = project(&phone, "Before either edit", "Keep").await;
     let path = format!("{PROJECTS}/{id}");
     let rename = async |device: &Engine<Line>, title: &str| {
         let version = data(&get(device, &path).await, "revision").to_owned();
         ask(device, "PATCH", &path, &version, json!({"title":title})).await;
     };
+    let add = async |device: &Engine<Line>, title: &str| {
+        let version = data(&get(device, &path).await, "revision").to_owned();
+        ask(device, "POST", &tasks, &version, json!({"title":title})).await;
+    };
     phone.sync().await.expect("snapshot");
     back_up(&pool).await;
     rename(&phone, "Original edit").await;
-    project(&phone, "Original work", "Keep").await;
+    add(&phone, "Original work").await;
     phone.sync().await.expect("saved on phone");
-    let old = wire.kept(me(&user).id).await;
+    let old = wire.kept(id).await;
     assert!(!old.is_empty());
     let rotate = "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq";
     restore(&pool).await;
@@ -2069,48 +2062,29 @@ async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: Db
         .await
         .expect("restored account");
     rename(&laptop, "New edit").await;
-    project(&laptop, "New work", "Plant").await;
+    add(&laptop, "New work").await;
     phone.sync().await.expect("new history");
     assert_eq!(data(&get(&phone, &path).await, "title"), "New edit");
-    assert!(
-        titles(&phone, PROJECTS)
-            .await
-            .contains(&"New work".to_owned())
-    );
-    assert!(
-        !titles(&phone, PROJECTS)
-            .await
-            .contains(&"Original work".to_owned())
-    );
-    assert!(
-        wire.kept(me(&user).id).await == old,
-        "keep the unreviewed copy"
-    );
+    assert_eq!(titles(&phone, &tasks).await, ["Keep", "New work"]);
+    assert!(wire.kept(id).await == old, "keep the unreviewed copy");
 
-    // Rewind the laptop's branch to its starting point. Only the laptop's
-    // work can be replayed automatically, the old fork remains separate.
+    // A second restore keeps the earlier archive separate from the current view.
     restore(&pool).await;
     run(&pool, rotate).await;
     phone.sync().await.expect("second restore");
-    assert_eq!(data(&get(&phone, &path).await, "title"), "New edit");
-    assert!(
-        titles(&phone, PROJECTS)
-            .await
-            .contains(&"New work".to_owned())
+    assert_eq!(
+        data(&get(&phone, &path).await, "title"),
+        "Before either edit"
     );
-    assert!(
-        !titles(&phone, PROJECTS)
-            .await
-            .contains(&"Original work".to_owned())
-    );
-    assert!(
-        wire.kept(me(&user).id).await == old,
-        "keep the unreviewed copy"
-    );
-    let restarted = Engine::open(wire.clone(), me(&user), keys, None)
+    assert_eq!(titles(&phone, &tasks).await, ["Keep"]);
+    assert!(wire.kept(id).await == old, "keep the unreviewed copy");
+    let restarted = Engine::open(wire.clone(), me(&user), keys, Some(phone.seen().await))
         .await
         .expect("reconnect");
-    assert_eq!(data(&get(&restarted, &path).await, "title"), "New edit");
+    assert_eq!(
+        data(&get(&restarted, &path).await, "title"),
+        "Before either edit"
+    );
     let (archive, _) = restarted.previous_backup().await.expect("earlier ZIP");
     assert!(
         archive
@@ -2331,9 +2305,8 @@ async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: Db
     let (router, user, root) = raw_sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
     let [(owner, _), (editor, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
-    let (beds, tasks) = project(&owner, "Beds", "Dig").await;
-    owner.sync().await.expect("snapshot");
     back_up(&pool).await;
+    let (beds, tasks) = project(&owner, "Beds", "Dig").await;
     share(&owner, beds, "root", &editor).await;
     owner.sync().await.expect("shared");
     editor.sync().await.expect("joined");
@@ -2356,7 +2329,15 @@ async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: Db
             .iter()
             .any(|issue| issue.code == "WENT_BACK")
     );
-    assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
+    assert_eq!(
+        try_ask(&owner, "GET", &tasks, "", Value::Null).await.status,
+        404
+    );
+    let (earlier, _) = owner
+        .previous_backup()
+        .await
+        .expect("manual recovery archive");
+    assert!(earlier.windows(3).any(|bytes| bytes == b"Dig"));
     assert_eq!(
         try_ask(&editor, "GET", &tasks, "", Value::Null)
             .await

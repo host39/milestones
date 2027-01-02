@@ -1,6 +1,6 @@
 //! Replacing an account's own snapshot and removing its outgoing shares commit together.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use milestones_core::domains::sealed::{
     BackupAudit, BackupReplacement, SealedChange, SpaceScope, replacement_conflict,
@@ -55,6 +55,35 @@ pub struct ReplacementLayout<'a> {
 }
 
 impl PgSealedRepository {
+    /// Under the provider locks, an unchanged private group must keep its placement
+    /// and have neither members nor pending invitations, including through a goal.
+    pub async fn check_private_placements(
+        tx: &mut Transaction<'_, Postgres>,
+        account: Uuid,
+        unchanged: &BTreeMap<Uuid, Option<Uuid>>,
+    ) -> DomainResult<()> {
+        let (ids, parents): (Vec<_>, Vec<_>) =
+            unchanged.iter().map(|(&id, &parent)| (id, parent)).unzip();
+        let invalid: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT FROM unnest($2::uuid[], $3::uuid[]) AS kept(id, goal_id)
+                LEFT JOIN sealed_spaces s ON s.id=kept.id AND s.owner_id=$1
+                WHERE s.id IS NULL OR s.goal_id IS DISTINCT FROM kept.goal_id
+                   OR EXISTS (SELECT FROM sealed_members m WHERE m.space_id IN (s.id, s.goal_id))
+            )",
+        )
+        .bind(account)
+        .bind(ids)
+        .bind(parents)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(failed)?;
+        if invalid {
+            return Err(replacement_conflict());
+        }
+        Ok(())
+    }
+
     /// The caller checked the proposed layout and applied group changes in this transaction.
     /// Keep its locks until the new snapshot and the success audit commit together.
     pub async fn replace_sharing_snapshot(
@@ -68,7 +97,7 @@ impl PgSealedRepository {
     ) -> DomainResult<Vec<(Uuid, Uuid, i64)>> {
         let columns: Columns<'_> = changes.iter().collect();
         let old_files = reset_snapshot(tx, account, expected, &columns).await?;
-        layout.place(tx, account, changes).await?;
+        layout.place(tx, account, expected, changes).await?;
         let positions = if changes.is_empty() {
             Vec::new()
         } else {
@@ -177,6 +206,7 @@ impl ReplacementLayout<'_> {
         self,
         tx: &mut Transaction<'_, Postgres>,
         account: Uuid,
+        expected: &BackupReplacement,
         changes: &[SealedChange],
     ) -> DomainResult<()> {
         let managed: HashMap<_, _> = self
@@ -189,6 +219,7 @@ impl ReplacementLayout<'_> {
         let mut kinds = Vec::new();
         let mut parents = Vec::new();
         let mut histories = Vec::new();
+        let mut previous = Vec::new();
         let mut goals = HashSet::new();
         let mut statuses = HashMap::new();
         for &(scope, history) in self.placements {
@@ -215,6 +246,15 @@ impl ReplacementLayout<'_> {
             kinds.push(target.kind());
             parents.push(goal);
             histories.push(history);
+            let old = expected
+                .spaces
+                .binary_search_by_key(&id, |space| space.0)
+                .ok()
+                .map(|index| expected.spaces[index].1);
+            if old == Some(history) {
+                return Err(replacement_conflict());
+            }
+            previous.push(old);
         }
         if !ids.is_empty() {
             if parents.iter().flatten().any(|goal| !goals.contains(goal))
@@ -223,9 +263,10 @@ impl ReplacementLayout<'_> {
                 return Err(replacement_conflict());
             }
             let inserted = sqlx::query(
-                "INSERT INTO sealed_spaces (id, owner_id, kind, goal_id, history)
-                 SELECT p.id, $1, p.kind, p.goal_id, p.history
-                 FROM unnest($2::uuid[], $3::text[], $4::uuid[], $5::uuid[]) AS p(id,kind,goal_id,history)
+                "INSERT INTO sealed_spaces (id, owner_id, kind, goal_id, history, previous_history)
+                 SELECT p.id, $1, p.kind, p.goal_id, p.history, p.previous_history
+                 FROM unnest($2::uuid[], $3::text[], $4::uuid[], $5::uuid[], $6::uuid[])
+                    AS p(id,kind,goal_id,history,previous_history)
                  WHERE NOT EXISTS (SELECT FROM retired_groups r WHERE r.id=p.id)
                  ORDER BY (p.kind = 'project'), p.id ON CONFLICT (id) DO NOTHING",
             )
@@ -234,6 +275,7 @@ impl ReplacementLayout<'_> {
             .bind(&kinds)
             .bind(&parents)
             .bind(&histories)
+            .bind(&previous)
             .execute(&mut **tx)
             .await
             .map_err(failed)?;

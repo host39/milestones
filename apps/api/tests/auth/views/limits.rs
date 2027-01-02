@@ -22,8 +22,9 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::data;
-use crate::encrypted::{create, line, me, start};
+use crate::encrypted::{create, line, start};
 use crate::resources::{Client, failure, raw_sessions, sessions};
+use crate::sealed::{page_records, record_page};
 use crate::tasks::{create_item, project};
 
 const CREATED: i64 = 0;
@@ -202,10 +203,9 @@ async fn maximum_filter_is_evaluated_on_the_device_within_the_account(
 async fn disconnect_drops_one_pending_sealed_read(pool: DbPool) -> Result<(), BoxError> {
     let (router, user, _) = raw_sessions(pool).await;
     let (device, _) = start(&line(&router, &user, false), &user).await;
-    create(&device, "/api/v1/goals", json!({"title":"Garden"})).await;
-    let account = me(&user).id;
+    let goal = create(&device, "/api/v1/goals", json!({"title":"Garden"})).await;
     let path = "/api/v1/sealed/records";
-    let body = json!({"spaces": [{"id": account, "after": 0}]}).to_string();
+    let body = json!({"spaces": [{"id": goal, "after": 0}]}).to_string();
     let token = data(&user, "token");
     let (entered, waiting) = oneshot::channel();
     let (held, cancelled) = oneshot::channel::<()>();
@@ -246,9 +246,14 @@ async fn disconnect_drops_one_pending_sealed_read(pool: DbPool) -> Result<(), Bo
         router: &gate,
         token,
     };
-    let read = crate::sealed::record_page(&owner, account, 0).await;
+    let read = record_page(&owner, &goal, 0).await;
     assert_eq!(read.status, StatusCode::OK, "{}", read.body);
     assert!(read.body["total"].as_u64().expect("record count") > 0);
+    assert!(
+        page_records(&read.body)
+            .iter()
+            .any(|record| record["kind"] == "goal" && record["id"] == goal.as_str())
+    );
     stop.send(()).expect("server still running");
     server.await??;
     Ok(())

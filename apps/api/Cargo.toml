@@ -58,7 +58,7 @@ sha2 = "0.11.3"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["fs","io-util","sync"] }
 tower = { workspace = true, features = ["util"] }
-tower-http = { workspace = true, features = ["fs"] }
+tower-http = { workspace = true, features = ["compression-gzip", "fs"] }
 tracing = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }

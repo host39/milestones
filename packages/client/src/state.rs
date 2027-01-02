@@ -22,6 +22,7 @@ pub(crate) struct State {
     pub memory: Memory,
     pub restored_at: Option<String>,
     pub(crate) sealed_groups: Option<String>,
+    pub(crate) seen_account_history: Option<Uuid>,
     pub(crate) record_snapshots: HashMap<Uuid, SpaceSnapshot>,
     pub(crate) earlier_group_rings: Vec<String>,
     pub(crate) lost_copies: HashSet<Uuid>,
@@ -42,7 +43,6 @@ pub(crate) struct State {
     /// subsequent list either permits a retry or retires the sealed copy.
     pub deferred: HashMap<Uuid, Held>,
     /// Shared spaces whose records are on their way back to the account.
-    pub ending: HashSet<Uuid>,
     /// Whom the person let into which space here. The server can say that others are in it too.
     pub invited: HashSet<(Uuid, Uuid)>,
     pub invitations: Vec<Invitation>,
@@ -75,6 +75,7 @@ impl State {
             memory,
             restored_at: None,
             sealed_groups: None,
+            seen_account_history: None,
             record_snapshots: HashMap::new(),
             earlier_group_rings: Vec::new(),
             lost_copies: HashSet::new(),
@@ -89,7 +90,6 @@ impl State {
             spaces: HashMap::new(),
             unplaced: true,
             deferred: HashMap::new(),
-            ending: HashSet::new(),
             invited: HashSet::new(),
             invitations: Vec::new(),
             invitation_problems: Vec::new(),
@@ -120,6 +120,7 @@ impl State {
             restored_at: self.restored_at.clone(),
             sharing: Some(self.circle.seen(&self.ring)),
             sealed_groups: self.sealed_groups.clone(),
+            account_history: self.seen_account_history,
             record_snapshots: self.record_snapshots.clone(),
             earlier_group_rings: self.earlier_group_rings.clone(),
             lost_copies: self.lost_copies.clone(),
